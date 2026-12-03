@@ -166,6 +166,11 @@ func (e *CodexExecutor) Run(ctx context.Context, prompt string) Result {
 // session through `codex exec resume <id> -`; any other spec starts a fresh session, because
 // codex assigns its own session id (spec.ID is ignored for a new session). Result.SessionID
 // carries the id read from codex's stderr banner, or spec.ID after a resume that printed none.
+//
+// spec.OnStart, when set, receives the trusted banner id once, from the stderr reader goroutine,
+// while the process runs; the call returns before RunSession returns. there is no report without
+// a banner id (also a resume that printed none), with an untrusted banner or when the process
+// does not start.
 func (e *CodexExecutor) RunSession(ctx context.Context, prompt string, spec SessionSpec) Result {
 	result, stderrRes := e.runCodex(ctx, prompt, spec)
 	// stderrRes.sessionID is empty when the working directory made the banner untrustworthy
@@ -191,7 +196,7 @@ func (e *CodexExecutor) CanResume() bool {
 }
 
 // NewSessionID returns "" because codex assigns the session id itself; the caller learns it
-// from Result.SessionID after the first run.
+// from SessionSpec.OnStart during the run, and from Result.SessionID after the run.
 func (e *CodexExecutor) NewSessionID() string { return "" }
 
 // buildArgs assembles the codex argv for one run. a resume run ends with `resume <id> -`, so
@@ -290,6 +295,10 @@ func (e *CodexExecutor) runCodex(ctx context.Context, prompt string, spec Sessio
 		idleTouch = func() { timer.Reset(e.IdleTimeout) }
 	}
 
+	// decided before the child starts, so neither the rollout tailer nor the caller can receive
+	// an id read from a banner that a directory name could have forged
+	untrustedBanner := workdirHasLineBreak()
+
 	streams, wait, err := runner.Run(execCtx, cmd, args...)
 	if err != nil {
 		return Result{Error: fmt.Errorf("start codex: %w", err)}, stderrResult{}
@@ -302,17 +311,15 @@ func (e *CodexExecutor) runCodex(ctx context.Context, prompt string, spec Sessio
 	// gives shouldDisplay license to leak codex's resolved model/sandbox/effort
 	// once at the top of the run instead of repeating the full banner per phase.
 	firstRun := e.headerEmitted.CompareAndSwap(false, true)
-	untrustedBanner := workdirHasLineBreak()
 	sessionIDCh := make(chan string, 1)
 	stderrDone := make(chan stderrResult, 1)
 	go func() {
 		stderrDone <- e.processStderr(execCtx, streams.Stderr, stderrStreamOpts{
-			idleTouch:   idleTouch,
-			sessionIDCh: sessionIDCh,
-			resumeID:    resumeID,
-			firstRun:    firstRun,
-			// decided before the child starts, so neither the rollout tailer nor the caller can
-			// receive an id read from a banner that a directory name could have forged
+			idleTouch:       idleTouch,
+			sessionIDCh:     sessionIDCh,
+			onStart:         spec.OnStart,
+			resumeID:        resumeID,
+			firstRun:        firstRun,
 			untrustedBanner: untrustedBanner,
 		})
 	}()
@@ -491,11 +498,12 @@ type stderrResult struct {
 type stderrStreamOpts struct {
 	idleTouch   func()        // invoked for every stderr line to reset the idle-timeout timer; pass a no-op when idle timeout is disabled
 	sessionIDCh chan<- string // when non-nil, receives the first detected "session id: <uuid>" (non-blocking, buffered channel expected)
+	onStart     func(string)  // when non-nil, called with that id on the reader goroutine (see SessionSpec.OnStart)
 	resumeID    string        // session id of a resume run; empty otherwise, which disables missing-session detection
 	firstRun    bool          // gates the one-time emission of codex's resolved model/sandbox/effort header lines
 
 	// untrustedBanner is true when the working directory name could forge a "session id:" line (see
-	// workdirHasLineBreak). the banner id is then neither recorded nor sent to the rollout tailer.
+	// workdirHasLineBreak). the banner id is then neither recorded, sent to the rollout tailer nor reported.
 	untrustedBanner bool
 }
 
@@ -546,6 +554,9 @@ func (e *CodexExecutor) processStderr(ctx context.Context, r io.Reader, opts std
 			if !opts.untrustedBanner {
 				sessionID = bannerID
 				sendSessionID(opts.sessionIDCh, bannerID)
+				if opts.onStart != nil {
+					opts.onStart(bannerID)
+				}
 			}
 		}
 

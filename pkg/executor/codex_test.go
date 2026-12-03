@@ -2168,8 +2168,12 @@ func TestCodexExecutor_RunSession_workdirWithLineBreak(t *testing.T) {
 				},
 			}
 			e := &CodexExecutor{runner: mock}
-			result := e.RunSession(context.Background(), "p", tc.spec)
+			var reports []string
+			spec := tc.spec
+			spec.OnStart = func(id string) { reports = append(reports, id) }
+			result := e.RunSession(context.Background(), "p", spec)
 			assert.Equal(t, tc.want, result.SessionID)
+			assert.Empty(t, reports, "an untrusted banner must not be reported")
 		})
 	}
 }
@@ -2202,20 +2206,26 @@ func TestWorkdirHasLineBreak(t *testing.T) {
 // session's text into the progress log.
 func TestCodexExecutor_processStderr_untrustedBannerSendsNoID(t *testing.T) {
 	tests := []struct {
-		name      string
-		untrusted bool
-		wantID    string
+		name        string
+		untrusted   bool
+		wantID      string
+		wantReports []string
 	}{
-		{name: "trusted banner", wantID: resumeTestSessionID},
+		{name: "trusted banner", wantID: resumeTestSessionID, wantReports: []string{resumeTestSessionID}},
 		{name: "untrusted banner", untrusted: true, wantID: ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			e := &CodexExecutor{}
 			ch := make(chan string, 1)
-			res := e.processStderr(context.Background(), strings.NewReader(codexBanner()),
-				stderrStreamOpts{sessionIDCh: ch, untrustedBanner: tc.untrusted})
+			var reports []string
+			res := e.processStderr(context.Background(), strings.NewReader(codexBanner()), stderrStreamOpts{
+				sessionIDCh:     ch,
+				onStart:         func(id string) { reports = append(reports, id) },
+				untrustedBanner: tc.untrusted,
+			})
 			assert.Equal(t, tc.wantID, res.sessionID)
+			assert.Equal(t, tc.wantReports, reports)
 			select {
 			case id := <-ch:
 				assert.Equal(t, tc.wantID, id)
@@ -2315,6 +2325,112 @@ func TestCodexExecutor_RunSession_startErrorKeepsResumeID(t *testing.T) {
 
 	fresh := e.RunSession(context.Background(), "p", SessionSpec{})
 	assert.Empty(t, fresh.SessionID)
+}
+
+// the report must reach the caller while codex still runs: the fake process writes the banner and
+// keeps its output open until the report arrives. the time limit turns a missing report into a
+// test failure instead of a hang.
+func TestCodexExecutor_RunSession_reportsStartDuringRun(t *testing.T) {
+	stderrR, stderrW := io.Pipe()
+	stdoutR, stdoutW := io.Pipe()
+	reported := make(chan struct{}, 1)
+	reportedWhileRunning := make(chan bool, 1)
+	var mu sync.Mutex
+	var events []string
+	record := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+	}
+
+	mock := &mockCodexRunner{
+		runFunc: func(_ context.Context, _ string, _ ...string) (CodexStreams, func() error, error) {
+			go func() {
+				defer stderrW.Close()
+				defer stdoutW.Close()
+				_, _ = stderrW.Write([]byte(codexBanner()))
+				select {
+				case <-reported:
+					reportedWhileRunning <- true
+				case <-time.After(5 * time.Second):
+					reportedWhileRunning <- false
+				}
+			}()
+			wait := func() error {
+				record("wait")
+				return nil
+			}
+			return CodexStreams{Stderr: stderrR, Stdout: stdoutR}, wait, nil
+		},
+	}
+	e := &CodexExecutor{runner: mock}
+
+	result := e.RunSession(context.Background(), "p", SessionSpec{OnStart: func(id string) {
+		record("report " + id)
+		select {
+		case reported <- struct{}{}:
+		default:
+		}
+	}})
+
+	require.NoError(t, result.Error)
+	assert.True(t, <-reportedWhileRunning, "report must arrive before the process closes its output")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"report " + resumeTestSessionID, "wait"}, events)
+}
+
+func TestCodexExecutor_RunSession_startReport(t *testing.T) {
+	const otherID = "11111111-1111-4111-8111-111111111111"
+	tests := []struct {
+		name     string
+		spec     SessionSpec
+		stderr   string
+		startErr error
+		want     []string
+	}{
+		{name: "fresh run reports the banner id", stderr: codexBanner(), want: []string{resumeTestSessionID}},
+		{
+			name:   "resume reports the banner id",
+			spec:   SessionSpec{ID: otherID, Resume: true},
+			stderr: codexBanner(),
+			want:   []string{resumeTestSessionID},
+		},
+		{
+			name:   "two banner lines report the first id once",
+			stderr: codexBanner() + "session id: " + otherID + "\n",
+			want:   []string{resumeTestSessionID},
+		},
+		{name: "no banner gives no report", stderr: "--------\nmodel: gpt-5.5\n--------\n"},
+		{name: "resume without a banner gives no report", spec: SessionSpec{ID: resumeTestSessionID, Resume: true}},
+		{name: "workdir line with a session id gives no report", stderr: "workdir: /tmp/session id: " + otherID + "\n"},
+		{name: "start error gives no report", spec: SessionSpec{ID: resumeTestSessionID, Resume: true}, startErr: errors.New("not found")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &mockCodexRunner{
+				runFunc: func(_ context.Context, _ string, _ ...string) (CodexStreams, func() error, error) {
+					if tc.startErr != nil {
+						return CodexStreams{}, nil, tc.startErr
+					}
+					return mockStreams(tc.stderr, "out"), mockWait(), nil
+				},
+			}
+			e := &CodexExecutor{runner: mock}
+			var got []string
+			spec := tc.spec
+			spec.OnStart = func(id string) { got = append(got, id) }
+
+			result := e.RunSession(context.Background(), "p", spec)
+
+			if tc.startErr != nil {
+				require.Error(t, result.Error)
+			} else {
+				require.NoError(t, result.Error)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestCodexExecutor_CanResume(t *testing.T) {

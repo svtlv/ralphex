@@ -69,15 +69,15 @@ Open question 3 of the epic (form of the start report): use the proposed default
 - Modify: `pkg/executor/codex.go`
 - Modify: `pkg/executor/codex_test.go`
 
-- [ ] in `runCodex`, move the `workdirHasLineBreak` call before `runner.Run`, so the banner trust decision comes before the child starts, as `CLAUDE.md` specifies
-- [ ] add an `onStart` field to `stderrStreamOpts` and set it from `spec.OnStart` in `runCodex`
-- [ ] in `processStderr`, call it in the trusted banner branch only, after `sendSessionID`; the existing `sessionIDSent` guard keeps it to one call; if the linter reports high complexity, move the banner handling into a `CodexExecutor` method
-- [ ] update the `RunSession` comment to describe the report
-- [ ] update the `CodexExecutor.NewSessionID` comment: the caller learns the id from `SessionSpec.OnStart` during the run, and from `Result.SessionID` after the run
-- [ ] add a test with `io.Pipe` streams: the fake process writes the banner and then waits for the report before it closes its output, with a time limit so a missing report fails the test and does not hang it; assert one call with the banner id before `wait` runs
-- [ ] add table-driven tests: fresh run and resume report the banner id; two banner lines give one call with the first id; no banner, a resume without a banner, a `workdir:` line that contains `session id: <uuid>`, and a start error give no call
-- [ ] extend `TestCodexExecutor_processStderr_untrustedBannerSendsNoID` and `TestCodexExecutor_RunSession_workdirWithLineBreak` to assert that an untrusted banner gives no call
-- [ ] run `go test ./pkg/...` - must pass before task 3
+- [x] in `runCodex`, move the `workdirHasLineBreak` call before `runner.Run`, so the banner trust decision comes before the child starts, as `CLAUDE.md` specifies
+- [x] add an `onStart` field to `stderrStreamOpts` and set it from `spec.OnStart` in `runCodex`
+- [x] in `processStderr`, call it in the trusted banner branch only, after `sendSessionID`; the existing `sessionIDSent` guard keeps it to one call; if the linter reports high complexity, move the banner handling into a `CodexExecutor` method
+- [x] update the `RunSession` comment to describe the report
+- [x] update the `CodexExecutor.NewSessionID` comment: the caller learns the id from `SessionSpec.OnStart` during the run, and from `Result.SessionID` after the run
+- [x] add a test with `io.Pipe` streams: the fake process writes the banner and then waits for the report before it closes its output, with a time limit so a missing report fails the test and does not hang it; assert one call with the banner id before `wait` runs
+- [x] add table-driven tests: fresh run and resume report the banner id; two banner lines give one call with the first id; no banner, a resume without a banner, a `workdir:` line that contains `session id: <uuid>`, and a start error give no call
+- [x] extend `TestCodexExecutor_processStderr_untrustedBannerSendsNoID` and `TestCodexExecutor_RunSession_workdirWithLineBreak` to assert that an untrusted banner gives no call
+- [x] run `go test ./pkg/...` - must pass before task 3
 
 ### Task 3: Let every codex command resume
 
