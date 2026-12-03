@@ -28,7 +28,7 @@ in 8 minutes after a restart.
 - Both setups: the claude executor (also through `agrouter` with `exec claude` first) and the codex
   executor. `CodexExecutor.CanResume` is true for every `codex_command` (`pkg/executor/codex.go`), so
   a routed codex wrapper such as `codex-agrouter.sh` resumes only if it forwards
-  `exec <options> resume <id> -` to codex (for example agrouter keeping the chosen model for a resume).
+  `exec <options> resume <id> -` to codex.
 - Clear the record when the phase completes, so a later run never resumes a finished session.
 - Tests: a killed process between rounds resumes the same session id for plan, task and review; a
   changed plan or branch starts fresh; a refused resume falls back once.

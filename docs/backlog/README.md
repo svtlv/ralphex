@@ -35,6 +35,7 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Unobserved diagnostic classes](system-error-diagnostic-branches-unverified.md)
 - [Watcher test shutdown joins](watcher-tests-never-join-start-goroutine.md)
 - [Durable completed-worktree progress](worktree-archives-unticked-plan.md)
+- [Codex rollout lookup ignores CODEX_HOME](20261203-codex-rollout-ignores-codex-home.md)
 
 ## Existing plans
 

@@ -4,6 +4,9 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -135,6 +138,53 @@ func TestReviewRound_FirstAndResumeCalls(t *testing.T) {
 			}
 		})
 	}
+}
+
+// a resume can answer with another id (codex wrapper that started a new session). the next retry
+// must resume the session that did the latest work.
+func TestReviewRound_ResumeAdoptsNewSessionID(t *testing.T) {
+	mock, calls := scriptedSessions(t, true, nil,
+		executor.Result{SessionID: "thread-a"},
+		executor.Result{SessionID: "thread-b"},
+		executor.Result{},
+	)
+	round := newReviewRound(t.Context(), mock, 0)
+
+	for range 3 {
+		round.Run(t.Context(), "full")
+	}
+
+	require.Len(t, *calls, 3)
+	assert.Equal(t, executor.SessionSpec{ID: "thread-a", Resume: true}, (*calls)[1].spec)
+	assert.Equal(t, executor.SessionSpec{ID: "thread-b", Resume: true}, (*calls)[2].spec)
+}
+
+// runs a retried round through a real CodexExecutor and a wrapper command, so the resume gate, the
+// banner id and the wrapper arguments are checked together.
+func TestReviewRound_CodexWrapperResume(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake wrapper is a shell script")
+	}
+	const sessionID = "019e3bbe-9788-79f1-b668-abcdefabcdef"
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	argsFile := filepath.Join(dir, "args")
+	t.Setenv("WRAPPER_ARGS_FILE", argsFile)
+	wrapper := filepath.Join(dir, "codex-wrapper.sh")
+	script := "#!/bin/sh\ncat >/dev/null\necho \"$*\" >>\"$WRAPPER_ARGS_FILE\"\n" +
+		"echo 'session id: " + sessionID + "' >&2\necho done\n"
+	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700)) //nolint:gosec // test script must be executable
+
+	round := newReviewRound(t.Context(), &executor.CodexExecutor{Command: wrapper}, 0)
+	require.NoError(t, round.Run(t.Context(), "full").Error)
+	require.NoError(t, round.Run(t.Context(), "full").Error)
+
+	data, err := os.ReadFile(argsFile) //nolint:gosec // test temp file
+	require.NoError(t, err)
+	runs := strings.Split(strings.TrimSpace(string(data)), "\n")
+	require.Len(t, runs, 2)
+	assert.NotContains(t, runs[0], " resume ")
+	assert.True(t, strings.HasSuffix(runs[1], " resume "+sessionID+" -"), "second run args: %s", runs[1])
 }
 
 func TestReviewRound_ResumeKeepsResultAndErrors(t *testing.T) {

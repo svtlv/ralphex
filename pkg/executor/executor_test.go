@@ -2565,6 +2565,26 @@ func TestClaudeExecutor_RunSession_OnStart(t *testing.T) {
 	}
 }
 
+func TestClaudeExecutor_RunSession_OnStartDoesNotUseIdleTime(t *testing.T) {
+	const idle = 200 * time.Millisecond
+	var ctxErrAtStart error
+	e := &ClaudeExecutor{IdleTimeout: idle, cmdRunner: &mocks.CommandRunnerMock{
+		RunFunc: func(ctx context.Context, _ string, _ ...string) (io.Reader, func() error, error) {
+			ctxErrAtStart = ctx.Err()
+			return strings.NewReader(""), func() error { return nil }, nil
+		},
+	}}
+
+	// a callback slower than the idle timeout must not cancel the process context before the start
+	result := e.RunSession(context.Background(), "p", SessionSpec{
+		ID:      "11111111-2222-4333-8444-555555555555",
+		OnStart: func(string) { time.Sleep(idle + 100*time.Millisecond) },
+	})
+
+	require.NoError(t, result.Error)
+	assert.NoError(t, ctxErrAtStart)
+}
+
 func TestClaudeExecutor_RunSession_AgrouterArgs(t *testing.T) {
 	const id = "11111111-2222-4333-8444-555555555555"
 	e := &ClaudeExecutor{

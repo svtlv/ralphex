@@ -318,7 +318,7 @@ func (e *CodexExecutor) runCodex(ctx context.Context, prompt string, spec Sessio
 		})
 	}()
 
-	tailCancel, tailDone := e.startRolloutTail(execCtx, sessionIDCh, rolloutOffset, idleTouch)
+	tailCancel, tailDone := e.startRolloutTail(execCtx, sessionIDCh, resumeID, rolloutOffset, idleTouch)
 
 	// read stdout entirely as final response; wrap with touch-on-read so reads
 	// keep the idle timer alive even while stderr is quiet.
@@ -757,20 +757,33 @@ func (e *CodexExecutor) extractSessionID(line string) string {
 // sessionIDCh, then follows codex's session rollout file until the returned
 // cancel is called. caller must invoke tailCancel and wait on tailDone before
 // returning so the tailer drains remaining file content and exits cleanly.
-// offset is the byte position the tail starts at (non-zero only for a resumed session).
+// offset is the byte position the tail starts at in the file of the resumed session resumeID
+// (non-zero only for a resume). another id means a new session was started instead (e.g. a wrapper
+// dropped the resume arguments), so its file is read from the start.
 // the goroutine is a no-op when OutputHandler is nil — extracted from Run()
 // to keep its cyclomatic complexity in check.
-func (e *CodexExecutor) startRolloutTail(parent context.Context, sessionIDCh <-chan string, offset int64, idleTouch func()) (context.CancelFunc, <-chan struct{}) {
+func (e *CodexExecutor) startRolloutTail(parent context.Context, sessionIDCh <-chan string, resumeID string,
+	offset int64, idleTouch func()) (context.CancelFunc, <-chan struct{}) {
 	tailCtx, tailCancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var id string
 		select {
+		case id = <-sessionIDCh:
 		case <-tailCtx.Done():
-			return
-		case id := <-sessionIDCh:
-			e.tailRolloutFile(tailCtx, id, offset, idleTouch)
+			// select picks at random when both are ready. a run that ended before this goroutine
+			// was scheduled still has its id queued and its rollout file to drain.
+			select {
+			case id = <-sessionIDCh:
+			default:
+				return
+			}
 		}
+		if !strings.EqualFold(id, resumeID) {
+			offset = 0
+		}
+		e.tailRolloutFile(tailCtx, id, offset, idleTouch)
 	}()
 	return tailCancel, done
 }

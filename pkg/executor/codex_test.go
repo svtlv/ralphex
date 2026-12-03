@@ -2121,6 +2121,12 @@ func TestCodexExecutor_RunSession_sessionID(t *testing.T) {
 			stderr: codexBanner(),
 			want:   resumeTestSessionID,
 		},
+		{
+			name:   "resume with another banner id returns the banner id",
+			spec:   SessionSpec{ID: "11111111-1111-4111-8111-111111111111", Resume: true},
+			stderr: codexBanner(),
+			want:   resumeTestSessionID,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2150,6 +2156,7 @@ func TestCodexExecutor_RunSession_workdirWithLineBreak(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "evil\nsession id: "+forged)
 	require.NoError(t, os.Mkdir(dir, 0o700))
 	t.Chdir(dir)
+	cleanDir := t.TempDir()
 
 	banner := "workdir: " + dir + "\nmodel: gpt\nsession id: " + resumeTestSessionID + "\n"
 	tests := []struct {
@@ -2164,6 +2171,8 @@ func TestCodexExecutor_RunSession_workdirWithLineBreak(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := &mockCodexRunner{
 				runFunc: func(_ context.Context, _ string, _ ...string) (CodexStreams, func() error, error) {
+					// the trust decision must come before the child starts, so a later change has no effect
+					t.Chdir(cleanDir)
 					return mockStreams(banner, "out"), mockWaitError(nil), nil
 				},
 			}
@@ -2220,8 +2229,12 @@ func TestCodexExecutor_processStderr_untrustedBannerSendsNoID(t *testing.T) {
 			ch := make(chan string, 1)
 			var reports []string
 			res := e.processStderr(context.Background(), strings.NewReader(codexBanner()), stderrStreamOpts{
-				sessionIDCh:     ch,
-				onStart:         func(id string) { reports = append(reports, id) },
+				sessionIDCh: ch,
+				onStart: func(id string) {
+					// a slow callback must not delay the rollout tail, so the id is sent first
+					assert.Len(t, ch, 1, "the tailer must get the id before the start report")
+					reports = append(reports, id)
+				},
 				untrustedBanner: tc.untrusted,
 			})
 			assert.Equal(t, tc.wantID, res.sessionID)
@@ -2456,13 +2469,13 @@ func TestCodexExecutor_CanResume(t *testing.T) {
 	}
 }
 
+// checks only the command and argv that ralphex builds; forwarding them is the wrapper's job.
 func TestCodexExecutor_RunSession_wrapperResume(t *testing.T) {
 	tests := []struct {
 		name    string
 		command string
 	}{
 		{name: "agrouter script", command: ".ralphex/scripts/codex-agrouter.sh"},
-		{name: "codex-as-claude script", command: "scripts/codex-as-claude/codex-as-claude.sh"},
 		{name: "agrouter binary", command: "agrouter"},
 		{name: "custom name", command: "my-codex"},
 	}
@@ -2555,6 +2568,90 @@ func TestCodexExecutor_RunSession_resumeTailsOnlyNewRecords(t *testing.T) {
 	joined := strings.Join(captured, "\n")
 	assert.Contains(t, joined, "new work")
 	assert.NotContains(t, joined, "old research", "records before the resume offset must not replay")
+}
+
+// a wrapper that drops `resume <id> -` makes codex start a new session. the resume offset belongs
+// to the old rollout file, so the new session's file must be read from its start.
+func TestCodexExecutor_RunSession_resumeWithNewBannerIDTailsWholeFile(t *testing.T) {
+	const oldID = "11111111-1111-4111-8111-111111111111"
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("RALPHEX_DOCKER", "")
+
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "18")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	record := func(text string) string {
+		return `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` + text + `"}]}}` + "\n"
+	}
+	rollout := func(id string) string { return filepath.Join(dir, "rollout-2026-05-18T10-40-06-"+id+".jsonl") }
+	require.NoError(t, os.WriteFile(rollout(oldID), []byte(strings.Repeat(record("old research"), 5)), 0o600))
+
+	var (
+		mu       sync.Mutex
+		captured []string
+		once     sync.Once
+	)
+	seen := make(chan struct{})
+	mock := &mockCodexRunner{
+		runFunc: func(_ context.Context, _ string, _ ...string) (CodexStreams, func() error, error) {
+			require.NoError(t, os.WriteFile(rollout(resumeTestSessionID), []byte(record("first new record")), 0o600))
+			wait := func() error {
+				select { // keep the process alive until the tailer shows the record
+				case <-seen:
+				case <-time.After(2 * time.Second):
+				}
+				return nil
+			}
+			return mockStreams(codexBanner(), "done"), wait, nil
+		},
+	}
+	e := &CodexExecutor{runner: mock, OutputHandler: func(text string) {
+		mu.Lock()
+		defer mu.Unlock()
+		captured = append(captured, text)
+		if strings.Contains(text, "first new record") {
+			once.Do(func() { close(seen) })
+		}
+	}}
+
+	result := e.RunSession(context.Background(), "continue", SessionSpec{ID: oldID, Resume: true})
+	require.NoError(t, result.Error)
+	assert.Equal(t, resumeTestSessionID, result.SessionID)
+
+	mu.Lock()
+	defer mu.Unlock()
+	joined := strings.Join(captured, "\n")
+	assert.Contains(t, joined, "first new record")
+	assert.NotContains(t, joined, "old research")
+}
+
+// a run can end before the tail goroutine is scheduled, so the id and the cancel are both ready.
+// the queued id must still be drained every time, not only when select happens to pick it.
+func TestCodexExecutor_startRolloutTail_drainsQueuedIDAfterCancel(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "18")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	path := filepath.Join(dir, "rollout-2026-05-18T10-40-06-"+resumeTestSessionID+".jsonl")
+	line := `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"late"}]}}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(line), 0o600))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 50 {
+		var captured []string
+		e := &CodexExecutor{OutputHandler: func(text string) { captured = append(captured, text) }}
+		ch := make(chan string, 1)
+		ch <- resumeTestSessionID
+
+		tailCancel, done := e.startRolloutTail(ctx, ch, "", 0, nil)
+		<-done
+		tailCancel()
+
+		require.Contains(t, strings.Join(captured, ""), "late")
+	}
 }
 
 func TestCodexExecutor_tailRolloutFile_offset(t *testing.T) {
