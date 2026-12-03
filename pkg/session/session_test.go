@@ -64,6 +64,13 @@ func stubRemoveFile(t *testing.T, fn func(string) error) {
 	t.Cleanup(func() { removeFile = orig })
 }
 
+func stubRenameFile(t *testing.T, fn func(string, string) error) {
+	t.Helper()
+	orig := renameFile
+	renameFile = fn
+	t.Cleanup(func() { renameFile = orig })
+}
+
 func TestRecord_Mismatch(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -211,6 +218,20 @@ func TestStore_WriteRead(t *testing.T) {
 		assert.Equal(t, fs.FileMode(0o600), info.Mode().Perm())
 	})
 
+	t.Run("overwrite narrows a wider file mode", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("windows has no unix file modes")
+		}
+		store := newTestStore(t)
+		require.NoError(t, os.WriteFile(store.Path(), []byte("{}"), 0o600))
+		require.NoError(t, os.Chmod(store.Path(), 0o644)) //nolint:gosec // the wide mode is the test input
+		require.NoError(t, store.Write(testRecord()))
+
+		info, err := os.Stat(store.Path())
+		require.NoError(t, err)
+		assert.Equal(t, fs.FileMode(0o600), info.Mode().Perm())
+	})
+
 	t.Run("overwrite leaves no temp file", func(t *testing.T) {
 		store := newTestStore(t)
 		require.NoError(t, store.Write(testRecord()))
@@ -250,6 +271,23 @@ func TestStore_WriteFailures(t *testing.T) {
 		store := NewStore(filepath.Join(t.TempDir(), "missing", "progress-cache.txt"))
 		err := store.Write(testRecord())
 		require.ErrorIs(t, err, fs.ErrNotExist)
+	})
+
+	t.Run("publish failure keeps the old record", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+		errRename := errors.New("rename refused")
+		stubRenameFile(t, func(string, string) error { return errRename })
+
+		rec := testRecord()
+		rec.Step = "task-4"
+		require.ErrorIs(t, store.Write(rec), errRename)
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, testRecord(), got)
+		assert.Equal(t, []string{"session-cache.json"}, dirNames(t, filepath.Dir(store.Path())))
 	})
 
 	t.Run("rename failure leaves no temp file", func(t *testing.T) {

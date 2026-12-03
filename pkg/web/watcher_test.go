@@ -299,6 +299,10 @@ func TestWatcher_HandleEventIgnoresSessionRecord(t *testing.T) {
 			w.handleEvent(fsnotify.Event{Name: recordPath, Op: tc.op})
 
 			assert.Empty(t, sm.All())
+
+			// control: the same event for the progress file does add a session
+			w.handleEvent(fsnotify.Event{Name: progressPath, Op: tc.op})
+			assert.Len(t, sm.All(), 1)
 		})
 	}
 }

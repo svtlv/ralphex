@@ -27,8 +27,11 @@ var ErrDiscarded = errors.New("unusable session record discarded")
 // so an id read from a file can never act as a CLI flag.
 var sessionIDRegex = regexp.MustCompile(`^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$`)
 
-// removeFile is replaceable in tests to exercise delete failures.
-var removeFile = os.Remove
+// removeFile and renameFile are replaceable in tests to exercise delete and publish failures.
+var (
+	removeFile = os.Remove
+	renameFile = os.Rename
+)
 
 // Record describes one executor session.
 type Record struct {
@@ -101,11 +104,7 @@ func CommandName(command, executorName string) string {
 // the name has no "progress-" prefix, so the web dashboard does not list it.
 func Path(progressPath string) string {
 	name := strings.TrimSuffix(filepath.Base(progressPath), ".txt")
-	suffix := ""
-	if name != "progress" {
-		suffix = "-" + strings.TrimPrefix(name, "progress-")
-	}
-	return filepath.Join(filepath.Dir(progressPath), "session"+suffix+".json")
+	return filepath.Join(filepath.Dir(progressPath), "session"+strings.TrimPrefix(name, "progress")+".json")
 }
 
 // Store reads and writes the session record of one progress file.
@@ -157,7 +156,7 @@ func (s *Store) Write(rec Record) (err error) {
 	if err = tmp.Close(); err != nil {
 		return fmt.Errorf("close session record: %w", err)
 	}
-	if err = os.Rename(tmp.Name(), s.path); err != nil {
+	if err = renameFile(tmp.Name(), s.path); err != nil {
 		return fmt.Errorf("publish session record: %w", err)
 	}
 	return nil
@@ -193,8 +192,8 @@ func (s *Store) Clear() error {
 // discard deletes an unusable record file and returns the error that Read reports for it.
 // ErrDiscarded means that the file is gone, so a failed delete does not wrap it.
 func (s *Store) discard(cause error) error {
-	if err := removeFile(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("delete unusable session record: %w (record: %w)", err, cause)
+	if err := s.Clear(); err != nil {
+		return fmt.Errorf("discard unusable session record: %w (record: %w)", err, cause)
 	}
 	return fmt.Errorf("%w: %w", ErrDiscarded, cause)
 }
