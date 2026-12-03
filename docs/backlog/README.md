@@ -35,6 +35,7 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Unobserved diagnostic classes](system-error-diagnostic-branches-unverified.md)
 - [Watcher test shutdown joins](watcher-tests-never-join-start-goroutine.md)
 - [Durable completed-worktree progress](worktree-archives-unticked-plan.md)
+- [Restart repeats finished phases](20261203-restart-repeats-finished-phases.md)
 
 ## Existing plans
 
