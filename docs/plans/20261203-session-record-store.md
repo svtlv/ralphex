@@ -102,14 +102,14 @@ Two copies of the base name rule exist after this story. Story 3 depends on stor
 - Modify: `pkg/session/session.go`
 - Modify: `pkg/session/session_test.go`
 
-- [ ] add `execx.BaseName(command string) string`: split on `/` and `\`, make the last part lowercase, strip `.exe`, `.cmd` and `.bat`
-- [ ] add `TestBaseName` to `pkg/execx/execx_test.go` with these cases (input gives result): empty gives empty; `claude` gives `claude`; `Claude.EXE` gives `claude`; `/usr/bin/claude` gives `claude`; `C:\bin\claude.cmd` gives `claude`; `run.bat` gives `run`; `codex-as-claude.sh` gives `codex-as-claude.sh`; copy all cases of the existing `commandBaseName` test too
-- [ ] add `CommandName(command, executorName string) string` to `pkg/session`: `execx.BaseName(command)`, or `executorName` when the command is empty
-- [ ] add the `State` struct with `Phase`, `Step`, `Executor`, `Command`, `PlanHash`, `Branch`, `Head`
-- [ ] add `Record.Mismatch(s State) string`: check version, session id, phase, step, executor, command, plan hash, branch and HEAD in that order; return `""` for a match, otherwise the first reason (for example `plan changed`, `HEAD changed`, `HEAD unknown`)
-- [ ] write table-driven tests for `Mismatch` with one case for each match field, the full match, an empty plan hash and an empty branch on both sides, an empty HEAD on each side, and a change in the fields that are not matched
-- [ ] write tests for `CommandName` (empty command, full path, Windows path, `.cmd`, wrapper script, `agrouter`)
-- [ ] run `go test ./pkg/...` - must pass before task 3
+- [x] add `execx.BaseName(command string) string`: split on `/` and `\`, make the last part lowercase, strip `.exe`, `.cmd` and `.bat`
+- [x] add `TestBaseName` to `pkg/execx/execx_test.go` with these cases (input gives result): empty gives empty; `claude` gives `claude`; `Claude.EXE` gives `claude`; `/usr/bin/claude` gives `claude`; `C:\bin\claude.cmd` gives `claude`; `run.bat` gives `run`; `codex-as-claude.sh` gives `codex-as-claude.sh`; copy all cases of the existing `commandBaseName` test too
+- [x] add `CommandName(command, executorName string) string` to `pkg/session`: `execx.BaseName(command)`, or `executorName` when the command is empty
+- [x] add the `State` struct with `Phase`, `Step`, `Executor`, `Command`, `PlanHash`, `Branch`, `Head`
+- [x] add `Record.Mismatch(s State) string`: check version, session id, phase, step, executor, command, plan hash, branch and HEAD in that order; return `""` for a match, otherwise the first reason (for example `plan changed`, `HEAD changed`, `HEAD unknown`)
+- [x] write table-driven tests for `Mismatch` with one case for each match field, the full match, an empty plan hash and an empty branch on both sides, an empty HEAD on each side, and a change in the fields that are not matched
+- [x] write tests for `CommandName` (empty command, full path, Windows path, `.cmd`, wrapper script, `agrouter`)
+- [x] run `go test ./pkg/...` - must pass before task 3
 
 ### Task 3: Delete the record when a completed log is archived
 

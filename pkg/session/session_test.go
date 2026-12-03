@@ -64,6 +64,69 @@ func stubRemoveFile(t *testing.T, fn func(string) error) {
 	t.Cleanup(func() { removeFile = orig })
 }
 
+func TestRecord_Mismatch(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(r *Record, s *State)
+		want   string
+	}{
+		{name: "full match", change: func(*Record, *State) {}, want: ""},
+		{name: "version", change: func(r *Record, _ *State) { r.Version = 2 }, want: "unknown version"},
+		{name: "malformed id", change: func(r *Record, _ *State) { r.SessionID = "--help" }, want: "malformed session id"},
+		{name: "empty id", change: func(r *Record, _ *State) { r.SessionID = "" }, want: "malformed session id"},
+		{name: "phase", change: func(_ *Record, s *State) { s.Phase = status.PhaseReview }, want: "phase changed"},
+		{name: "step", change: func(_ *Record, s *State) { s.Step = "task-4" }, want: "step changed"},
+		{name: "executor", change: func(_ *Record, s *State) { s.Executor = "codex" }, want: "executor changed"},
+		{name: "command", change: func(_ *Record, s *State) { s.Command = "claude" }, want: "command changed"},
+		{name: "plan hash", change: func(_ *Record, s *State) { s.PlanHash = "sha256:0000" }, want: "plan changed"},
+		{name: "plan hash appears", change: func(r *Record, _ *State) { r.PlanHash = "" }, want: "plan changed"},
+		{name: "branch", change: func(_ *Record, s *State) { s.Branch = "other" }, want: "branch changed"},
+		{name: "branch detached", change: func(_ *Record, s *State) { s.Branch = "" }, want: "branch changed"},
+		{name: "head", change: func(_ *Record, s *State) { s.Head = "810c0ff0" }, want: "HEAD changed"},
+		{name: "empty plan hash on both sides", change: func(r *Record, s *State) { r.PlanHash, s.PlanHash = "", "" }, want: ""},
+		{name: "empty branch on both sides", change: func(r *Record, s *State) { r.Branch, s.Branch = "", "" }, want: ""},
+		{name: "empty head in the record", change: func(r *Record, _ *State) { r.Head = "" }, want: "HEAD unknown"},
+		{name: "empty head in the state", change: func(_ *Record, s *State) { s.Head = "" }, want: "HEAD unknown"},
+		{name: "empty head on both sides", change: func(r *Record, s *State) { r.Head, s.Head = "", "" }, want: "HEAD unknown"},
+		{name: "first reason wins", change: func(_ *Record, s *State) { s.Step, s.Head = "task-4", "" }, want: "step changed"},
+		{name: "fields that are not matched", change: func(r *Record, _ *State) {
+			r.PlanFile, r.Started, r.TimedOut = "other.md", time.Time{}, false
+		}, want: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := testRecord()
+			state := State{Phase: rec.Phase, Step: rec.Step, Executor: rec.Executor, Command: rec.Command,
+				PlanHash: rec.PlanHash, Branch: rec.Branch, Head: rec.Head}
+			tc.change(&rec, &state)
+			assert.Equal(t, tc.want, rec.Mismatch(state))
+		})
+	}
+}
+
+func TestCommandName(t *testing.T) {
+	tests := []struct {
+		name     string
+		command  string
+		executor string
+		want     string
+	}{
+		{name: "empty command", command: "", executor: "codex", want: "codex"},
+		{name: "full path", command: "/usr/local/bin/claude", executor: "claude", want: "claude"},
+		{name: "windows path", command: `C:\Tools\Claude.EXE`, executor: "claude", want: "claude"},
+		{name: "cmd shim", command: "codex.cmd", executor: "codex", want: "codex"},
+		{name: "wrapper script", command: "/opt/scripts/codex-as-claude.sh", executor: "claude", want: "codex-as-claude.sh"},
+		{name: "agrouter", command: "agrouter", executor: "claude", want: "agrouter"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, CommandName(tc.command, tc.executor))
+		})
+	}
+}
+
 func TestPath(t *testing.T) {
 	dir := filepath.Join(".ralphex", "progress")
 	tests := []struct {

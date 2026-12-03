@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/svtlv/ralphex/pkg/execx"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -43,6 +44,56 @@ type Record struct {
 	Branch    string       `json:"branch"`
 	Head      string       `json:"head"`
 	TimedOut  bool         `json:"timed_out"`
+}
+
+// State describes the step that a run is about to start, to match against a stored record.
+type State struct {
+	Phase    status.Phase
+	Step     string
+	Executor string
+	Command  string // command identity, see CommandName
+	PlanHash string
+	Branch   string
+	Head     string
+}
+
+// Mismatch returns "" when the session of the record can be resumed in state s, otherwise
+// the first reason why it cannot. a reason never contains a value or an id. an empty plan hash
+// or branch on both sides matches; an empty HEAD on either side does not, because a commit
+// cannot be ruled out. plan file, start time and timeout flag are not matched.
+func (r Record) Mismatch(s State) string {
+	switch {
+	case r.Version != Version:
+		return "unknown version"
+	case !sessionIDRegex.MatchString(r.SessionID):
+		return "malformed session id"
+	case r.Phase != s.Phase:
+		return "phase changed"
+	case r.Step != s.Step:
+		return "step changed"
+	case r.Executor != s.Executor:
+		return "executor changed"
+	case r.Command != s.Command:
+		return "command changed"
+	case r.PlanHash != s.PlanHash:
+		return "plan changed"
+	case r.Branch != s.Branch:
+		return "branch changed"
+	case r.Head == "" || s.Head == "":
+		return "HEAD unknown"
+	case r.Head != s.Head:
+		return "HEAD changed"
+	}
+	return ""
+}
+
+// CommandName returns the command identity that a record stores: the base name of the
+// configured command, or executorName when no command is configured.
+func CommandName(command, executorName string) string {
+	if command == "" {
+		return executorName
+	}
+	return execx.BaseName(command)
 }
 
 // Path returns the record path that belongs to a progress file, in the same directory:

@@ -30,6 +30,20 @@ func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd 
 	return exec.CommandContext(ctx, name, args...)
 }
 
+// BaseName returns the lowercase base name of a command path without a .exe, .cmd or
+// .bat extension. it splits on both separators, so a Windows path is read on any host.
+func BaseName(command string) string {
+	name := command
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	name = strings.ToLower(name)
+	for _, ext := range []string{".exe", ".cmd", ".bat"} {
+		name = strings.TrimSuffix(name, ext)
+	}
+	return name
+}
+
 // adapt returns the program and arguments to hand to os/exec, prefixing "cmd /C"
 // when the target is a Windows batch file. only an explicit .cmd or .bat path is
 // wrapped: a bare name such as "claude" is resolved by exec.LookPath through
