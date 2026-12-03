@@ -94,12 +94,12 @@ Open question 3 of the epic (form of the start report): use the proposed default
 
 ### Task 4: Verify acceptance criteria
 
-- [ ] confirm that tests show: the claude report comes before the process starts; the codex report comes during the run with the banner id and never for an untrusted banner; a codex wrapper command gets `resume <id> -` on a resume
-- [ ] run `make fmt`
-- [ ] run `make test` - all tests must pass
-- [ ] run `make lint` - fix all issues
-- [ ] run `GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] verify that coverage of the new code is 80% or more
+- [x] confirm that tests show: the claude report comes before the process starts; the codex report comes during the run with the banner id and never for an untrusted banner; a codex wrapper command gets `resume <id> -` on a resume
+- [x] run `make fmt`
+- [x] run `make test` - all tests must pass
+- [x] run `make lint` - fix all issues
+- [x] run `GOOS=windows GOARCH=amd64 go build ./...`
+- [x] verify that coverage of the new code is 80% or more
 
 ### Task 5: Update documentation
 
