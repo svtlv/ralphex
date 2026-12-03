@@ -26,9 +26,9 @@ in 8 minutes after a restart.
   of a fresh session. A record that does not match, or a resume the CLI refuses, falls back to today's
   fresh session and says so in the log.
 - Both setups: the claude executor (also through `agrouter` with `exec claude` first) and the codex
-  executor. Today `CodexExecutor.CanResume` is false for wrapper scripts such as `codex-agrouter.sh`
-  (`pkg/executor/codex.go:184`); the routed codex setup needs a way to resume too (for example a
-  wrapper flag that forwards `exec resume <id>`, or agrouter keeping the chosen model for a resume).
+  executor. `CodexExecutor.CanResume` is true for every `codex_command` (`pkg/executor/codex.go`), so
+  a routed codex wrapper such as `codex-agrouter.sh` resumes only if it forwards
+  `exec <options> resume <id> -` to codex (for example agrouter keeping the chosen model for a resume).
 - Clear the record when the phase completes, so a later run never resumes a finished session.
 - Tests: a killed process between rounds resumes the same session id for plan, task and review; a
   changed plan or branch starts fresh; a refused resume falls back once.

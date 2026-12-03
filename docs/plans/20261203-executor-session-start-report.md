@@ -110,10 +110,10 @@ Open question 3 of the epic (form of the start report): use the proposed default
 - Modify: `docs/custom-providers.md`
 - Modify: `docs/backlog/session-ids-lost-on-process-restart.md`
 
-- [ ] `CLAUDE.md`, "Review-round session resume": correct the sentence that limits resume to the real CLIs; codex resumes with every `codex_command` (the wrapper forwards the arguments); claude resume rules do not change
-- [ ] `llms.txt` and `README.md` (Transient retry) and `docs/custom-providers.md` (Timeout / stuck): correct the sentence that limits resume to the real `claude` and `codex` CLIs; keep the edits to these sentences, because Story 6 rewrites the sections
-- [ ] `docs/backlog/session-ids-lost-on-process-restart.md`: correct the sentence that says `CodexExecutor.CanResume` is false for wrapper scripts
-- [ ] run `go test ./...` - must pass
+- [x] `CLAUDE.md`, "Review-round session resume": correct the sentence that limits resume to the real CLIs; codex resumes with every `codex_command` (the wrapper forwards the arguments); claude resume rules do not change
+- [x] `llms.txt` and `README.md` (Transient retry) and `docs/custom-providers.md` (Timeout / stuck): correct the sentence that limits resume to the real `claude` and `codex` CLIs; keep the edits to these sentences, because Story 6 rewrites the sections
+- [x] `docs/backlog/session-ids-lost-on-process-restart.md`: correct the sentence that says `CodexExecutor.CanResume` is false for wrapper scripts
+- [x] run `go test ./...` - must pass
 
 ## Post-Completion
 
