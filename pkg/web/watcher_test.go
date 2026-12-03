@@ -11,6 +11,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmaxmax/go-sse"
@@ -64,6 +65,9 @@ func TestIsProgressFile(t *testing.T) {
 		{"progress-test.log", false},
 		{"my-progress-test.txt", false},
 		{".progress-test.txt", false},
+		{"session-test.json", false},
+		{"session.json", false},
+		{"/some/project/.ralphex/progress/session-test.json", false},
 		{"", false},
 	}
 
@@ -266,6 +270,37 @@ func TestWatcher_IgnoresNonProgressFiles(t *testing.T) {
 	// verify no sessions discovered
 	sessions := sm.All()
 	assert.Empty(t, sessions)
+}
+
+func TestWatcher_HandleEventIgnoresSessionRecord(t *testing.T) {
+	tests := []struct {
+		name string
+		op   fsnotify.Op
+	}{
+		{name: "create", op: fsnotify.Create},
+		{name: "write", op: fsnotify.Write},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			// a progress file in the same directory: an event treated as a progress
+			// event would run discovery on the directory and add its session
+			progressPath := filepath.Join(dir, "progress-test.txt")
+			createProgressFile(t, progressPath, "plan.md", "main", "full")
+			recordPath := writeSessionRecord(t, progressPath)
+
+			sm := NewSessionManager()
+			t.Cleanup(sm.Close)
+			w, err := NewWatcher([]string{dir}, sm)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, w.Close()) })
+
+			w.handleEvent(fsnotify.Event{Name: recordPath, Op: tc.op})
+
+			assert.Empty(t, sm.All())
+		})
+	}
 }
 
 func TestWatcher_WatchesSubdirectories(t *testing.T) {

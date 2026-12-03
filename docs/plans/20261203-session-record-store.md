@@ -132,10 +132,10 @@ Two copies of the base name rule exist after this story. Story 3 depends on stor
 - Modify: `pkg/web/watcher_test.go`
 - Modify: `pkg/web/session_manager_test.go`
 
-- [ ] add `isProgressFile` cases that expect `false` for `session-test.json`, `session.json` and a full `.ralphex/progress/session-test.json` path
-- [ ] add a test: a directory with a progress file and a record written by `session.Store` gives exactly one session from `Discover` and from `DiscoverRecursive`
-- [ ] add a test: pass `Create` and `Write` events for the record file through `Watcher.handleEvent`, with an empty session manager and a progress file in the same directory; verify that no dashboard session is added
-- [ ] run `go test ./pkg/...` - must pass before task 5
+- [x] add `isProgressFile` cases that expect `false` for `session-test.json`, `session.json` and a full `.ralphex/progress/session-test.json` path
+- [x] add a test: a directory with a progress file and a record written by `session.Store` gives exactly one session from `Discover` and from `DiscoverRecursive`
+- [x] add a test: pass `Create` and `Write` events for the record file through `Watcher.handleEvent`, with an empty session manager and a progress file in the same directory; verify that no dashboard session is added
+- [x] run `go test ./pkg/...` - must pass before task 5
 
 ### Task 5: Verify acceptance criteria
 
