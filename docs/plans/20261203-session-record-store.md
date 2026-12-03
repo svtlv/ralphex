@@ -117,14 +117,14 @@ Two copies of the base name rule exist after this story. Story 3 depends on stor
 - Modify: `pkg/progress/progress.go`
 - Modify: `pkg/progress/progress_test.go`
 
-- [ ] in `archiveAndTruncateCompleted`, call `session.NewStore(f.Name()).Clear()` after a successful archive and before `truncateProgressFile`, while the progress flock is held
-- [ ] on a delete failure, do not truncate: remove the new archive with `rollbackProgressArchive` and return the error, so `NewLogger` fails and the `Completed:` footer stays
-- [ ] write a test: a `Completed:` log plus a record, then `NewLogger`, deletes the record
-- [ ] write tests: a `Failed:` log and a log without a footer keep the record
-- [ ] write a test: an archive failure keeps the record and the log
-- [ ] write a test: a truncate failure (through `truncateProgressFile`) finds the record already deleted and keeps the completed log, so a crash at that point cannot cause a resume
-- [ ] write a test: a delete failure (a non-empty directory at the record path) gives a `NewLogger` error, keeps the log with its `Completed:` footer and leaves no new archive
-- [ ] run `go test ./pkg/...` - must pass before task 4
+- [x] in `archiveAndTruncateCompleted`, call `session.NewStore(f.Name()).Clear()` after a successful archive and before `truncateProgressFile`, while the progress flock is held
+- [x] on a delete failure, do not truncate: remove the new archive with `rollbackProgressArchive` and return the error, so `NewLogger` fails and the `Completed:` footer stays
+- [x] write a test: a `Completed:` log plus a record, then `NewLogger`, deletes the record
+- [x] write tests: a `Failed:` log and a log without a footer keep the record
+- [x] write a test: an archive failure keeps the record and the log
+- [x] write a test: a truncate failure (through `truncateProgressFile`) finds the record already deleted and keeps the completed log, so a crash at that point cannot cause a resume
+- [x] write a test: a delete failure (a non-empty directory at the record path) gives a `NewLogger` error, keeps the log with its `Completed:` footer and leaves no new archive
+- [x] run `go test ./pkg/...` - must pass before task 4
 
 ### Task 4: Dashboard ignore rule tests
 
