@@ -152,10 +152,10 @@ Two copies of the base name rule exist after this story. Story 3 depends on stor
 **Files:**
 - Modify: `CLAUDE.md`
 
-- [ ] add `pkg/session/` to the Project Structure list, and mention the command base name helper in the `pkg/execx/` line
-- [ ] add a short Key Patterns bullet for the session record store: file name, mode 0600, id check, match rule, delete on archive, and that no phase uses it yet
-- [ ] state in that bullet that `pkg/executor` keeps its own `commandBaseName` copy until Story 3 switches to `execx.BaseName`
-- [ ] leave `README.md`, `llms.txt` and the "Review-round session resume" pattern unchanged (Story 6 owns them)
+- [x] add `pkg/session/` to the Project Structure list, and mention the command base name helper in the `pkg/execx/` line
+- [x] add a short Key Patterns bullet for the session record store: file name, mode 0600, id check, match rule, delete on archive, and that no phase uses it yet
+- [x] state in that bullet that `pkg/executor` keeps its own `commandBaseName` copy until Story 3 switches to `execx.BaseName`
+- [x] leave `README.md`, `llms.txt` and the "Review-round session resume" pattern unchanged (Story 6 owns them)
 
 ## Post-Completion
 
