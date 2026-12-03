@@ -1,0 +1,296 @@
+package session
+
+import (
+	"errors"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"runtime"
+	"testing"
+	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+
+	"github.com/svtlv/ralphex/pkg/status"
+)
+
+const testID = "6f1c2c1e-6a5b-4b77-9d0e-2f0c1d1b8a11"
+
+func testRecord() Record {
+	return Record{
+		Version:   Version,
+		Phase:     status.PhaseTask,
+		Step:      "task-3",
+		Executor:  "claude",
+		Command:   "agrouter",
+		SessionID: testID,
+		Started:   time.Date(2026, 12, 3, 14, 2, 11, 0, time.UTC),
+		PlanFile:  "docs/plans/20261203-cache.md",
+		PlanHash:  "sha256:9b1d",
+		Branch:    "cache",
+		Head:      "c6e65df0",
+		TimedOut:  true,
+	}
+}
+
+func newTestStore(t *testing.T) *Store {
+	t.Helper()
+	return NewStore(filepath.Join(t.TempDir(), "progress-cache.txt"))
+}
+
+func dirNames(t *testing.T, dir string) []string {
+	t.Helper()
+	entries, err := os.ReadDir(dir)
+	require.NoError(t, err)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	return names
+}
+
+// blockPath puts a non-empty directory at path, so a rename over it, a read and a remove all fail.
+func blockPath(t *testing.T, path string) {
+	t.Helper()
+	require.NoError(t, os.Mkdir(path, 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(path, "keep"), []byte("x"), 0o600))
+}
+
+func stubRemoveFile(t *testing.T, fn func(string) error) {
+	t.Helper()
+	orig := removeFile
+	removeFile = fn
+	t.Cleanup(func() { removeFile = orig })
+}
+
+func TestPath(t *testing.T) {
+	dir := filepath.Join(".ralphex", "progress")
+	tests := []struct {
+		name     string
+		progress string
+		want     string
+	}{
+		{name: "plan stem", progress: "progress-cache.txt", want: "session-cache.json"},
+		{name: "review suffix", progress: "progress-cache-review.txt", want: "session-cache-review.json"},
+		{name: "external suffix", progress: "progress-cache-codex.txt", want: "session-cache-codex.json"},
+		{name: "plan mode suffix", progress: "progress-plan-add-caching.txt", want: "session-plan-add-caching.json"},
+		{name: "mode only", progress: "progress-review.txt", want: "session-review.json"},
+		{name: "no stem", progress: "progress.txt", want: "session.json"},
+		{name: "stem contains progress", progress: "progress-show-progress-bar.txt", want: "session-show-progress-bar.json"},
+		{name: "stem starts with progress", progress: "progress-progress-bar.txt", want: "session-progress-bar.json"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, filepath.Join(dir, tc.want), Path(filepath.Join(dir, tc.progress)))
+		})
+	}
+}
+
+func TestNewStore(t *testing.T) {
+	dir := t.TempDir()
+	store := NewStore(filepath.Join(dir, "progress-cache.txt"))
+	assert.Equal(t, filepath.Join(dir, "session-cache.json"), store.Path())
+}
+
+func TestStore_WriteRead(t *testing.T) {
+	t.Run("all fields", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, testRecord(), got)
+
+		data, err := os.ReadFile(store.Path())
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"version":1,"phase":"task","step":"task-3","executor":"claude","command":"agrouter",
+			"session_id":"6f1c2c1e-6a5b-4b77-9d0e-2f0c1d1b8a11","started":"2026-12-03T14:02:11Z",
+			"plan_file":"docs/plans/20261203-cache.md","plan_hash":"sha256:9b1d","branch":"cache",
+			"head":"c6e65df0","timed_out":true}`, string(data))
+	})
+
+	t.Run("sets the version", func(t *testing.T) {
+		store := newTestStore(t)
+		rec := testRecord()
+		rec.Version = 0
+		require.NoError(t, store.Write(rec))
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, Version, got.Version)
+	})
+
+	t.Run("upper case id", func(t *testing.T) {
+		store := newTestStore(t)
+		rec := testRecord()
+		rec.SessionID = "6F1C2C1E-6A5B-4B77-9D0E-2F0C1D1B8A11"
+		require.NoError(t, store.Write(rec))
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, rec.SessionID, got.SessionID)
+	})
+
+	t.Run("file mode", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("windows has no unix file modes")
+		}
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+
+		info, err := os.Stat(store.Path())
+		require.NoError(t, err)
+		assert.Equal(t, fs.FileMode(0o600), info.Mode().Perm())
+	})
+
+	t.Run("overwrite leaves no temp file", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+		rec := testRecord()
+		rec.Step = "task-4"
+		require.NoError(t, store.Write(rec))
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, "task-4", got.Step)
+		assert.Equal(t, []string{"session-cache.json"}, dirNames(t, filepath.Dir(store.Path())))
+	})
+}
+
+func TestStore_WriteFailures(t *testing.T) {
+	t.Run("malformed id keeps the old record", func(t *testing.T) {
+		ids := []string{"", "--help", testID + " ", " " + testID, "-" + testID, testID + "\n",
+			"6f1c2c1e6a5b4b779d0e2f0c1d1b8a11", "gf1c2c1e-6a5b-4b77-9d0e-2f0c1d1b8a11"}
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+
+		for _, id := range ids {
+			rec := testRecord()
+			rec.SessionID = id
+			rec.Step = "other"
+			require.Error(t, store.Write(rec), "id %q", id)
+		}
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, testRecord(), got)
+	})
+
+	t.Run("missing directory", func(t *testing.T) {
+		store := NewStore(filepath.Join(t.TempDir(), "missing", "progress-cache.txt"))
+		err := store.Write(testRecord())
+		require.ErrorIs(t, err, fs.ErrNotExist)
+	})
+
+	t.Run("rename failure leaves no temp file", func(t *testing.T) {
+		store := newTestStore(t)
+		blockPath(t, store.Path())
+
+		err := store.Write(testRecord())
+		require.ErrorContains(t, err, "publish session record")
+		assert.Equal(t, []string{"session-cache.json"}, dirNames(t, filepath.Dir(store.Path())))
+	})
+}
+
+func TestStore_Read(t *testing.T) {
+	t.Run("missing file", func(t *testing.T) {
+		got, ok, err := newTestStore(t).Read()
+		require.NoError(t, err)
+		assert.False(t, ok)
+		assert.Equal(t, Record{}, got)
+	})
+
+	invalid := []struct {
+		name    string
+		content string
+		cause   string
+	}{
+		{name: "corrupt json", content: `{"version":1,`, cause: "decode session record"},
+		{name: "empty file", content: "", cause: "decode session record"},
+		{name: "null", content: "null", cause: "unknown session record version 0"},
+		{name: "unknown version", content: `{"version":2,"session_id":"` + testID + `"}`, cause: "unknown session record version 2"},
+		{name: "flag as id", content: `{"version":1,"session_id":"--help"}`, cause: "malformed session id"},
+		{name: "id with a suffix", content: `{"version":1,"session_id":"` + testID + ` --help"}`, cause: "malformed session id"},
+	}
+	for _, tc := range invalid {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestStore(t)
+			require.NoError(t, os.WriteFile(store.Path(), []byte(tc.content), 0o600))
+
+			got, ok, err := store.Read()
+			require.ErrorIs(t, err, ErrDiscarded)
+			assert.Contains(t, err.Error(), tc.cause)
+			assert.NotContains(t, err.Error(), testID)
+			assert.NotContains(t, err.Error(), "--help")
+			assert.False(t, ok)
+			assert.Equal(t, Record{}, got)
+			assert.NoFileExists(t, store.Path())
+		})
+	}
+
+	t.Run("read error keeps the file", func(t *testing.T) {
+		store := newTestStore(t)
+		blockPath(t, store.Path())
+
+		_, ok, err := store.Read()
+		require.ErrorContains(t, err, "read session record")
+		require.NotErrorIs(t, err, ErrDiscarded)
+		assert.False(t, ok)
+		assert.DirExists(t, store.Path())
+	})
+
+	t.Run("delete failure of an invalid record", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, os.WriteFile(store.Path(), []byte(`{"version":2}`), 0o600))
+		errDelete := errors.New("delete refused")
+		stubRemoveFile(t, func(string) error { return errDelete })
+
+		got, ok, err := store.Read()
+		require.ErrorIs(t, err, errDelete)
+		require.NotErrorIs(t, err, ErrDiscarded)
+		assert.Contains(t, err.Error(), "unknown session record version 2")
+		assert.False(t, ok)
+		assert.Equal(t, Record{}, got)
+		assert.FileExists(t, store.Path())
+	})
+
+	t.Run("invalid record already gone counts as discarded", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, os.WriteFile(store.Path(), []byte("null"), 0o600))
+		stubRemoveFile(t, func(name string) error {
+			require.NoError(t, os.Remove(name))
+			return &fs.PathError{Op: "remove", Path: name, Err: fs.ErrNotExist}
+		})
+
+		_, ok, err := store.Read()
+		require.ErrorIs(t, err, ErrDiscarded)
+		assert.False(t, ok)
+	})
+}
+
+func TestStore_Clear(t *testing.T) {
+	t.Run("with a file", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+		require.NoError(t, store.Clear())
+		assert.NoFileExists(t, store.Path())
+	})
+
+	t.Run("without a file", func(t *testing.T) {
+		require.NoError(t, newTestStore(t).Clear())
+	})
+
+	t.Run("delete failure", func(t *testing.T) {
+		store := newTestStore(t)
+		blockPath(t, store.Path())
+		require.ErrorContains(t, store.Clear(), "delete session record")
+		assert.DirExists(t, store.Path())
+	})
+}
