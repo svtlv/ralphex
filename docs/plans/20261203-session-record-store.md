@@ -139,13 +139,13 @@ Two copies of the base name rule exist after this story. Story 3 depends on stor
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] confirm that tests show the store writes, reads, matches and clears a record, and rejects a malformed id
-- [ ] confirm that tests show the web watcher does not list a `session-*.json` file
-- [ ] confirm that `git diff --name-only` against the `windows` branch lists no file under `pkg/executor/`
-- [ ] run the full test suite with `make test`
-- [ ] run `make lint` and `make fmt`, and fix all issues
-- [ ] run `GOOS=windows GOARCH=amd64 go build ./...` and `GOOS=windows GOARCH=amd64 go vet ./pkg/session/... ./pkg/progress/... ./pkg/execx/...`
-- [ ] verify that `pkg/session` test coverage is 80% or more
+- [x] confirm that tests show the store writes, reads, matches and clears a record, and rejects a malformed id
+- [x] confirm that tests show the web watcher does not list a `session-*.json` file
+- [x] confirm that `git diff --name-only` against the `windows` branch lists no file under `pkg/executor/`
+- [x] run the full test suite with `make test`
+- [x] run `make lint` and `make fmt`, and fix all issues
+- [x] run `GOOS=windows GOARCH=amd64 go build ./...` and `GOOS=windows GOARCH=amd64 go vet ./pkg/session/... ./pkg/progress/... ./pkg/execx/...`
+- [x] verify that `pkg/session` test coverage is 80% or more
 
 ### Task 6: Update documentation
 
