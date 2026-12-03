@@ -86,11 +86,11 @@ Open question 3 of the epic (form of the start report): use the proposed default
 - Modify: `pkg/executor/codex_test.go`
 - Modify: `pkg/processor/phase/phase.go`
 
-- [ ] make `CodexExecutor.CanResume` return true; its comment states that a `codex_command` wrapper must forward `exec <options> resume <id> -` to codex
-- [ ] correct the `SessionExecutor` comment in `phase.go`, which names wrapper scripts as executors that cannot resume
-- [ ] change `TestCodexExecutor_CanResume`: every case expects true, including `codex-agrouter.sh`, `codex-as-claude.sh`, `agrouter` and `my-codex`
-- [ ] add a table-driven test: with a wrapper command, a resume run calls that command, the argv starts with `exec` and ends with `resume <id> -`
-- [ ] run `go test ./pkg/...` - must pass before task 4
+- [x] make `CodexExecutor.CanResume` return true; its comment states that a `codex_command` wrapper must forward `exec <options> resume <id> -` to codex
+- [x] correct the `SessionExecutor` comment in `phase.go`, which names wrapper scripts as executors that cannot resume
+- [x] change `TestCodexExecutor_CanResume`: every case expects true, including `codex-agrouter.sh`, `codex-as-claude.sh`, `agrouter` and `my-codex`
+- [x] add a table-driven test: with a wrapper command, a resume run calls that command, the argv starts with `exec` and ends with `resume <id> -`
+- [x] run `go test ./pkg/...` - must pass before task 4
 
 ### Task 4: Verify acceptance criteria
 

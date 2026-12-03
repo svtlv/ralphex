@@ -2443,15 +2443,52 @@ func TestCodexExecutor_CanResume(t *testing.T) {
 		{command: "/usr/local/bin/codex", want: true},
 		{command: `C:\Users\me\.codex\bin\codex.exe`, want: true},
 		{command: "CODEX.EXE", want: true},
-		{command: ".ralphex/scripts/codex-agrouter.sh", want: false},
-		{command: "scripts/codex-as-claude/codex-as-claude.sh", want: false},
-		{command: "agrouter", want: false},
-		{command: "my-codex", want: false},
+		{command: ".ralphex/scripts/codex-agrouter.sh", want: true},
+		{command: "scripts/codex-as-claude/codex-as-claude.sh", want: true},
+		{command: "agrouter", want: true},
+		{command: "my-codex", want: true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.command, func(t *testing.T) {
 			e := &CodexExecutor{Command: tc.command}
 			assert.Equal(t, tc.want, e.CanResume())
+		})
+	}
+}
+
+func TestCodexExecutor_RunSession_wrapperResume(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+	}{
+		{name: "agrouter script", command: ".ralphex/scripts/codex-agrouter.sh"},
+		{name: "codex-as-claude script", command: "scripts/codex-as-claude/codex-as-claude.sh"},
+		{name: "agrouter binary", command: "agrouter"},
+		{name: "custom name", command: "my-codex"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			var gotName string
+			var gotArgs []string
+			mock := &mockCodexRunner{
+				runFunc: func(_ context.Context, name string, args ...string) (CodexStreams, func() error, error) {
+					gotName, gotArgs = name, args
+					return mockStreams("", "out"), mockWait(), nil
+				},
+			}
+			e := &CodexExecutor{Command: tc.command, runner: mock}
+
+			result := e.RunSession(context.Background(), "p", SessionSpec{ID: resumeTestSessionID, Resume: true})
+
+			require.NoError(t, result.Error)
+			assert.Equal(t, tc.command, gotName)
+			require.GreaterOrEqual(t, len(gotArgs), 4)
+			assert.Equal(t, "exec", gotArgs[0])
+			assert.Equal(t, []string{"resume", resumeTestSessionID, "-"}, gotArgs[len(gotArgs)-3:])
+			assert.Equal(t, resumeTestSessionID, result.SessionID)
 		})
 	}
 }

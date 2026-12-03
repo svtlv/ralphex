@@ -71,8 +71,8 @@ type Executor interface {
 }
 
 // SessionExecutor is an optional Executor capability: running a prompt inside a named session
-// so a retried review round can resume it. executors that do not implement it (mocks, wrapper
-// scripts) behave as plain Executors.
+// so a retried review round can resume it. executors that do not implement it, and executors
+// whose CanResume is false, behave as plain Executors.
 type SessionExecutor interface {
 	Executor
 	// CanResume reports whether the configured command supports session resume.

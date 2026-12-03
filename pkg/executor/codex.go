@@ -183,17 +183,11 @@ func (e *CodexExecutor) RunSession(ctx context.Context, prompt string, spec Sess
 	return result
 }
 
-// CanResume reports whether this executor can resume a codex session. it is true only for the
-// real codex CLI (empty command, or base name codex / codex.exe, split on both path separators).
-// wrapper scripts such as codex-agrouter.sh or codex-as-claude.sh never resume.
-func (e *CodexExecutor) CanResume() bool {
-	switch commandBaseName(e.Command) {
-	case "", "codex":
-		return true
-	default:
-		return false
-	}
-}
+// CanResume reports whether this executor can resume a codex session. it is true for every
+// codex_command, so a wrapper command must forward `exec <options> resume <id> -` to codex.
+// ralphex does not check this: a wrapper that drops those arguments starts a new session which
+// receives only the short resume prompt.
+func (e *CodexExecutor) CanResume() bool { return true }
 
 // NewSessionID returns "" because codex assigns the session id itself; the caller learns it
 // from SessionSpec.OnStart during the run, and from Result.SessionID after the run.
