@@ -16,25 +16,25 @@
 | 3 | Shared session round with persistence, review phases | 1, 2 | queued | — | — | — |
 | 4 | Task iteration resume | 3 | queued | — | — | — |
 | 5 | Plan creation, external review and finalize resume | 3 | queued | — | — | — |
-| 6 | Documentation | 4, 5 | queued | — | — | — |
+| 6 | Documentation | 4, 5, 7 | queued | — | — | — |
+| 7 | Skip finished phases on restart | 3 | queued | — | — | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
 
 A ralphex process that dies (killed with its parent, a host restart, a crash) must not repeat the work of the interrupted session. Each phase writes the id of its active session to a record file beside the progress file. The next run of the same plan, on the same branch, HEAD and executor, continues that session with a short resume prompt. This matters now: on 2026-12-01/02 five supervisor deaths each repeated a task or review round, and one restarted review spent a whole 5-hour quota in 8 minutes.
 
-The epic covers plan creation, task iterations, the internal review (first pass and loop), the external review (codex review step and claude evaluation step) and finalize. It covers the claude executor (also `agrouter ... exec claude`) and the codex executor (also any `codex_command` wrapper, for example the routed `codex-agrouter.sh`).
+A restarted run also skips the phases that the previous run of the same plan already finished, and starts at the first unfinished phase (user decision, 2026-12-04). The epic covers plan creation, task iterations, the internal review (first pass and loop), the external review (codex review step and claude evaluation step) and finalize. It covers the claude executor (also `agrouter ... exec claude`) and the codex executor (also any `codex_command` wrapper, for example the routed `codex-agrouter.sh`).
 
 ### Non-goals
 
-- No phase skipping. A restarted full run still enters at the task phase and runs every later phase again. A finished phase has no record, so it starts fresh. Skipping finished phases is a separate feature.
 - No new config keys. Resume needs no setting (user rule).
 - No model or effort pin on a resume. agrouter can select any model for a resume (user rule).
 - No detection of codex wrappers: no marker line, no name rule, no probe (user rule).
 - No resume for the plan review phase (reviewer and planner revision), the custom external review script, or the `*-as-claude` claude wrappers.
 - No session ids in the progress log. The existing rule (ids in memory, now also in the record file only) stays.
 - No resume across machines, checkouts or users.
-- No change to agrouter or to the autopilot wrapper `codex-agrouter.sh` (cc-stuff owns it). The cc-stuff backlog item `docs/backlog/20261203-autopilot-codex-wrapper-resume.md` (cc-stuff commit 744796f) tracks the wrapper hand-off. Phase skipping is backlog item `docs/backlog/20261203-restart-repeats-finished-phases.md`.
+- No change to agrouter or to the autopilot wrapper `codex-agrouter.sh` (cc-stuff owns it). The cc-stuff backlog item `docs/backlog/20261203-autopilot-codex-wrapper-resume.md` (cc-stuff commit 744796f) tracks the wrapper hand-off. Story 7 fixes the backlog item `docs/backlog/20261203-restart-repeats-finished-phases.md` (phase skipping).
 
 ## 2. Today
 
@@ -144,14 +144,14 @@ Each phase has its own short resume prompt. Like `resumeRoundPrompt`, it says "c
 
 ## 6. Implementation stories
 
-Stories 1 and 2 ship alone and change no behavior that a user sees, except that codex wrappers now resume in-process review rounds. Story 3 turns on restart resume for reviews; stories 4 and 5 add the other phases. Story 6 updates the docs once all behavior is in.
+Stories 1 and 2 ship alone and change no behavior that a user sees, except that codex wrappers now resume in-process review rounds. Story 3 turns on restart resume for reviews; stories 4 and 5 add the other phases. Story 7 skips finished phases after a restart. Story 6 updates the docs once all behavior is in.
 
 ```
-1 Session record store ──┐
-                         ├──▶ 3 Shared session round + review ──┬──▶ 4 Task resume ─────────────┐
-2 Executor start report ─┘                                      └──▶ 5 Plan, external, finalize ─┴──▶ 6 Docs
+1 Session record store ──┐                                      ┌──▶ 4 Task resume ─────────────┐
+                         ├──▶ 3 Shared session round + review ──┼──▶ 5 Plan, external, finalize ─┼──▶ 6 Docs
+2 Executor start report ─┘                                      └──▶ 7 Skip finished phases ─────┘
 ```
-**Note:** stories 1 and 2 run in parallel. Story 3 needs both. Stories 4 and 5 run in parallel after story 3. Story 6 needs 4 and 5.
+**Note:** stories 1 and 2 run in parallel. Story 3 needs both. Stories 4, 5 and 7 run in parallel after story 3. Story 6 needs 4, 5 and 7.
 
 ### Story 1 — Session record store
 **Depends on:** none
@@ -196,12 +196,23 @@ Stories 1 and 2 ship alone and change no behavior that a user sees, except that 
 - **Done when:** tests show a restarted process resumes the same session id for a plan creation iteration, the codex review step, the claude evaluation step and finalize, and a custom script run never resumes.
 
 ### Story 6 — Documentation
-**Depends on:** 4, 5
+**Depends on:** 4, 5, 7
 
 - Rewrite the "Review-round session resume" pattern in `CLAUDE.md` as session resume for all phases, with the record file, the match rules and the task rule.
 - Update `llms.txt` and `README.md` (Transient retry, Rate limit retry, the resume section) and the task-phase fresh-session note.
 - Remove the fixed backlog item `docs/backlog/session-ids-lost-on-process-restart.md` and its `docs/backlog/README.md` line.
-- **Done when:** `CLAUDE.md`, `llms.txt` and `README.md` describe the record file, the match rules, the task rule and the codex wrapper contract, and no text still says that the session id is kept in memory only.
+- Describe phase skipping (Story 7) beside session resume.
+- **Done when:** `CLAUDE.md`, `llms.txt` and `README.md` describe the record file, the match rules, the task rule, phase skipping and the codex wrapper contract, and no text still says that the session id is kept in memory only.
+
+### Story 7 — Skip finished phases on restart
+**Depends on:** 3
+
+- When a phase of a run finishes, ralphex records it beside the progress file: the phase name, the plan hash, the branch and the HEAD at its end. A `Completed:` run archives the log and deletes this record, so a new `--review` run on the same path still runs every phase.
+- A restarted run of the same plan, mode, branch and executor skips each recorded phase and logs one line per skip (`skipping <phase>: finished in the previous run`), then starts at the first unfinished phase. That phase can then resume its interrupted session (stories 3 to 5).
+- The task phase starts no session when the plan has no unchecked task (`HasUncompletedTasks` before the first iteration).
+- Guard: skip only while the recorded HEAD is the current HEAD or an ancestor of it on the same branch (commits of the interrupted later phase are its own work), and the plan hash matches. A failed match logs the reason and runs the phase.
+- Remove the fixed backlog item `docs/backlog/20261203-restart-repeats-finished-phases.md` and its `docs/backlog/README.md` line.
+- **Done when:** tests show that a run restarted during the external review skips the task phase and both claude review passes and enters the external review; a restart after a plan edit or on another branch runs every phase; a plan with every task ticked starts no task session; a completed run followed by a new run runs every phase.
 
 ## 7. Open questions, settled per story
 
@@ -216,6 +227,8 @@ The plan of each story settles the questions of its rows and records the answer.
 | 5 | 3 | Wording of the three log lines | As in Target architecture; no session id in the log. |
 | 6 | 4 | Does a pause resume also need the plan file mtime | No: the plan hash covers an edit. |
 | 7 | 5 | Plan creation after the user answered a QUESTION and the process died before the next iteration | Fresh session; the answer is in the progress file. |
+| 8 | 7 | Where the finished phases are stored | In the Story 1 store package, a second small file `phases-<stem>.json` (same dir, 0600, atomic, no `progress-` prefix), so the session record format stays version 1. |
+| 9 | 7 | Does a HEAD that moved by a commit outside ralphex (ancestor rule passes) still skip | Yes; only a rewrite (recorded HEAD not an ancestor) runs the phases again. |
 
 ## 8. Decision log
 
@@ -229,4 +242,5 @@ The plan of each story settles the questions of its rows and records the answer.
 | One JSON record file per progress file, `session-<stem>.json`, mode 0600, atomic write under the progress flock | Lines in the progress file; one file per phase; a `.ralphex/sessions/` folder | Phases are sequential, so one record is enough; the flock already gives one writer; no `progress-` prefix keeps the dashboard clean | agent |
 | HEAD is part of the match, beside plan hash, branch and executor | Plan hash and branch only | Same rule as the in-process round: a commit means the step may be finished | agent |
 | Session ids stay out of the progress log | Log the id | Keeps the existing rule; the record file is enough | agent |
-| Phase skipping, plan review resume and custom script resume are out of scope | Include them | Separate features; the backlog item does not ask for them | agent |
+| Phase skipping is in scope (Story 7): a restarted run starts at the first unfinished phase | Keep it a separate feature (the first design said so) | Restarts after limits repeated the full first review pass three times in this epic's own run | user |
+| Plan review resume and custom script resume are out of scope | Include them | Separate features; the backlog item does not ask for them | agent |
