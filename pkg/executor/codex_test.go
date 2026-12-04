@@ -2654,6 +2654,46 @@ func TestCodexExecutor_startRolloutTail_drainsQueuedIDAfterCancel(t *testing.T) 
 	}
 }
 
+// the resume offset belongs to the resumed session's file, so it stays only for the same id.
+// the id comparison ignores letter case.
+func TestCodexExecutor_startRolloutTail_offsetByID(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "18")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	path := filepath.Join(dir, "rollout-2026-05-18T10-40-06-"+resumeTestSessionID+".jsonl")
+	first := `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first"}]}}` + "\n"
+	second := `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second"}]}}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(first+second), 0o600))
+
+	tests := []struct {
+		name     string
+		resumeID string
+		want     []string
+	}{
+		{name: "same id keeps the offset", resumeID: resumeTestSessionID, want: []string{"second"}},
+		{name: "same id in another letter case keeps the offset", resumeID: strings.ToUpper(resumeTestSessionID), want: []string{"second"}},
+		{name: "other id reads from the start", resumeID: "11111111-1111-4111-8111-111111111111", want: []string{"first", "second"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			e := &CodexExecutor{OutputHandler: func(text string) { got = append(got, strings.TrimSpace(text)) }}
+			ch := make(chan string, 1)
+			ch <- resumeTestSessionID
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel() // canceled up front: the tailer still drains the queued id
+
+			tailCancel, done := e.startRolloutTail(ctx, ch, tc.resumeID, int64(len(first)), nil)
+			<-done
+			tailCancel()
+
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
 func TestCodexExecutor_tailRolloutFile_offset(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)

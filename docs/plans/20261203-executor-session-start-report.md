@@ -16,9 +16,11 @@ The main change that a user can see: under the codex executor, a `codex_command`
 - Files involved:
   - `pkg/executor/executor.go`: `SessionSpec`, `ClaudeExecutor.runClaude`
   - `pkg/executor/codex.go`: `CanResume`, `runCodex`, `stderrStreamOpts`, `processStderr`
-  - `pkg/executor/executor_test.go`, `pkg/executor/codex_test.go`
+  - `pkg/executor/executor_test.go`, `pkg/executor/codex_test.go`, `pkg/processor/phase/round_test.go`
+  - `pkg/config/defaults/config`: `codex_command` comment
   - `pkg/processor/phase/phase.go`: comment on `SessionExecutor`
   - `CLAUDE.md`, `llms.txt`, `README.md`, `docs/custom-providers.md`, `docs/backlog/session-ids-lost-on-process-restart.md`
+  - `docs/backlog/20261203-codex-rollout-ignores-codex-home.md` (new item), `docs/backlog/README.md`
 - Related patterns: table-driven tests with testify, `mocks.CommandRunnerMock` for claude, `mockCodexRunner` for codex, `stderrStreamOpts` for per-run stderr inputs.
 - Dependencies: none. Story 1 runs in parallel and this plan does not need it.
 - `buildArgs` already puts `resume <id> -` after all options. It needs no change.
@@ -114,6 +116,13 @@ Open question 3 of the epic (form of the start report): use the proposed default
 - [x] `llms.txt` and `README.md` (Transient retry) and `docs/custom-providers.md` (Timeout / stuck): correct the sentence that limits resume to the real `claude` and `codex` CLIs; keep the edits to these sentences, because Story 6 rewrites the sections
 - [x] `docs/backlog/session-ids-lost-on-process-restart.md`: correct the sentence that says `CodexExecutor.CanResume` is false for wrapper scripts
 - [x] run `go test ./...` - must pass
+
+## Changes from code review
+
+- `startRolloutTail` reads a session id that is still in the queue after cancel, so a very short run keeps its output.
+- The resume offset applies only when the banner id is equal to the resumed id.
+- The `codex_command` comment in the embedded config gives the wrapper rule.
+- A new backlog item records that the rollout lookup ignores `CODEX_HOME`.
 
 ## Post-Completion
 

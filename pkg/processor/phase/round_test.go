@@ -160,38 +160,59 @@ func TestReviewRound_ResumeAdoptsNewSessionID(t *testing.T) {
 }
 
 // runs a retried round through a real CodexExecutor and a wrapper command, so the resume gate, the
-// banner id, the wrapper arguments and the prompt on stdin are checked together.
+// banner id, the wrapper arguments, the prompt on stdin and the missing-session fallback are checked
+// together.
 func TestReviewRound_CodexWrapperResume(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake wrapper is a shell script")
 	}
 	const sessionID = "019e3bbe-9788-79f1-b668-abcdefabcdef"
-	dir := t.TempDir()
-	t.Setenv("HOME", dir)
-	argsFile := filepath.Join(dir, "args")
-	t.Setenv("WRAPPER_ARGS_FILE", argsFile)
-	wrapper := filepath.Join(dir, "codex-wrapper.sh")
-	// each run appends its arguments to argsFile and saves its stdin to argsFile.<run number>
-	script := "#!/bin/sh\necho \"$*\" >>\"$WRAPPER_ARGS_FILE\"\n" +
-		"cat >\"$WRAPPER_ARGS_FILE.$(wc -l <\"$WRAPPER_ARGS_FILE\" | tr -d ' ')\"\n" +
-		"echo 'session id: " + sessionID + "' >&2\necho done\n"
-	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700)) //nolint:gosec // test script must be executable
+	tests := []struct {
+		name       string
+		onResume   string   // shell commands the wrapper runs when it gets a resume
+		wantStdins []string // one entry per wrapper run
+	}{
+		{name: "resume succeeds", onResume: ":", wantStdins: []string{"full", resumeRoundPrompt}},
+		{
+			name:       "missing session falls back to a new session",
+			onResume:   "echo 'ERROR: no rollout found for thread id " + sessionID + "' >&2; exit 1",
+			wantStdins: []string{"full", resumeRoundPrompt, "full"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			t.Setenv("HOME", dir)
+			argsFile := filepath.Join(dir, "args")
+			t.Setenv("WRAPPER_ARGS_FILE", argsFile)
+			wrapper := filepath.Join(dir, "codex-wrapper.sh")
+			// each run appends its arguments to argsFile and saves its stdin to argsFile.<run number>
+			script := "#!/bin/sh\necho \"$*\" >>\"$WRAPPER_ARGS_FILE\"\n" +
+				"cat >\"$WRAPPER_ARGS_FILE.$(wc -l <\"$WRAPPER_ARGS_FILE\" | tr -d ' ')\"\n" +
+				"case \"$*\" in *' resume '*) " + tt.onResume + " ;; esac\n" +
+				"echo 'session id: " + sessionID + "' >&2\necho done\n"
+			require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700)) //nolint:gosec // test script must be executable
 
-	round := newReviewRound(t.Context(), &executor.CodexExecutor{Command: wrapper}, 0)
-	require.NoError(t, round.Run(t.Context(), "full").Error)
-	require.NoError(t, round.Run(t.Context(), "full").Error)
+			round := newReviewRound(t.Context(), &executor.CodexExecutor{Command: wrapper}, 0)
+			require.NoError(t, round.Run(t.Context(), "full").Error)
+			require.NoError(t, round.Run(t.Context(), "full").Error)
 
-	data, err := os.ReadFile(argsFile) //nolint:gosec // test temp file
-	require.NoError(t, err)
-	runs := strings.Split(strings.TrimSpace(string(data)), "\n")
-	require.Len(t, runs, 2)
-	assert.NotContains(t, runs[0], " resume ")
-	assert.True(t, strings.HasSuffix(runs[1], " resume "+sessionID+" -"), "second run args: %s", runs[1])
+			data, err := os.ReadFile(argsFile) //nolint:gosec // test temp file
+			require.NoError(t, err)
+			runs := strings.Split(strings.TrimSpace(string(data)), "\n")
+			require.Len(t, runs, len(tt.wantStdins))
+			assert.NotContains(t, runs[0], " resume ")
+			assert.True(t, strings.HasSuffix(runs[1], " resume "+sessionID+" -"), "second run args: %s", runs[1])
+			for _, fallback := range runs[2:] {
+				assert.NotContains(t, fallback, " resume ")
+			}
 
-	for i, want := range []string{"full", resumeRoundPrompt} {
-		stdin, err := os.ReadFile(fmt.Sprintf("%s.%d", argsFile, i+1))
-		require.NoError(t, err)
-		assert.Equal(t, want, string(stdin), "stdin of run %d", i+1)
+			for i, want := range tt.wantStdins {
+				stdin, err := os.ReadFile(fmt.Sprintf("%s.%d", argsFile, i+1))
+				require.NoError(t, err)
+				assert.Equal(t, want, string(stdin), "stdin of run %d", i+1)
+			}
+		})
 	}
 }
 
