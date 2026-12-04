@@ -3,7 +3,6 @@
 package session
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -197,11 +196,10 @@ func (s *Store) Clear() error {
 }
 
 // tempPath returns the temp file that Write publishes through. the name is fixed for each record,
-// so Write and Clear find a copy that a forced stop left behind. it holds a hash instead of the
-// record name, because a long record name plus a suffix can exceed the file name limit.
+// so Write and Clear find a copy that a forced stop left behind. it replaces the extension instead
+// of adding a suffix, because a long record name plus a suffix can exceed the file name limit.
 func (s *Store) tempPath() string {
-	sum := sha256.Sum256([]byte(filepath.Base(s.path)))
-	return filepath.Join(filepath.Dir(s.path), fmt.Sprintf("session-%x.tmp", sum[:8]))
+	return strings.TrimSuffix(s.path, ".json") + ".tmp"
 }
 
 // removeTemp deletes the temp file of the record. a missing file is not an error.

@@ -354,6 +354,10 @@ func TestStore_Read(t *testing.T) {
 	t.Run("read error keeps the file", func(t *testing.T) {
 		store := newTestStore(t)
 		blockPath(t, store.Path())
+		stubRemoveFile(t, func(string) error {
+			t.Error("a read error must not delete the record")
+			return nil
+		})
 
 		_, ok, err := store.Read()
 		require.ErrorContains(t, err, "read session record")
@@ -417,7 +421,7 @@ func TestStore_LeftoverTempFile(t *testing.T) {
 		second := NewStore(filepath.Join(dir, "progress-cache-review.txt"))
 		assert.NotEqual(t, first.tempPath(), second.tempPath())
 		assert.Equal(t, dir, filepath.Dir(first.tempPath()))
-		assert.Regexp(t, `^session-[0-9a-f]{16}\.tmp$`, filepath.Base(first.tempPath()))
+		assert.Equal(t, "session-cache.tmp", filepath.Base(first.tempPath()))
 	})
 
 	t.Run("write replaces the leftover", func(t *testing.T) {
@@ -500,7 +504,9 @@ func TestStore_Clear(t *testing.T) {
 	t.Run("delete failure", func(t *testing.T) {
 		store := newTestStore(t)
 		blockPath(t, store.Path())
+		require.NoError(t, os.WriteFile(store.tempPath(), []byte(testID), 0o600))
 		require.ErrorContains(t, store.Clear(), "delete session record")
 		assert.DirExists(t, store.Path())
+		assert.NoFileExists(t, store.tempPath())
 	})
 }
