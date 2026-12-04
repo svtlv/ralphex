@@ -9,7 +9,7 @@ This plan is Story 2 of the epic `docs/designs/20261203-persistent-session-resum
 
 No phase sets `OnStart` in this story. Story 3 uses it to write the session record.
 
-The only change that a user can see: under the codex executor, a `codex_command` wrapper now resumes a review round in the same process.
+The main change that a user can see: under the codex executor, a `codex_command` wrapper now resumes a review round in the same process. The review also added two output fixes in `startRolloutTail`: a very short codex run keeps its output, and a new session started instead of a resume is read from its start.
 
 ## Context
 
@@ -118,5 +118,5 @@ Open question 3 of the epic (form of the start report): use the proposed default
 ## Post-Completion
 
 - Ask the user before an end-to-end run with the toy project. It uses claude and codex credits.
-- The epic names `docs/backlog/20261203-restart-repeats-finished-phases.md`. This branch does not contain that file. The epic owner must commit it.
+- The epic names `docs/backlog/20261203-restart-repeats-finished-phases.md`. This branch does not contain that file. Commit `85ff478` on `epic/persistent-session-resume` adds it.
 - Do not change `CHANGELOG.md` or the epic state table in `docs/designs/`.

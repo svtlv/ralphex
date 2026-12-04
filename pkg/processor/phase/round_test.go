@@ -160,7 +160,7 @@ func TestReviewRound_ResumeAdoptsNewSessionID(t *testing.T) {
 }
 
 // runs a retried round through a real CodexExecutor and a wrapper command, so the resume gate, the
-// banner id and the wrapper arguments are checked together.
+// banner id, the wrapper arguments and the prompt on stdin are checked together.
 func TestReviewRound_CodexWrapperResume(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake wrapper is a shell script")
@@ -171,7 +171,9 @@ func TestReviewRound_CodexWrapperResume(t *testing.T) {
 	argsFile := filepath.Join(dir, "args")
 	t.Setenv("WRAPPER_ARGS_FILE", argsFile)
 	wrapper := filepath.Join(dir, "codex-wrapper.sh")
-	script := "#!/bin/sh\ncat >/dev/null\necho \"$*\" >>\"$WRAPPER_ARGS_FILE\"\n" +
+	// each run appends its arguments to argsFile and saves its stdin to argsFile.<run number>
+	script := "#!/bin/sh\necho \"$*\" >>\"$WRAPPER_ARGS_FILE\"\n" +
+		"cat >\"$WRAPPER_ARGS_FILE.$(wc -l <\"$WRAPPER_ARGS_FILE\" | tr -d ' ')\"\n" +
 		"echo 'session id: " + sessionID + "' >&2\necho done\n"
 	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700)) //nolint:gosec // test script must be executable
 
@@ -185,6 +187,12 @@ func TestReviewRound_CodexWrapperResume(t *testing.T) {
 	require.Len(t, runs, 2)
 	assert.NotContains(t, runs[0], " resume ")
 	assert.True(t, strings.HasSuffix(runs[1], " resume "+sessionID+" -"), "second run args: %s", runs[1])
+
+	for i, want := range []string{"full", resumeRoundPrompt} {
+		stdin, err := os.ReadFile(fmt.Sprintf("%s.%d", argsFile, i+1))
+		require.NoError(t, err)
+		assert.Equal(t, want, string(stdin), "stdin of run %d", i+1)
+	}
 }
 
 func TestReviewRound_ResumeKeepsResultAndErrors(t *testing.T) {

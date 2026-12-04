@@ -53,6 +53,7 @@ scripts/hg2git/     # Mercurial-to-git translation script with tests
 scripts/opencode/   # opencode wrapper scripts with tests
 scripts/internal/   # internal dev/CI scripts (prep-toy-test, init-docker, etc.)
 docs/plans/         # plan files location
+docs/designs/       # epic design documents (kept out of docs/plans/, where each file is treated as a plan)
 ```
 
 ## Code Style
