@@ -135,8 +135,9 @@ func (s *Store) Write(rec Record) (err error) {
 		return fmt.Errorf("encode session record: %w", err)
 	}
 
-	// os.CreateTemp creates the file with mode 0600
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), filepath.Base(s.path)+"-*.tmp")
+	// os.CreateTemp creates the file with mode 0600. the temp name does not contain the record name,
+	// because a long record name plus a suffix can exceed the file name limit
+	tmp, err := os.CreateTemp(filepath.Dir(s.path), "session-*.tmp")
 	if err != nil {
 		return fmt.Errorf("create session record temp file: %w", err)
 	}
@@ -202,7 +203,8 @@ func (s *Store) discard(cause error) error {
 func decode(data []byte) (Record, error) {
 	var rec Record
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return Record{}, fmt.Errorf("decode session record: %w", err)
+		// the json error is dropped on purpose: it can quote a field value, for example an invalid start time
+		return Record{}, errors.New("decode session record: invalid content")
 	}
 	if rec.Version != Version {
 		return Record{}, fmt.Errorf("unknown session record version %d", rec.Version)

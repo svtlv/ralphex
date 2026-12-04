@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -267,6 +268,19 @@ func TestStore_WriteFailures(t *testing.T) {
 		assert.Equal(t, testRecord(), got)
 	})
 
+	t.Run("longest progress file name", func(t *testing.T) {
+		// 255 bytes is the usual file name limit; the record name is as long as the progress name
+		stem := strings.Repeat("a", 255-len("progress-.txt"))
+		store := NewStore(filepath.Join(t.TempDir(), "progress-"+stem+".txt"))
+		require.NoError(t, store.Write(testRecord()))
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, testRecord(), got)
+		assert.Equal(t, []string{"session-" + stem + ".json"}, dirNames(t, filepath.Dir(store.Path())))
+	})
+
 	t.Run("missing directory", func(t *testing.T) {
 		store := NewStore(filepath.Join(t.TempDir(), "missing", "progress-cache.txt"))
 		err := store.Write(testRecord())
@@ -319,6 +333,7 @@ func TestStore_Read(t *testing.T) {
 		{name: "unknown version", content: `{"version":2,"session_id":"` + testID + `"}`, cause: "unknown session record version 2"},
 		{name: "flag as id", content: `{"version":1,"session_id":"--help"}`, cause: "malformed session id"},
 		{name: "id with a suffix", content: `{"version":1,"session_id":"` + testID + ` --help"}`, cause: "malformed session id"},
+		{name: "id in the start time", content: `{"version":1,"started":"` + testID + `"}`, cause: "decode session record"},
 	}
 	for _, tc := range invalid {
 		t.Run(tc.name, func(t *testing.T) {
