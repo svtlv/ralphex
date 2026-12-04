@@ -3,6 +3,7 @@
 package session
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -125,6 +126,7 @@ func (s *Store) Path() string {
 
 // Write replaces the record file with rec and sets the record version. the file has mode 0600
 // and is replaced through a temp file and a rename, so a reader never sees a partial record.
+// a temp file that a forced stop left behind is replaced.
 func (s *Store) Write(rec Record) (err error) {
 	if !sessionIDRegex.MatchString(rec.SessionID) {
 		return errors.New("write session record: malformed session id")
@@ -135,9 +137,11 @@ func (s *Store) Write(rec Record) (err error) {
 		return fmt.Errorf("encode session record: %w", err)
 	}
 
-	// os.CreateTemp creates the file with mode 0600. the temp name does not contain the record name,
-	// because a long record name plus a suffix can exceed the file name limit
-	tmp, err := os.CreateTemp(filepath.Dir(s.path), "session-*.tmp")
+	// a leftover is removed first, so the new file never takes over its mode or follows a link
+	if rmErr := s.removeTemp(); rmErr != nil {
+		return rmErr
+	}
+	tmp, err := os.OpenFile(s.tempPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("create session record temp file: %w", err)
 	}
@@ -182,10 +186,28 @@ func (s *Store) Read() (rec Record, ok bool, err error) {
 	return rec, true, nil
 }
 
-// Clear deletes the record file. a missing file is not an error.
+// Clear deletes the record file and a temp file that a forced stop left behind.
+// a missing file is not an error.
 func (s *Store) Clear() error {
+	var recordErr error
 	if err := removeFile(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("delete session record: %w", err)
+		recordErr = fmt.Errorf("delete session record: %w", err)
+	}
+	return errors.Join(recordErr, s.removeTemp())
+}
+
+// tempPath returns the temp file that Write publishes through. the name is fixed for each record,
+// so Write and Clear find a copy that a forced stop left behind. it holds a hash instead of the
+// record name, because a long record name plus a suffix can exceed the file name limit.
+func (s *Store) tempPath() string {
+	sum := sha256.Sum256([]byte(filepath.Base(s.path)))
+	return filepath.Join(filepath.Dir(s.path), fmt.Sprintf("session-%x.tmp", sum[:8]))
+}
+
+// removeTemp deletes the temp file of the record. a missing file is not an error.
+func (s *Store) removeTemp() error {
+	if err := os.Remove(s.tempPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("delete session record temp file: %w", err)
 	}
 	return nil
 }

@@ -391,6 +391,100 @@ func TestStore_Read(t *testing.T) {
 	})
 }
 
+// a forced stop between the temp file creation and the rename runs no cleanup,
+// so a copy of the record stays at the temp path.
+func TestStore_LeftoverTempFile(t *testing.T) {
+	leave := func(t *testing.T, store *Store) {
+		t.Helper()
+		require.NoError(t, os.WriteFile(store.tempPath(), []byte(`{"session_id":"`+testID+`"}`), 0o600))
+	}
+
+	t.Run("write publishes through the fixed temp path", func(t *testing.T) {
+		store := newTestStore(t)
+		var from []string
+		stubRenameFile(t, func(oldpath, newpath string) error {
+			from = append(from, oldpath)
+			return os.Rename(oldpath, newpath)
+		})
+		require.NoError(t, store.Write(testRecord()))
+		require.NoError(t, store.Write(testRecord()))
+		assert.Equal(t, []string{store.tempPath(), store.tempPath()}, from)
+	})
+
+	t.Run("temp path belongs to one record", func(t *testing.T) {
+		dir := t.TempDir()
+		first := NewStore(filepath.Join(dir, "progress-cache.txt"))
+		second := NewStore(filepath.Join(dir, "progress-cache-review.txt"))
+		assert.NotEqual(t, first.tempPath(), second.tempPath())
+		assert.Equal(t, dir, filepath.Dir(first.tempPath()))
+		assert.Regexp(t, `^session-[0-9a-f]{16}\.tmp$`, filepath.Base(first.tempPath()))
+	})
+
+	t.Run("write replaces the leftover", func(t *testing.T) {
+		store := newTestStore(t)
+		leave(t, store)
+		require.NoError(t, store.Write(testRecord()))
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, testRecord(), got)
+		assert.Equal(t, []string{"session-cache.json"}, dirNames(t, filepath.Dir(store.Path())))
+	})
+
+	t.Run("write does not keep a wider leftover mode", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("windows has no unix file modes")
+		}
+		store := newTestStore(t)
+		leave(t, store)
+		require.NoError(t, os.Chmod(store.tempPath(), 0o644)) //nolint:gosec // the wide mode is the test input
+		require.NoError(t, store.Write(testRecord()))
+
+		info, err := os.Stat(store.Path())
+		require.NoError(t, err)
+		assert.Equal(t, fs.FileMode(0o600), info.Mode().Perm())
+	})
+
+	t.Run("write fails when the leftover cannot be removed", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+		blockPath(t, store.tempPath())
+
+		rec := testRecord()
+		rec.Step = "task-4"
+		require.ErrorContains(t, store.Write(rec), "delete session record temp file")
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, testRecord(), got)
+	})
+
+	t.Run("clear removes the record and the leftover", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+		leave(t, store)
+		require.NoError(t, store.Clear())
+		assert.Empty(t, dirNames(t, filepath.Dir(store.Path())))
+	})
+
+	t.Run("clear removes a leftover without a record", func(t *testing.T) {
+		store := newTestStore(t)
+		leave(t, store)
+		require.NoError(t, store.Clear())
+		assert.Empty(t, dirNames(t, filepath.Dir(store.Path())))
+	})
+
+	t.Run("clear reports a leftover that cannot be removed", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+		blockPath(t, store.tempPath())
+		require.ErrorContains(t, store.Clear(), "delete session record temp file")
+		assert.NoFileExists(t, store.Path())
+	})
+}
+
 func TestStore_Clear(t *testing.T) {
 	t.Run("with a file", func(t *testing.T) {
 		store := newTestStore(t)
