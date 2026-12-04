@@ -381,6 +381,20 @@ func TestStore_Read(t *testing.T) {
 		assert.FileExists(t, store.Path())
 	})
 
+	t.Run("temp delete failure of an invalid record", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, os.WriteFile(store.Path(), []byte(`{"version":2}`), 0o600))
+		blockPath(t, store.tempPath())
+
+		got, ok, err := store.Read()
+		require.ErrorContains(t, err, "delete session record temp file")
+		require.NotErrorIs(t, err, ErrDiscarded)
+		assert.Contains(t, err.Error(), "unknown session record version 2")
+		assert.False(t, ok)
+		assert.Equal(t, Record{}, got)
+		assert.NoFileExists(t, store.Path())
+	})
+
 	t.Run("invalid record already gone counts as discarded", func(t *testing.T) {
 		store := newTestStore(t)
 		require.NoError(t, os.WriteFile(store.Path(), []byte("null"), 0o600))

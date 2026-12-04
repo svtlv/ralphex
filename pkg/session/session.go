@@ -167,9 +167,9 @@ func (s *Store) Write(rec Record) (err error) {
 }
 
 // Read returns the stored record. ok is false with a nil error when there is no record file.
-// a file with unusable content (corrupt, unknown version, malformed id) is deleted and the
-// error wraps ErrDiscarded; if that delete fails, the error wraps the delete error instead.
-// any other read error keeps the file.
+// a file with unusable content (corrupt, unknown version, malformed id) is deleted, with its
+// temp copy, and the error wraps ErrDiscarded; if one of these deletes fails, the error wraps
+// the delete error instead. any other read error keeps the file.
 func (s *Store) Read() (rec Record, ok bool, err error) {
 	data, err := os.ReadFile(s.path)
 	if errors.Is(err, fs.ErrNotExist) {
@@ -211,7 +211,8 @@ func (s *Store) removeTemp() error {
 }
 
 // discard deletes an unusable record file and returns the error that Read reports for it.
-// ErrDiscarded means that the file is gone, so a failed delete does not wrap it.
+// ErrDiscarded means that the record and its temp copy are gone, so a failed delete of
+// either one does not wrap it.
 func (s *Store) discard(cause error) error {
 	if err := s.Clear(); err != nil {
 		return fmt.Errorf("discard unusable session record: %w (record: %w)", err, cause)
