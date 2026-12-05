@@ -17,6 +17,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
    Check upstream behavior before you select a fix for this fork. This is separate from reporting the effective thinking level.
 5. [Persist session ids for every phase](session-ids-lost-on-process-restart.md).
    Resume plan, task and review sessions after a process restart, for the claude and the codex setups.
+6. [Correct the Git path-quoting comment](unquote-comment-understates-git-quoting.md).
+   Keep the existing unquote behavior. This item changes comments, not path handling.
 
 ## Design decisions (`worth: maybe`, not rejected)
 
@@ -35,6 +37,9 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Unobserved diagnostic classes](system-error-diagnostic-branches-unverified.md)
 - [Watcher test shutdown joins](watcher-tests-never-join-start-goroutine.md)
 - [Durable completed-worktree progress](worktree-archives-unticked-plan.md)
+- [Decomposed plan names on macOS](nfd-plan-name-refused-on-macos.md)
+- [Plan commits and a staged case-twin](plan-commit-sweeps-staged-case-twin.md)
+- [Use the last draft-review decision](plan-prompt-revise-then-accept-ambiguous.md)
 
 ## Existing plans
 
