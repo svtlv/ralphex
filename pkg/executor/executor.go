@@ -538,7 +538,7 @@ func (e *ClaudeExecutor) CanResume() bool {
 	if slices.Contains(args, "--no-session-persistence") {
 		return false
 	}
-	switch commandBaseName(e.Command) {
+	switch execx.BaseName(e.Command) {
 	case "", "claude":
 		return true
 	case "agrouter":
@@ -570,20 +570,6 @@ func (e *ClaudeExecutor) configuredArgs() []string {
 		"--output-format", "stream-json",
 		"--verbose",
 	}
-}
-
-// commandBaseName returns the lowercase base name of a command path without a .exe, .cmd or
-// .bat extension. it splits on both / and \ so a Windows path works on any host.
-func commandBaseName(command string) string {
-	name := command
-	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
-		name = name[i+1:]
-	}
-	name = strings.ToLower(name)
-	for _, ext := range []string{".exe", ".cmd", ".bat"} {
-		name = strings.TrimSuffix(name, ext)
-	}
-	return name
 }
 
 // claudeRunOutcome records process state that is not available while parsing the

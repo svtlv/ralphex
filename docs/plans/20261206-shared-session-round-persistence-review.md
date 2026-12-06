@@ -126,11 +126,11 @@ The story also removes the old `commandBaseName` copy in `pkg/executor` and uses
 - Modify: `pkg/executor/executor.go`
 - Modify: `pkg/executor/executor_test.go`
 
-- [ ] in `ClaudeExecutor.CanResume` (`pkg/executor/executor.go`), replace `commandBaseName(e.Command)` with `execx.BaseName(e.Command)`; the package already imports `pkg/execx`
-- [ ] delete `commandBaseName` from `pkg/executor/executor.go`; check with `grep -rn commandBaseName pkg cmd --include='*.go'` that no caller is left, and remove any import that is now unused
-- [ ] delete `TestCommandBaseName` from `pkg/executor/executor_test.go`: every case of it is already in `TestBaseName` in `pkg/execx/execx_test.go`, which also covers the invalid-byte cases
-- [ ] extend the `CanResume` test table in `executor_test.go` with cases that keep the behavior: `Claude.EXE`, `C:\bin\claude.cmd`, `agrouter` with `exec claude` args, a wrapper such as `codex-as-claude.sh` (false), and a name with a byte that is not valid UTF-8 (false, and different from `claude`)
-- [ ] run `go test ./pkg/executor/...` - must pass before task 6
+- [x] in `ClaudeExecutor.CanResume` (`pkg/executor/executor.go`), replace `commandBaseName(e.Command)` with `execx.BaseName(e.Command)`; the package already imports `pkg/execx`
+- [x] delete `commandBaseName` from `pkg/executor/executor.go`; check with `grep -rn commandBaseName pkg cmd --include='*.go'` that no caller is left, and remove any import that is now unused
+- [x] delete `TestCommandBaseName` from `pkg/executor/executor_test.go`: every case of it is already in `TestBaseName` in `pkg/execx/execx_test.go`, which also covers the invalid-byte cases
+- [x] extend the `CanResume` test table in `executor_test.go` with cases that keep the behavior: `Claude.EXE`, `C:\bin\claude.cmd`, `agrouter` with `exec claude` args, a wrapper such as `codex-as-claude.sh` (false), and a name with a byte that is not valid UTF-8 (false, and different from `claude`)
+- [x] run `go test ./pkg/executor/...` - must pass before task 6
 
 ### Task 6: Verify acceptance criteria
 
