@@ -246,9 +246,10 @@ func (p *TaskPhase) readGuard(position int) (taskGuard, bool) {
 // position, another task, a plan or branch that changed or cannot be read, and a HEAD that moved or cannot
 // be read since the session started all end the round, because its session no longer describes the state.
 func (p *TaskPhase) roundStillValid(round *sessionRound, guard taskGuard, position int) bool {
-	if position == 0 || guard.position != position {
+	if position == 0 {
 		return false
 	}
+	// readGuard sets the position, so the comparison below also ends a round of another task
 	current, ok := p.readGuard(position)
 	if !ok || current != guard {
 		return false

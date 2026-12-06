@@ -1009,6 +1009,45 @@ func TestTaskPhase_Run_EndsKeepOrClearRecord(t *testing.T) {
 	}
 }
 
+// a user abort during the backoff sleep keeps the record when the task is not finished (timeout retry,
+// FAILED retry), and finds no record when the iteration already ended normally (Done runs before the sleep).
+func TestTaskPhase_Run_InterruptedSleepKeepsOrClearsRecord(t *testing.T) {
+	tests := []struct {
+		name     string
+		results  []executor.Result
+		scripted []ExecutionResult
+		kept     bool
+		timedOut bool
+	}{
+		{name: "timeout retry sleep", results: []executor.Result{{}}, scripted: []ExecutionResult{{TimedOut: true}}, kept: true, timedOut: true},
+		{name: "FAILED retry sleep", results: []executor.Result{{Signal: status.Failed}}, kept: true},
+		{name: "normal end sleep", results: []executor.Result{{Output: "worked"}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTaskWorld(t, memTaskPlan)
+			w.scripted = tc.scripted
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			sessions, _ := scriptedSessions(t, true, []string{idA, idB}, tc.results...)
+			log := newMockLogger("")
+			phase := w.phase(sessions, log)
+			phase.policy = &abortingSleepPolicy{testPolicy: newScriptedTestPolicy(log, tc.scripted...), cancel: cancel}
+
+			require.ErrorContains(t, phase.Run(ctx), "interrupted")
+
+			if !tc.kept {
+				w.noRecord(t)
+				return
+			}
+			rec := w.record(t)
+			assert.Equal(t, idA, rec.SessionID)
+			assert.Equal(t, "task-1", rec.Step)
+			assert.Equal(t, tc.timedOut, rec.TimedOut)
+		})
+	}
+}
+
 // task 1 ends normally and the plan shows it ticked: task 2 starts a new session with the full prompt,
 // and the record holds the step of task 2.
 func TestTaskPhase_Run_NextTaskAfterTickStartsNewSession(t *testing.T) {
