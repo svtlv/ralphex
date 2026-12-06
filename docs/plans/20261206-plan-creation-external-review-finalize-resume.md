@@ -110,12 +110,12 @@ Open question 7 (plan creation after the user answered a QUESTION and the proces
 
 ### Task 5: Verify acceptance criteria
 
-- [ ] check that tests exist for each "done when" item: restart resume for the plan creation iteration, the codex review step, the claude evaluation step and finalize, and a custom script that never resumes
-- [ ] run full test suite: `make test`
-- [ ] run linter: `make lint` (remove the `//nolint:unparam` comment on `newSessionRound` if the linter no longer needs it, keep it otherwise)
-- [ ] run `make fmt`
-- [ ] cross-compile check: `GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] verify test coverage of the changed files is 80% or more
+- [x] check that tests exist for each "done when" item: restart resume for the plan creation iteration, the codex review step, the claude evaluation step and finalize, and a custom script that never resumes (`TestPlanCreationPhase_RestartResumesInterruptedSession`, `TestExternalReviewPhase_RestartResumesCodexStep`, `TestExternalReviewPhase_RestartResumesEvaluation`, `TestFinalizePhase_RestartResumesInterruptedSession`, `TestExternalReviewPhase_CustomScriptNeverResumes`)
+- [x] run full test suite: `make test`
+- [x] run linter: `make lint` (remove the `//nolint:unparam` comment on `newSessionRound` if the linter no longer needs it, keep it otherwise). 0 issues; Task 1 already removed the comment
+- [x] run `make fmt` (no changes; `goimports` was built into a temporary folder because it was not installed)
+- [x] cross-compile check: `GOOS=windows GOARCH=amd64 go build ./...`
+- [x] verify test coverage of the changed files is 80% or more (main.go 84.5%, runner.go 88.4%, external_review.go 89.1%, review.go 97.9%, plan_creation.go 99.0%, round.go 99.6%, finalize.go and phase.go 100%)
 
 ### Task 6: Documentation and backlog
 
