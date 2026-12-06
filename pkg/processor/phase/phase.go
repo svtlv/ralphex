@@ -8,6 +8,7 @@ import (
 
 	"github.com/svtlv/ralphex/pkg/config"
 	"github.com/svtlv/ralphex/pkg/executor"
+	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -25,6 +26,8 @@ const (
 //go:generate moq -out mocks/plan_review_prompts.go -pkg mocks -skip-ensure -fmt goimports . PlanReviewPrompts
 //go:generate moq -out mocks/plan_finder.go -pkg mocks -skip-ensure -fmt goimports . PlanFinder
 //go:generate moq -out mocks/session_executor.go -pkg mocks -skip-ensure -fmt goimports . SessionExecutor
+//go:generate moq -out mocks/session_store.go -pkg mocks -skip-ensure -fmt goimports . SessionStore
+//go:generate moq -out mocks/phases_store.go -pkg mocks -skip-ensure -fmt goimports . PhasesStore
 
 // retryBackoff is the pause before re-running an iteration that timed out or hit
 // a transient retry pattern, applied in the task and review retry loops.
@@ -39,6 +42,7 @@ type Config struct {
 	CodexEnabled          bool
 	ExternalReviewToolSet bool
 	FinalizeEnabled       bool
+	BaseRef               string // review base of the diff, matched by a session record
 	AppConfig             *config.Config
 }
 
@@ -51,6 +55,16 @@ func (c Config) executorName() string {
 		return "codex"
 	}
 	return "claude"
+}
+
+// sessionTimeout returns the configured per-session timeout, 0 when none applies. a session round
+// gives the same value to the replacement session it starts after a refused resume, so the policy's
+// executor gating must hold for the phase that uses it: claude, or every call under --codex.
+func (c Config) sessionTimeout() time.Duration {
+	if c.AppConfig == nil {
+		return 0
+	}
+	return c.AppConfig.SessionTimeout
 }
 
 // wrapExecutorError wraps a phase executor error, routing through pattern-match handling first.
@@ -71,8 +85,8 @@ type Executor interface {
 }
 
 // SessionExecutor is an optional Executor capability: running a prompt inside a named session
-// so a retried review round can resume it. executors that do not implement it (mocks, wrapper
-// scripts) behave as plain Executors.
+// so a retried review round can resume it. executors that do not implement it, and executors
+// whose CanResume is false, behave as plain Executors.
 type SessionExecutor interface {
 	Executor
 	// CanResume reports whether the configured command supports session resume.
@@ -81,6 +95,40 @@ type SessionExecutor interface {
 	NewSessionID() string
 	// RunSession runs the prompt inside the session described by spec.
 	RunSession(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result
+}
+
+// SessionStore keeps the session record that belongs to the current progress file, so a restarted
+// run can resume the session that an earlier run did not finish. it does no locking: the run
+// holds the progress file lock. *session.Store satisfies it.
+type SessionStore interface {
+	// Read returns the stored record. ok is false with a nil error when there is none. a file with
+	// unusable content is deleted and the error wraps session.ErrDiscarded.
+	Read() (rec session.Record, ok bool, err error)
+	// Write replaces the stored record.
+	Write(rec session.Record) error
+	// Clear deletes the stored record. a missing record is not an error.
+	Clear() error
+}
+
+// PhasesStore keeps the phases file that belongs to the current progress file: the phases that a run
+// finished, so a restarted run can skip them. it does no locking: the run holds the progress file
+// lock. *session.PhasesStore satisfies it.
+type PhasesStore interface {
+	// Read returns the stored phases. ok is false with a nil error when there is no file. a file with
+	// unusable content is deleted and the error wraps session.ErrDiscarded.
+	Read() (p session.Phases, ok bool, err error)
+	// Write replaces the stored phases.
+	Write(p session.Phases) error
+	// Clear deletes the stored phases. a missing file is not an error.
+	Clear() error
+}
+
+// BranchReader reports the current branch and the start of the review range. the session round
+// compares them with the values of a stored session record. *git.Service satisfies it.
+type BranchReader interface {
+	CurrentBranch() (string, error)
+	// MergeBase returns the commit where HEAD and ref diverge, the start of the `ref...HEAD` diff.
+	MergeBase(ref string) (string, error)
 }
 
 // Logger records plain phase progress messages.
@@ -159,6 +207,9 @@ type Deps struct {
 	PauseHandler   func(ctx context.Context) bool
 	PlanFinder     PlanFinder
 	RepoState      RepoStateReader
+	Sessions       SessionStore
+	Phases         PhasesStore
+	Branch         BranchReader
 }
 
 // ExecutionResult is the execution output plus phase-level timeout metadata.

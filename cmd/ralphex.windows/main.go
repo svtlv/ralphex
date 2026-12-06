@@ -26,6 +26,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/plan"
 	"github.com/svtlv/ralphex/pkg/processor"
 	"github.com/svtlv/ralphex/pkg/progress"
+	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 	"github.com/svtlv/ralphex/pkg/web"
 )
@@ -1111,6 +1112,10 @@ func createRunner(req executePlanRequest, o opts, log processor.Logger, holder *
 	}, log, holder)
 	if req.GitSvc != nil {
 		r.SetGitChecker(req.GitSvc)
+		// the run holds the progress file lock, so the store needs no locking of its own
+		r.SetSessionStore(session.NewStore(log.Path()))
+		r.SetPhasesStore(session.NewPhasesStore(log.Path()))
+		r.SetBranchReader(req.GitSvc)
 	}
 	return r
 }
@@ -1328,6 +1333,13 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 		Mode:            processor.ModePlan,
 		MaxIterations:   maxIter,
 	}, baseLog, holder, collector, selector)
+	if req.GitSvc != nil {
+		// plan creation resumes the session of an interrupted iteration after a restart. the record
+		// sits beside the progress file, whose lock the run holds. --plan-review keeps no record
+		r.SetGitChecker(req.GitSvc)
+		r.SetSessionStore(session.NewStore(baseLog.Path()))
+		r.SetBranchReader(req.GitSvc)
+	}
 
 	// run the plan creation loop
 	if runErr := r.Run(ctx); runErr != nil {

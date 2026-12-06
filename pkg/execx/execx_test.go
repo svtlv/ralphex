@@ -46,6 +46,36 @@ func TestIsBatchFile(t *testing.T) {
 	}
 }
 
+func TestBaseName_InvalidBytesStayDistinct(t *testing.T) {
+	assert.NotEqual(t, BaseName("wrapper-\xfe"), BaseName("wrapper-\xff"))
+}
+
+func TestBaseName(t *testing.T) {
+	tests := []struct {
+		name     string
+		input    string
+		expected string
+	}{
+		{"empty string", "", ""},
+		{"bare name", "claude", "claude"},
+		{"uppercase with exe", "Claude.EXE", "claude"},
+		{"unix path", "/usr/bin/claude", "claude"},
+		{"windows path with cmd", `C:\bin\claude.cmd`, "claude"},
+		{"bat extension", "run.bat", "run"},
+		{"other extension stays", "codex-as-claude.sh", "codex-as-claude.sh"},
+		{"invalid byte kept", "/bin/Wrapper-\xfe", "wrapper-\xfe"},
+		{"other invalid byte kept", "/bin/Wrapper-\xff.EXE", "wrapper-\xff"},
+		{"upper case after invalid byte", "A\xffB", "a\xffb"},
+		{"valid replacement character kept", "A\ufffdB", "a\ufffdb"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.expected, BaseName(tc.input))
+		})
+	}
+}
+
 // commandCases covers the wrapping decision; Command and CommandContext share it
 // because they must make identical choices.
 var commandCases = []struct { //nolint:gochecknoglobals // shared table for Command and CommandContext

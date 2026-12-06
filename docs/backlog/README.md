@@ -15,8 +15,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
    This depends on the external authentication decision.
 4. [Reject unknown pi thinking levels](pi-ignores-unknown-thinking-level.md).
    Check upstream behavior before you select a fix for this fork. This is separate from reporting the effective thinking level.
-5. [Persist session ids for every phase](session-ids-lost-on-process-restart.md).
-   Resume plan, task and review sessions after a process restart, for the claude and the codex setups.
+5. [Restart after a killed worktree run](20261206-worktree-restart-after-crash.md).
+   A killed `--worktree` run blocks the restart, so session resume cannot start.
 6. [Correct the Git path-quoting comment](unquote-comment-understates-git-quoting.md).
    Keep the existing unquote behavior. This item changes comments, not path handling.
 
@@ -45,6 +45,12 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Decomposed plan names on macOS](nfd-plan-name-refused-on-macos.md)
 - [Plan commits and a staged case-twin](plan-commit-sweeps-staged-case-twin.md)
 - [Use the last draft-review decision](plan-prompt-revise-then-accept-ambiguous.md)
+- [Codex rollout lookup ignores CODEX_HOME](20261203-codex-rollout-ignores-codex-home.md)
+- [Codex session id in the error tail](20261206-codex-session-id-in-error-tail.md)
+- [Orphan executor after a ralphex kill](20261206-orphan-executor-survives-ralphex-kill.md)
+- [Finalize restart after a moved HEAD](20261206-finalize-restart-after-head-moved.md)
+- [Evaluation timeout runs codex again](20261206-external-eval-timeout-reruns-codex.md)
+- [Plan written before a crash skips the plan review](20261206-plan-written-before-crash-skips-plan-review.md)
 
 ## Existing plans
 

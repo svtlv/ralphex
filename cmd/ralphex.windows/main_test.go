@@ -31,6 +31,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/processor"
 	"github.com/svtlv/ralphex/pkg/processor/mocks"
 	"github.com/svtlv/ralphex/pkg/progress"
+	sessionrec "github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 	"github.com/svtlv/ralphex/pkg/web"
 )
@@ -601,6 +602,28 @@ func TestCreateRunner(t *testing.T) {
 		assert.NotNil(t, runner)
 	})
 
+	t.Run("with_git_service_creates_runner_without_panic", func(t *testing.T) {
+		dir := setupTestRepo(t)
+		oldWd, wdErr := os.Getwd()
+		require.NoError(t, wdErr)
+		require.NoError(t, os.Chdir(dir))
+		t.Cleanup(func() { _ = os.Chdir(oldWd) })
+
+		gitSvc, err := git.NewService(dir, testColors().Info())
+		require.NoError(t, err)
+		holder := &status.PhaseHolder{}
+		log, err := progress.NewLogger(progress.Config{Mode: "review", Branch: "master", NoColor: true}, testColors(), holder)
+		require.NoError(t, err)
+		defer log.Close()
+
+		req := executePlanRequest{Mode: processor.ModeReview, Config: &config.Config{}, DefaultBranch: "master", GitSvc: gitSvc}
+		runner := createRunner(req, opts{MaxIterations: 5}, log, holder)
+
+		// createRunner cannot read the runner deps back, so this covers the wiring path for a run with a
+		// git service. that the review phase uses the store is tested in pkg/processor and pkg/processor/phase.
+		assert.NotNil(t, runner)
+	})
+
 	t.Run("codex_only_mode_creates_runner_without_panic", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		oldWd, wdErr := os.Getwd()
@@ -670,6 +693,43 @@ func TestCreateRunner(t *testing.T) {
 		assert.NotNil(t, runner)
 		// behavioral verification is in runner_test.go
 	})
+}
+
+// createRunner wires the phases store beside the progress file, so a finished phase is recorded and a
+// restarted run can skip it. the runner deps are not readable from here, so the test runs a review-only
+// pipeline against a stub claude that ends every review at once, and reads the phases file back.
+func TestCreateRunner_RecordsFinishedPhases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stub claude is a shell script")
+	}
+	dir := setupTestRepo(t)
+	t.Chdir(dir)
+	stub := filepath.Join(t.TempDir(), "claude-stub.sh")
+	script := "#!/bin/sh\ncat >/dev/null\n" +
+		`echo '{"type":"content_block_delta","delta":{"type":"text_delta","text":"<<<RALPHEX:REVIEW_DONE>>>"}}'` + "\n"
+	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700)) //nolint:gosec // test stub must be executable
+
+	gitSvc, err := git.NewService(dir, testColors().Info())
+	require.NoError(t, err)
+	holder := &status.PhaseHolder{}
+	log, err := progress.NewLogger(progress.Config{Mode: "review", Branch: "master", NoColor: true}, testColors(), holder)
+	require.NoError(t, err)
+	defer log.Close()
+
+	req := executePlanRequest{
+		Mode: processor.ModeReview, Config: &config.Config{ClaudeCommand: stub}, DefaultBranch: "master", BaseRef: "master", GitSvc: gitSvc,
+	}
+	runner := createRunner(req, opts{MaxIterations: 5}, log, holder)
+	require.NoError(t, runner.Run(t.Context()))
+
+	phases, ok, err := sessionrec.NewPhasesStore(log.Path()).Read()
+	require.NoError(t, err)
+	require.True(t, ok, "createRunner must wire the phases store")
+	names := make([]string, 0, len(phases.Entries))
+	for _, entry := range phases.Entries {
+		names = append(names, entry.Name)
+	}
+	assert.Equal(t, []string{"first-review", "review-loop"}, names)
 }
 
 func TestResolveDefaultBranch(t *testing.T) {
@@ -3992,6 +4052,83 @@ func TestRunPlanMode_ExternalReviewerAndContinue(t *testing.T) {
 	data, readErr := os.ReadFile(files[0])
 	require.NoError(t, readErr)
 	assert.Contains(t, string(data), "plan review found no issues")
+}
+
+// a plan run whose session dies keeps the session record beside its progress file, and the next run
+// with the same description resumes that session. the fake is named claude, so the executor can resume.
+func TestRunPlanMode_RestartResumesPlanSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupPlanModeFixture(t)
+	stubReviewerAnswer(t, "Skip review")
+	impl := stubContinue(t, false)
+	fx.req.Mode = processor.ModePlan
+
+	// fake claude: every call records its session flags. the first call dies, the second writes a
+	// plan file and reports PLAN_READY
+	newPlan := filepath.Join(fx.dir, "docs", "plans", "created.md")
+	flagsFile := filepath.Join(t.TempDir(), "session-flags")
+	died := filepath.Join(t.TempDir(), "died")
+	const readyEvent = `{"type":"assistant","message":{"content":` +
+		`[{"type":"text","text":"<<<RALPHEX:PLAN_READY>>>"}]}}`
+	fakeClaude := filepath.Join(t.TempDir(), "claude")
+	writeExecutable(t, fakeClaude, "#!/bin/sh\ncat > /dev/null\n"+
+		"while [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) echo \"$1 $2\" >> '"+flagsFile+"';; esac; shift; done\n"+
+		"if [ ! -f '"+died+"' ]; then touch '"+died+"'; exit 1; fi\n"+
+		"printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'\necho '"+readyEvent+"'\n")
+	fx.req.Config.ClaudeCommand = fakeClaude
+	o := opts{PlanDescription: "make a thing", NoColor: true, MaxIterations: 2}
+	selector := plan.NewSelector(fx.req.Config.PlansDir, testColors())
+
+	require.Error(t, runPlanMode(t.Context(), o, fx.req, selector))
+
+	progressFiles, err := filepath.Glob(filepath.Join(fx.dir, ".ralphex", "progress", "progress-plan-*.txt"))
+	require.NoError(t, err)
+	require.Len(t, progressFiles, 1)
+	store := sessionrec.NewStore(progressFiles[0])
+	rec, ok, err := store.Read()
+	require.NoError(t, err)
+	require.True(t, ok, "the interrupted plan session keeps its record")
+	assert.Equal(t, status.PhasePlan, rec.Phase)
+	assert.Equal(t, "iteration", rec.Step)
+
+	require.NoError(t, runPlanMode(t.Context(), o, fx.req, selector))
+
+	assert.Empty(t, *impl, "continue no must not start the implementation")
+	data, err := os.ReadFile(flagsFile) //nolint:gosec // test reads its own temp file
+	require.NoError(t, err)
+	assert.Equal(t, []string{"--session-id " + rec.SessionID, "--resume " + rec.SessionID},
+		strings.Split(strings.TrimSpace(string(data)), "\n"))
+	_, ok, err = store.Read()
+	require.NoError(t, err)
+	assert.False(t, ok, "PLAN_READY deletes the record")
+	logData, err := os.ReadFile(progressFiles[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(logData), "resuming the interrupted plan session of the previous run")
+	assert.NotContains(t, string(logData), rec.SessionID, "the progress log never holds a session id")
+}
+
+// --plan-review keeps no session record, also with a command that can resume
+func TestRunPlanReviewMode_KeepsNoSessionRecord(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupPlanModeFixture(t)
+	stubReviewerAnswer(t, "Same agent")
+	stubContinue(t, false)
+	const noIssues = `{"type":"assistant","message":{"content":[{"type":"text","text":"NO ISSUES FOUND"}]}}`
+	fakeClaude := filepath.Join(t.TempDir(), "claude")
+	writeExecutable(t, fakeClaude, "#!/bin/sh\ncat > /dev/null\necho '"+noIssues+"'\n")
+	fx.req.Config.ClaudeCommand = fakeClaude
+
+	err := runPlanReviewMode(t.Context(), opts{PlanFile: fx.planFile, NoColor: true}, fx.req,
+		plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+	require.NoError(t, err)
+
+	records, globErr := filepath.Glob(filepath.Join(fx.dir, ".ralphex", "progress", "session-*"))
+	require.NoError(t, globErr)
+	assert.Empty(t, records)
 }
 
 func TestRunRoutesPlanReviewMode(t *testing.T) {

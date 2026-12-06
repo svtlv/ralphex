@@ -36,10 +36,22 @@ type Result struct {
 }
 
 // SessionSpec asks an executor to run inside a named session. the zero value means a plain
-// run with no session handling, which keeps the default argv unchanged.
+// run with no session handling, which keeps the default argv unchanged. codex assigns its own
+// ids, so a fresh codex run has an empty ID and can still report one through OnStart.
+//
+// OnStart is the optional start report: the executor sends the session id as soon as it knows
+// it, at most once per run, and the call returns before RunSession returns. nil means no report.
+//   - claude with an ID (new session or resume): reports ID on the caller goroutine before the
+//     process starts, also when the start then fails. with an empty ID there is no report.
+//   - codex with a trusted banner id (fresh run or resume): reports the banner id from the stderr
+//     reader goroutine while the process runs. the callback must return quickly, because a slow
+//     one stops the stderr reader.
+//   - codex with no banner id, an untrusted banner (line break in the working directory) or a
+//     process start error: no report.
 type SessionSpec struct {
-	ID     string // session id; empty means no session handling
-	Resume bool   // true resumes the session ID, false starts a new session named ID
+	ID      string          // session id; empty means no session handling
+	Resume  bool            // true resumes the session ID, false starts a new session named ID
+	OnStart func(id string) // start report, nil means none
 }
 
 // recentBlockCount bounds both recent surfaced output and trusted diagnostics.
@@ -429,6 +441,7 @@ func (e *ClaudeExecutor) Run(ctx context.Context, prompt string) Result {
 // RunSession executes claude CLI like Run, inside the session named by spec. with an ID and no
 // Resume it starts a new session named ID (--session-id); with Resume it continues that session
 // (--resume). an empty spec leaves the argv unchanged. Result.SessionID carries spec.ID back.
+// spec.OnStart, when set together with an ID, receives that ID before the process starts.
 func (e *ClaudeExecutor) RunSession(ctx context.Context, prompt string, spec SessionSpec) Result {
 	result := e.runClaude(ctx, prompt, spec)
 	result.SessionID = spec.ID
@@ -481,6 +494,12 @@ func (e *ClaudeExecutor) runClaude(ctx context.Context, prompt string, spec Sess
 		runner = &execClaudeRunner{stdin: stdinReader, preserveAPIKey: e.PreserveAPIKey}
 	}
 
+	// report the session id before the process starts, so the caller knows it even if this
+	// process dies mid-run. it runs before the idle timer, so the callback does not use that time.
+	if spec.ID != "" && spec.OnStart != nil {
+		spec.OnStart(spec.ID)
+	}
+
 	// set up idle timeout: derive a cancellable context that fires when no output
 	// is received for IdleTimeout duration. the touch closure resets the timer on
 	// each line of output and is called from parseStream's readLines handler.
@@ -519,7 +538,7 @@ func (e *ClaudeExecutor) CanResume() bool {
 	if slices.Contains(args, "--no-session-persistence") {
 		return false
 	}
-	switch commandBaseName(e.Command) {
+	switch execx.BaseName(e.Command) {
 	case "", "claude":
 		return true
 	case "agrouter":
@@ -551,20 +570,6 @@ func (e *ClaudeExecutor) configuredArgs() []string {
 		"--output-format", "stream-json",
 		"--verbose",
 	}
-}
-
-// commandBaseName returns the lowercase base name of a command path without a .exe, .cmd or
-// .bat extension. it splits on both / and \ so a Windows path works on any host.
-func commandBaseName(command string) string {
-	name := command
-	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
-		name = name[i+1:]
-	}
-	name = strings.ToLower(name)
-	for _, ext := range []string{".exe", ".cmd", ".bat"} {
-		name = strings.TrimSuffix(name, ext)
-	}
-	return name
 }
 
 // claudeRunOutcome records process state that is not available while parsing the

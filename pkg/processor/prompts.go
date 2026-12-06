@@ -335,10 +335,7 @@ func (b *promptBuilder) replacePromptVariables(prompt string) string {
 
 // getDefaultBranch returns the default branch name or "master" as fallback.
 func (b *promptBuilder) getDefaultBranch() string {
-	if b.cfg.DefaultBranch == "" {
-		return "master"
-	}
-	return b.cfg.DefaultBranch
+	return b.cfg.baseRef()
 }
 
 // getPlansDir returns the plans directory or "docs/plans" as fallback.

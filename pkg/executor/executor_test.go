@@ -2522,6 +2522,69 @@ func TestClaudeExecutor_RunSession_StartError(t *testing.T) {
 	assert.Equal(t, "abc", result.SessionID)
 }
 
+func TestClaudeExecutor_RunSession_OnStart(t *testing.T) {
+	const id = "11111111-2222-4333-8444-555555555555"
+	tests := []struct {
+		name       string
+		spec       SessionSpec
+		startErr   error
+		wantEvents []string
+	}{
+		{name: "new session reports before start", spec: SessionSpec{ID: id},
+			wantEvents: []string{"report " + id, "start"}},
+		{name: "resume reports before start", spec: SessionSpec{ID: id, Resume: true},
+			wantEvents: []string{"report " + id, "start"}},
+		{name: "empty id gives no report", spec: SessionSpec{},
+			wantEvents: []string{"start"}},
+		{name: "resume flag without id gives no report", spec: SessionSpec{Resume: true},
+			wantEvents: []string{"start"}},
+		{name: "start error still gives one report", spec: SessionSpec{ID: id}, startErr: errors.New("boom"),
+			wantEvents: []string{"report " + id, "start"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var events []string
+			e := &ClaudeExecutor{cmdRunner: &mocks.CommandRunnerMock{
+				RunFunc: func(_ context.Context, _ string, _ ...string) (io.Reader, func() error, error) {
+					events = append(events, "start")
+					if tc.startErr != nil {
+						return nil, nil, tc.startErr
+					}
+					return strings.NewReader(`{"type":"content_block_delta","delta":{"type":"text_delta","text":"ok"}}`),
+						func() error { return nil }, nil
+				},
+			}}
+			spec := tc.spec
+			spec.OnStart = func(got string) { events = append(events, "report "+got) }
+
+			result := e.RunSession(context.Background(), "p", spec)
+
+			require.ErrorIs(t, result.Error, tc.startErr)
+			assert.Equal(t, tc.wantEvents, events)
+		})
+	}
+}
+
+func TestClaudeExecutor_RunSession_OnStartDoesNotUseIdleTime(t *testing.T) {
+	const idle = 200 * time.Millisecond
+	var ctxErrAtStart error
+	e := &ClaudeExecutor{IdleTimeout: idle, cmdRunner: &mocks.CommandRunnerMock{
+		RunFunc: func(ctx context.Context, _ string, _ ...string) (io.Reader, func() error, error) {
+			ctxErrAtStart = ctx.Err()
+			return strings.NewReader(""), func() error { return nil }, nil
+		},
+	}}
+
+	// a callback slower than the idle timeout must not cancel the process context before the start
+	result := e.RunSession(context.Background(), "p", SessionSpec{
+		ID:      "11111111-2222-4333-8444-555555555555",
+		OnStart: func(string) { time.Sleep(idle + 100*time.Millisecond) },
+	})
+
+	require.NoError(t, result.Error)
+	assert.NoError(t, ctxErrAtStart)
+}
+
 func TestClaudeExecutor_RunSession_AgrouterArgs(t *testing.T) {
 	const id = "11111111-2222-4333-8444-555555555555"
 	e := &ClaudeExecutor{
@@ -2574,12 +2637,18 @@ func TestClaudeExecutor_CanResume(t *testing.T) {
 		{name: "claude.cmd", command: "claude.cmd", want: true},
 		{name: "claude.exe windows path", command: `C:\Users\me\AppData\Roaming\npm\claude.exe`, want: true},
 		{name: "claude path", command: "/path/claude", want: true},
+		{name: "claude upper case exe", command: "Claude.EXE", want: true},
+		{name: "claude windows cmd path", command: `C:\bin\claude.cmd`, want: true},
 		{name: "claude with custom args", command: "claude", args: "--verbose --output-format stream-json", want: true},
 		{name: "claude no session persistence", command: "claude", args: "--no-session-persistence --verbose", want: false},
 		{name: "default args no persistence flag", command: "", args: "", want: true},
 		{name: "wrapper script", command: "codex-as-claude.sh", want: false},
 		{name: "wrapper path", command: "/opt/scripts/gemini-as-claude.sh", want: false},
 		{name: "claude lookalike", command: "my-claude", want: false},
+		{name: "claude name with invalid utf-8 byte", command: "/bin/claude\xff", want: false},
+		{name: "claude name with other invalid byte", command: "/bin/claude\xfe.exe", want: false},
+		{name: "agrouter name with invalid utf-8 byte", command: "agrouter\xff", args: "exec claude -- --verbose", want: false},
+		{name: "agrouter exe upper case exec claude", command: `C:\bin\AGROUTER.EXE`, args: "exec claude -- --verbose", want: true},
 		{name: "agrouter exec claude", command: "agrouter", args: "exec claude --doc=CLAUDE.md -- --verbose", want: true},
 		{name: "agrouter path exec claude", command: "/opt/bin/agrouter", args: "exec claude -- --verbose", want: true},
 		{name: "agrouter exec codex", command: "agrouter", args: "exec codex -- --verbose", want: false},
@@ -2605,22 +2674,5 @@ func TestClaudeExecutor_NewSessionID(t *testing.T) {
 		assert.Regexp(t, uuidV4, id)
 		assert.False(t, seen[id], "ids must be unique")
 		seen[id] = true
-	}
-}
-
-func TestCommandBaseName(t *testing.T) {
-	tests := []struct{ in, want string }{
-		{"", ""},
-		{"claude", "claude"},
-		{"Claude.EXE", "claude"},
-		{"/usr/bin/claude", "claude"},
-		{`C:\bin\claude.cmd`, "claude"},
-		{"run.bat", "run"},
-		{"codex-as-claude.sh", "codex-as-claude.sh"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.in, func(t *testing.T) {
-			assert.Equal(t, tc.want, commandBaseName(tc.in))
-		})
 	}
 }

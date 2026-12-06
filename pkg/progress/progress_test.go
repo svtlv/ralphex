@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -1080,6 +1081,309 @@ func TestNewLogger_TruncateFailureReportsRollbackFailureToo(t *testing.T) {
 	content, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
 	require.NoError(t, readErr)
 	assert.Contains(t, string(content), "current completed run")
+}
+
+func TestNewLogger_SessionRecordLifecycle(t *testing.T) {
+	origDir, _ := os.Getwd()
+	defer func() { _ = os.Chdir(origDir) }()
+
+	header := "# Ralphex Progress Log\nPlan: docs/plans/feature.md\nBranch: main\nMode: full\n" +
+		"Started: 2026-01-15 10:00:00\n" + separatorLine + "\n\nold run\n"
+	footer := "\n" + separatorLine + "\n"
+
+	tests := []struct {
+		name     string
+		content  string
+		wantKept bool
+	}{
+		{name: "completed log deletes the record",
+			content: header + footer + "Completed: 2026-01-15 10:30:00 (30m)\n", wantKept: false},
+		{name: "failed log keeps the record",
+			content: header + footer + "Failed: 2026-01-15 10:30:00 (30m) - boom\n", wantKept: true},
+		{name: "log without a footer keeps the record", content: header, wantKept: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			require.NoError(t, os.Chdir(tmpDir))
+			t.Cleanup(func() { require.NoError(t, os.Chdir(origDir)) })
+
+			canonical := filepath.Join(tmpDir, progressDir, "progress-feature.txt")
+			require.NoError(t, os.MkdirAll(filepath.Dir(canonical), 0o750))
+			require.NoError(t, os.WriteFile(canonical, []byte(tc.content), 0o600))
+			recordPath := writeSessionRecord(t, canonical)
+
+			cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+			l, err := NewLogger(cfg, testColors(), &status.PhaseHolder{})
+			require.NoError(t, err)
+			require.NoError(t, l.Close())
+
+			if tc.wantKept {
+				assert.FileExists(t, recordPath)
+				return
+			}
+			assert.NoFileExists(t, recordPath)
+		})
+	}
+}
+
+func TestNewLogger_ArchiveFailureKeepsSessionRecordAndLog(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	recordPath := writeSessionRecord(t, canonical)
+	historyPath := filepath.Join(tmpDir, progressDir, "history")
+	require.NoError(t, os.WriteFile(historyPath, []byte("blocks history directory"), 0o600))
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "archive completed progress file")
+
+	assert.FileExists(t, recordPath)
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after)
+}
+
+func TestNewLogger_SessionRecordDeletedBeforeTruncate(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	recordPath := writeSessionRecord(t, canonical)
+
+	var recordErrAtTruncate error
+	originalTruncate := truncateProgressFile
+	truncateProgressFile = func(string) error {
+		_, recordErrAtTruncate = os.Stat(recordPath)
+		return errors.New("injected truncate failure")
+	}
+	t.Cleanup(func() { truncateProgressFile = originalTruncate })
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "truncate completed progress file")
+
+	require.ErrorIs(t, recordErrAtTruncate, os.ErrNotExist, "record must be gone before the truncate starts")
+	assert.NoFileExists(t, recordPath)
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after, "completed log must survive, so no later run can resume")
+}
+
+func TestNewLogger_SessionRecordDeleteFailureKeepsCompletedLog(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	// a non-empty directory at the record path cannot be removed on any platform
+	recordPath := session.Path(canonical)
+	require.NoError(t, os.MkdirAll(filepath.Join(recordPath, "child"), 0o750))
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "delete session record")
+	assert.NotContains(t, err.Error(), "rollback new archive")
+
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after, "the Completed: footer must stay until the record is gone")
+	archives, globErr := filepath.Glob(filepath.Join(tmpDir, progressDir, "history", "feature", "*"))
+	require.NoError(t, globErr)
+	assert.Empty(t, archives, "the new archive must be withdrawn")
+}
+
+// writeSessionRecord stores a session record beside progressPath and returns the record path.
+func writeSessionRecord(t *testing.T, progressPath string) string {
+	t.Helper()
+	store := session.NewStore(progressPath)
+	require.NoError(t, store.Write(session.Record{SessionID: "0b8f6a52-3c1d-4e7a-9f20-5d4c1a2b3e4f"}))
+	return store.Path()
+}
+
+// writePhasesRecord stores a phases file beside progressPath and returns its path.
+func writePhasesRecord(t *testing.T, progressPath string) string {
+	t.Helper()
+	store := session.NewPhasesStore(progressPath)
+	require.NoError(t, store.Write(session.Phases{
+		Mode:     "full",
+		Executor: "claude",
+		Entries:  []session.PhaseEntry{{Name: "task", Head: "0123456789abcdef0123456789abcdef01234567"}},
+	}))
+	return store.Path()
+}
+
+func TestNewLogger_CompletedLogArchivesAndDeletesRunFiles(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	recordPath := writeSessionRecord(t, canonical)
+	phasesPath := writePhasesRecord(t, canonical)
+	assert.Equal(t, filepath.Join(filepath.Dir(canonical), "phases-feature.json"), phasesPath)
+
+	l, err := NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.NoError(t, err)
+	require.NoError(t, l.Close())
+
+	assert.NoFileExists(t, recordPath)
+	assert.NoFileExists(t, phasesPath)
+
+	archives, globErr := filepath.Glob(filepath.Join(tmpDir, progressDir, "history", "feature", "*"))
+	require.NoError(t, globErr)
+	require.Len(t, archives, 1)
+	archived, readErr := os.ReadFile(archives[0])
+	require.NoError(t, readErr)
+	assert.Contains(t, string(archived), "current completed run")
+
+	content, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.NotContains(t, string(content), "current completed run", "the canonical file must be truncated")
+}
+
+func TestNewLogger_PhasesFileLifecycle(t *testing.T) {
+	origDir, _ := os.Getwd()
+	defer func() { _ = os.Chdir(origDir) }()
+
+	header := "# Ralphex Progress Log\nPlan: docs/plans/feature.md\nBranch: main\nMode: full\n" +
+		"Started: 2026-01-15 10:00:00\n" + separatorLine + "\n\nold run\n"
+	footer := "\n" + separatorLine + "\n"
+
+	tests := []struct {
+		name    string
+		content string
+	}{
+		{name: "failed log keeps the phases file",
+			content: header + footer + "Failed: 2026-01-15 10:30:00 (30m) - boom\n"},
+		{name: "log without a footer keeps the phases file", content: header},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			require.NoError(t, os.Chdir(tmpDir))
+			t.Cleanup(func() { require.NoError(t, os.Chdir(origDir)) })
+
+			canonical := filepath.Join(tmpDir, progressDir, "progress-feature.txt")
+			require.NoError(t, os.MkdirAll(filepath.Dir(canonical), 0o750))
+			require.NoError(t, os.WriteFile(canonical, []byte(tc.content), 0o600))
+			phasesPath := writePhasesRecord(t, canonical)
+			before, err := os.ReadFile(phasesPath) //nolint:gosec // test file path from t.TempDir
+			require.NoError(t, err)
+
+			cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+			l, err := NewLogger(cfg, testColors(), &status.PhaseHolder{})
+			require.NoError(t, err)
+			require.NoError(t, l.Close())
+
+			after, readErr := os.ReadFile(phasesPath) //nolint:gosec // test file path from t.TempDir
+			require.NoError(t, readErr, "a failed or interrupted run must keep its phases file")
+			assert.Equal(t, before, after)
+			content, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+			require.NoError(t, readErr)
+			assert.Contains(t, string(content), "old run", "the log of a failed run is preserved")
+		})
+	}
+}
+
+func TestNewLogger_PhasesFileDeletedBeforeTruncate(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	phasesPath := writePhasesRecord(t, canonical)
+
+	var phasesErrAtTruncate error
+	originalTruncate := truncateProgressFile
+	truncateProgressFile = func(string) error {
+		_, phasesErrAtTruncate = os.Stat(phasesPath)
+		return errors.New("injected truncate failure")
+	}
+	t.Cleanup(func() { truncateProgressFile = originalTruncate })
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "truncate completed progress file")
+
+	require.ErrorIs(t, phasesErrAtTruncate, os.ErrNotExist, "phases file must be gone before the truncate starts")
+	assert.NoFileExists(t, phasesPath)
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after, "completed log must survive, so no later run can use the phases file")
+}
+
+func TestNewLogger_PhasesFileDeleteFailureKeepsCompletedLog(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	recordPath := writeSessionRecord(t, canonical)
+	// a non-empty directory at the phases path cannot be removed on any platform
+	phasesPath := session.PhasesPath(canonical)
+	require.NoError(t, os.MkdirAll(filepath.Join(phasesPath, "child"), 0o750))
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "clear completed run's phases")
+	assert.Contains(t, err.Error(), "delete phases record")
+	assert.NotContains(t, err.Error(), "rollback new archive")
+
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after, "the Completed: footer must stay until the phases file is gone")
+	archives, globErr := filepath.Glob(filepath.Join(tmpDir, progressDir, "history", "feature", "*"))
+	require.NoError(t, globErr)
+	assert.Empty(t, archives, "the new archive must be withdrawn")
+	assert.NoFileExists(t, recordPath, "a phases failure must not stop the session record delete")
+}
+
+func TestNewLogger_SessionDeleteFailureStillDeletesPhasesFile(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	phasesPath := writePhasesRecord(t, canonical)
+	recordPath := session.Path(canonical)
+	require.NoError(t, os.MkdirAll(filepath.Join(recordPath, "child"), 0o750))
+
+	_, err := NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "clear completed run's session")
+	assert.NotContains(t, err.Error(), "clear completed run's phases")
+	assert.NoFileExists(t, phasesPath, "a session failure must not stop the phases file delete")
 }
 
 // pins the regression where archives matched the dashboard's progress-*.txt walk and each was replayed as its own session
