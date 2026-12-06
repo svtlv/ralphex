@@ -80,7 +80,10 @@ func taskStep(position int) string {
 }
 
 // Run executes one plan task per iteration until all task checkboxes are complete.
-// each iteration runs through a sessionRound: a task starts a new session, and only the same task that
+// A plan with no unchecked task (or an already archived plan) starts no session: a restarted run
+// must not pay for a task session when the previous run finished every task. An unparseable plan
+// still counts as open (see HasUncompletedTasks), so the loop runs.
+// Each iteration runs through a sessionRound: a task starts a new session, and only the same task that
 // was interrupted resumes its own session. interrupts that keep the session record are a Ctrl+\ pause,
 // a user abort, a canceled context, an executor or pattern error, a timeout, an interrupted sleep, a
 // FAILED signal that is retried, and an exhausted iteration budget. the record is deleted (Done) at a normal
@@ -89,6 +92,15 @@ func taskStep(position int) string {
 // the round, because Done does nothing for a round that does not persist, which would keep its
 // in-memory session id and resume a finished session.
 func (p *TaskPhase) Run(ctx context.Context) error {
+	if !p.HasUncompletedTasks() {
+		p.log.Print("all tasks already completed, skipping task execution")
+		return nil
+	}
+	return p.runIterations(ctx)
+}
+
+// runIterations runs the task iterations of Run once the plan has an unchecked task.
+func (p *TaskPhase) runIterations(ctx context.Context) error {
 	prompt := p.prompts.TaskPrompt()
 	retryCount := 0
 	execName := p.cfg.executorName()

@@ -133,6 +133,7 @@ type Runner struct {
 	phaseHolder *status.PhaseHolder
 	deps        *phase.Deps
 	phases      runnerPhases
+	finished    *phase.FinishedPhases // skips the phases that a previous run finished, records the ones this run finishes
 }
 
 type taskPhaseRunner interface {
@@ -144,7 +145,7 @@ type taskPlanValidator interface {
 }
 
 type reviewPhaseRunner interface {
-	First(ctx context.Context) error
+	FirstOutcome(ctx context.Context) (completed bool, err error)
 	Loop(ctx context.Context, prefix string) error
 }
 
@@ -154,7 +155,7 @@ type externalReviewPhaseRunner interface {
 }
 
 type finalizePhaseRunner interface {
-	Run(ctx context.Context) error
+	RunOutcome(ctx context.Context) (phase.FinalizeOutcome, error)
 }
 
 type planCreationPhaseRunner interface {
@@ -252,12 +253,17 @@ func NewWithExecutors(cfg Config, log Logger, execs Executors, holder *status.Ph
 		planReview: planReviewPhase,
 	}
 
+	finished := phase.NewFinishedPhases(phase.FinishedPhasesOpts{
+		Cfg: phaseCfg, Mode: string(cfg.Mode), Log: log, Deps: deps, Locator: locator,
+	})
+
 	return &Runner{
 		cfg:         cfg,
 		log:         log,
 		phaseHolder: holder,
 		deps:        deps,
 		phases:      phases,
+		finished:    finished,
 	}
 }
 
@@ -292,6 +298,15 @@ func (r *Runner) SetSessionStore(s phase.SessionStore) {
 		r.deps = &phase.Deps{}
 	}
 	r.deps.Sessions = s
+}
+
+// SetPhasesStore sets the store that keeps the phases file beside the progress file, so a restarted
+// run can skip the phases that this run finished.
+func (r *Runner) SetPhasesStore(s phase.PhasesStore) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.Phases = s
 }
 
 // SetBranchReader sets the reader of the current branch, which a session record is matched against.
@@ -405,25 +420,13 @@ func (r *Runner) runFull(ctx context.Context) error {
 	}
 
 	// phase 1: task execution
-	r.phaseHolder.Set(status.PhaseTask)
-	r.log.PrintRaw("starting task execution phase\n")
-
-	if err := r.phases.task.Run(ctx); err != nil {
-		if errors.Is(err, ErrUserAborted) {
-			r.log.Print("task phase aborted by user")
-			return ErrUserAborted
-		}
-		return fmt.Errorf("task phase: %w", err)
+	if err := r.runTask(ctx); err != nil {
+		return err
 	}
 
-	// phase 2: first review pass - address ALL findings
-	if err := r.phases.review.First(ctx); err != nil {
-		return fmt.Errorf("first review: %w", err)
-	}
-
-	// phase 2.1: review loop (critical/major) before external review
-	if err := r.phases.review.Loop(ctx, ""); err != nil {
-		return fmt.Errorf("pre-external review loop: %w", err)
+	// phase 2 and 2.1: first review pass, then the review loop before external review
+	if err := r.runInternalReview(ctx); err != nil {
+		return err
 	}
 
 	// phase 2.5+3: external review → post-external review → finalize
@@ -437,14 +440,9 @@ func (r *Runner) runFull(ctx context.Context) error {
 
 // runReviewOnly executes only the review pipeline: review → external review → review.
 func (r *Runner) runReviewOnly(ctx context.Context) error {
-	// phase 1: first review
-	if err := r.phases.review.First(ctx); err != nil {
-		return fmt.Errorf("first review: %w", err)
-	}
-
-	// phase 1.1: review loop (critical/major) before external review
-	if err := r.phases.review.Loop(ctx, ""); err != nil {
-		return fmt.Errorf("pre-external review loop: %w", err)
+	// phase 1 and 1.1: first review, then the review loop before external review
+	if err := r.runInternalReview(ctx); err != nil {
+		return err
 	}
 
 	// phase 2+3: external review → post-external review → finalize
@@ -472,43 +470,37 @@ func (r *Runner) runExternalAndPostReview(ctx context.Context) error {
 	tool := r.phases.external.Tool()
 	if tool == "none" {
 		r.log.Print("external review disabled, skipping...")
-		if err := r.phases.finalize.Run(ctx); err != nil {
-			return fmt.Errorf("finalize phase: %w", err)
-		}
-		return nil
+		return r.runFinalize(ctx)
 	}
 
-	r.phaseHolder.Set(status.PhaseCodex)
-	r.log.PrintSection(status.NewGenericSection(tool + " external review"))
-
-	outcome, err := r.phases.external.Run(ctx)
+	hadFindings, err := r.runExternalReview(ctx, tool)
 	if err != nil {
-		return fmt.Errorf("%s loop: %w", tool, err)
+		return err
 	}
 
-	if !outcome.HadFindings {
+	if !hadFindings {
 		r.log.Print("external review found no issues, skipping post-%s claude review", tool)
-		if err := r.phases.finalize.Run(ctx); err != nil {
-			return fmt.Errorf("finalize phase: %w", err)
+		return r.runFinalize(ctx)
+	}
+
+	err = r.runFinishable(ctx, phase.FinishedPostExternalReview, func() (bool, error) {
+		r.phaseHolder.Set(status.PhaseReview)
+
+		commitPrefix := "IMPORTANT: Before starting the review, run `git status`. " +
+			"If there are uncommitted changes from previous review phases, " +
+			"stage and commit them with message: " +
+			"`fix: address code review findings`\n" +
+			"Then continue with the sequence below.\n\n"
+		if loopErr := r.phases.review.Loop(ctx, commitPrefix); loopErr != nil {
+			return false, fmt.Errorf("post-external review loop: %w", loopErr)
 		}
-		return nil
+		return true, nil
+	})
+	if err != nil {
+		return err
 	}
 
-	r.phaseHolder.Set(status.PhaseReview)
-
-	commitPrefix := "IMPORTANT: Before starting the review, run `git status`. " +
-		"If there are uncommitted changes from previous review phases, " +
-		"stage and commit them with message: " +
-		"`fix: address code review findings`\n" +
-		"Then continue with the sequence below.\n\n"
-	if err := r.phases.review.Loop(ctx, commitPrefix); err != nil {
-		return fmt.Errorf("post-external review loop: %w", err)
-	}
-
-	if err := r.phases.finalize.Run(ctx); err != nil {
-		return fmt.Errorf("finalize phase: %w", err)
-	}
-	return nil
+	return r.runFinalize(ctx)
 }
 
 // runTasksOnly executes only task phase, skipping all reviews.
@@ -520,19 +512,135 @@ func (r *Runner) runTasksOnly(ctx context.Context) error {
 		return fmt.Errorf("validate task plan: %w", err)
 	}
 
-	r.phaseHolder.Set(status.PhaseTask)
-	r.log.PrintRaw("starting task execution phase\n")
-
-	if err := r.phases.task.Run(ctx); err != nil {
-		if errors.Is(err, ErrUserAborted) {
-			r.log.Print("task phase aborted by user")
-			return ErrUserAborted
-		}
-		return fmt.Errorf("task phase: %w", err)
+	if err := r.runTask(ctx); err != nil {
+		return err
 	}
 
 	r.log.Print("task execution completed successfully")
 	return nil
+}
+
+// runTask runs the task phase unless the previous run finished it.
+func (r *Runner) runTask(ctx context.Context) error {
+	return r.runFinishable(ctx, phase.FinishedTask, func() (bool, error) {
+		r.phaseHolder.Set(status.PhaseTask)
+		r.log.PrintRaw("starting task execution phase\n")
+
+		if err := r.phases.task.Run(ctx); err != nil {
+			if errors.Is(err, ErrUserAborted) {
+				r.log.Print("task phase aborted by user")
+				return false, ErrUserAborted
+			}
+			return false, fmt.Errorf("task phase: %w", err)
+		}
+		return true, nil
+	})
+}
+
+// runInternalReview runs the first review pass and the review loop before external review, each
+// unless the previous run finished it.
+func (r *Runner) runInternalReview(ctx context.Context) error {
+	err := r.runFinishable(ctx, phase.FinishedFirstReview, func() (bool, error) {
+		completed, err := r.phases.review.FirstOutcome(ctx)
+		if err != nil {
+			return false, fmt.Errorf("first review: %w", err)
+		}
+		return completed, nil
+	})
+	if err != nil {
+		return err
+	}
+
+	return r.runFinishable(ctx, phase.FinishedReviewLoop, func() (bool, error) {
+		if err := r.phases.review.Loop(ctx, ""); err != nil {
+			return false, fmt.Errorf("pre-external review loop: %w", err)
+		}
+		return true, nil
+	})
+}
+
+// runExternalReview runs the external review unless the previous run finished it and reports whether
+// the review found issues. a skipped review takes the answer from the entry that the previous run recorded.
+// it is recorded only when the loop ended normally: a manual break returns no error but is unfinished.
+func (r *Runner) runExternalReview(ctx context.Context, tool string) (hadFindings bool, err error) {
+	entry, skipped, err := r.finished.Skip(phase.FinishedExternalReview, phase.WithTool(tool))
+	if err != nil {
+		return false, fmt.Errorf("finished phases: %w", err)
+	}
+	if skipped {
+		return entry.HadFindings, nil
+	}
+
+	r.phaseHolder.Set(status.PhaseCodex)
+	r.log.PrintSection(status.NewGenericSection(tool + " external review"))
+
+	outcome, err := r.phases.external.Run(ctx)
+	if err != nil {
+		return false, fmt.Errorf("%s loop: %w", tool, err)
+	}
+	if outcome.Completed {
+		r.recordFinished(ctx, phase.FinishedExternalReview, phase.WithTool(tool), phase.WithFindings(outcome.HadFindings))
+	} else {
+		r.finished.Unfinished()
+	}
+	return outcome.HadFindings, nil
+}
+
+// runFinalize runs the finalize step unless the previous run finished it. finalize is best effort,
+// so a disabled, failed or FAILED step returns no error but is not recorded.
+func (r *Runner) runFinalize(ctx context.Context) error {
+	_, skipped, err := r.finished.Skip(phase.FinishedFinalize)
+	if err != nil {
+		return fmt.Errorf("finished phases: %w", err)
+	}
+	if skipped {
+		return nil
+	}
+
+	outcome, err := r.phases.finalize.RunOutcome(ctx)
+	if err != nil {
+		return fmt.Errorf("finalize phase: %w", err)
+	}
+	if outcome.Completed {
+		r.recordFinished(ctx, phase.FinishedFinalize)
+	} else {
+		r.finished.Unfinished()
+	}
+	return nil
+}
+
+// runFinishable runs a phase that reports no outcome beyond completed: a nil error with completed true
+// means it finished, and a nil error with completed false (a soft skip such as a timed-out first review)
+// leaves it unrecorded. a phase that the previous run finished is skipped. a failed cut of the stale
+// entries stops the run before the phase, because an old entry left on disk could skip a phase that must run.
+func (r *Runner) runFinishable(ctx context.Context, name string, run func() (completed bool, err error)) error {
+	_, skipped, err := r.finished.Skip(name)
+	if err != nil {
+		return fmt.Errorf("finished phases: %w", err)
+	}
+	if skipped {
+		return nil
+	}
+	completed, err := run()
+	if err != nil {
+		return err
+	}
+	if completed {
+		r.recordFinished(ctx, name)
+	} else {
+		r.finished.Unfinished()
+	}
+	return nil
+}
+
+// recordFinished records a phase that ended cleanly. a canceled context records nothing: a child
+// that a signal killed can exit with no error, and that is not a finished phase.
+func (r *Runner) recordFinished(ctx context.Context, name string, opts ...phase.FinishedOption) {
+	if ctx.Err() != nil {
+		r.finished.Unfinished()
+		return
+	}
+	r.finished.Done(name, opts...)
 }
 
 // ErrUserAborted is a sentinel error returned when the user aborts or declines to resume after a break

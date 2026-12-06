@@ -19,6 +19,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/processor/mocks"
 	"github.com/svtlv/ralphex/pkg/processor/phase"
 	phasemocks "github.com/svtlv/ralphex/pkg/processor/phase/mocks"
+	"github.com/svtlv/ralphex/pkg/progress"
 	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
@@ -36,6 +37,29 @@ func newMockExecutor(results []executor.Result) *mocks.ExecutorMock {
 			return result
 		},
 	}
+}
+
+// openPlan has one unchecked task. TaskPhase.Run starts no session for a plan whose tasks are all
+// ticked, so a test that expects a task session writes this plan and uses newTickingExecutor.
+const openPlan = "# Plan\n### Task 1: first\n- [ ] todo"
+
+// newTickingExecutor is newMockExecutor, except that its first call ticks every checkbox of planFile
+// before it returns, like a task session that finished its work. An empty planFile ticks nothing.
+func newTickingExecutor(t *testing.T, planFile string, results []executor.Result) *mocks.ExecutorMock {
+	t.Helper()
+	m := newMockExecutor(results)
+	next := m.RunFunc
+	ticked := false
+	m.RunFunc = func(ctx context.Context, prompt string) executor.Result {
+		if !ticked && planFile != "" {
+			ticked = true
+			data, err := os.ReadFile(planFile) //nolint:gosec // test-controlled path
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(planFile, []byte(strings.ReplaceAll(string(data), "- [ ]", "- [x]")), 0o600))
+		}
+		return next(ctx, prompt)
+	}
+	return m
 }
 
 // newMockLogger creates a mock logger with no-op implementations.
@@ -72,15 +96,19 @@ func (p testTaskPhase) ValidatePlanHasTasks() error {
 }
 
 type testReviewPhase struct {
-	firstFunc func(ctx context.Context) error
-	loopFunc  func(ctx context.Context, prefix string) error
+	firstFunc       func(ctx context.Context) error
+	firstUnfinished bool // the first pass ends with no error and not completed, like a timed-out session
+	loopFunc        func(ctx context.Context, prefix string) error
 }
 
-func (p testReviewPhase) First(ctx context.Context) error {
+func (p testReviewPhase) FirstOutcome(ctx context.Context) (bool, error) {
 	if p.firstFunc == nil {
-		return nil
+		return !p.firstUnfinished, nil
 	}
-	return p.firstFunc(ctx)
+	if err := p.firstFunc(ctx); err != nil {
+		return false, err
+	}
+	return !p.firstUnfinished, nil
 }
 
 func (p testReviewPhase) Loop(ctx context.Context, prefix string) error {
@@ -93,6 +121,7 @@ func (p testReviewPhase) Loop(ctx context.Context, prefix string) error {
 type testExternalReviewPhase struct {
 	toolValue   string
 	hadFindings bool
+	unfinished  bool // the loop ended without a normal finish, like a manual break
 	runErr      error
 	runFunc     func(ctx context.Context) error
 }
@@ -110,18 +139,22 @@ func (p testExternalReviewPhase) Run(ctx context.Context) (phase.ExternalReviewO
 			return phase.ExternalReviewOutcome{}, err
 		}
 	}
-	return phase.ExternalReviewOutcome{HadFindings: p.hadFindings}, p.runErr
+	return phase.ExternalReviewOutcome{HadFindings: p.hadFindings, Completed: !p.unfinished}, p.runErr
 }
 
 type testFinalizePhase struct {
-	runFunc func(ctx context.Context) error
+	runFunc    func(ctx context.Context) error
+	unfinished bool // finalize returns no error but did not complete, like a disabled step
 }
 
-func (p testFinalizePhase) Run(ctx context.Context) error {
+func (p testFinalizePhase) RunOutcome(ctx context.Context) (phase.FinalizeOutcome, error) {
 	if p.runFunc == nil {
-		return nil
+		return phase.FinalizeOutcome{Completed: !p.unfinished}, nil
 	}
-	return p.runFunc(ctx)
+	if err := p.runFunc(ctx); err != nil {
+		return phase.FinalizeOutcome{}, err
+	}
+	return phase.FinalizeOutcome{Completed: !p.unfinished}, nil
 }
 
 type testPlanCreationPhase struct {
@@ -162,10 +195,10 @@ func TestRunner_RunFull_NoPlanFile(t *testing.T) {
 func TestRunner_NewWithExecutors_NilPhaseHolder(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	task := newMockExecutor([]executor.Result{{Output: "done", Signal: status.Completed}})
+	task := newTickingExecutor(t, planFile, []executor.Result{{Output: "done", Signal: status.Completed}})
 	cfg := Config{Mode: ModeTasksOnly, PlanFile: planFile, MaxIterations: 1, AppConfig: testAppConfig(t)}
 	r := NewWithExecutors(cfg, log, Executors{Task: task}, nil)
 
@@ -178,10 +211,10 @@ func TestRunner_RunFull_Success(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
 	// all tasks complete - no [ ] checkboxes
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},    // task phase completes
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // pre-codex review loop
@@ -208,10 +241,10 @@ func TestRunner_RunFull_Success(t *testing.T) {
 func TestRunner_RunFull_NoCodexFindings(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // pre-codex review loop
@@ -235,10 +268,10 @@ func TestRunner_RunFull_CodexExecutor_SkipsExternalReview(t *testing.T) {
 	// so the external executor is never invoked.
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	task := newMockExecutor([]executor.Result{
+	task := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},    // task phase
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // pre-codex review loop
@@ -389,10 +422,10 @@ func TestRunner_RunTasksOnly_Success(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
 	// all tasks complete - no [ ] checkboxes
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed}, // task phase completes
 	})
 	codex := newMockExecutor(nil)
@@ -404,6 +437,22 @@ func TestRunner_RunTasksOnly_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, codex.RunCalls(), "codex should not be called in tasks-only mode")
 	assert.Len(t, claude.RunCalls(), 1)
+}
+
+func TestRunner_RunTasksOnly_AllTasksTicked_StartsNoSession(t *testing.T) {
+	// a restarted run of a plan whose tasks are all ticked must not pay for a task session
+	planFile := filepath.Join(t.TempDir(), "plan.md")
+	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+
+	log := newRunnerMockLogger("progress.txt")
+	claude := newMockExecutor(nil)
+
+	cfg := Config{Mode: ModeTasksOnly, PlanFile: planFile, MaxIterations: 50, AppConfig: testAppConfig(t)}
+	r := NewWithExecutors(cfg, log, Executors{Task: claude}, &status.PhaseHolder{})
+	err := r.Run(t.Context())
+
+	require.NoError(t, err)
+	assert.Empty(t, claude.RunCalls(), "no task session starts when every task is ticked")
 }
 
 func TestRunner_RunTasksOnly_NoPlanFile(t *testing.T) {
@@ -441,10 +490,10 @@ func TestRunner_RunTasksOnly_TaskPhaseError(t *testing.T) {
 func TestRunner_RunTasksOnly_NoReviews(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done\n### Task 2: second\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [ ] todo\n### Task 2: second\n- [ ] todo"), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},
 	})
 	codex := newMockExecutor(nil)
@@ -641,10 +690,10 @@ func TestRunner_LimitPatternMatch_ClaudeInTaskPhase_NoWait(t *testing.T) {
 func TestRunner_CodexAndPostReview_ShortCircuitWhenCodexExecutorDisablesExternal(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	codexTask := newMockExecutor([]executor.Result{
+	codexTask := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},
 		{Output: "review done", Signal: status.ReviewDone},
 		{Output: "review done", Signal: status.ReviewDone},
@@ -686,10 +735,10 @@ func TestRunner_CodexAndPostReview_ShortCircuitWhenClaudeModeDisablesExternal(t 
 	// external review section header followed by contradictory log lines.
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},    // task phase
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // pre-codex review loop
@@ -778,12 +827,12 @@ func TestRunner_Finalize_CodexExecutor_RunsAllPhasesThroughSharedInstance(t *tes
 	// distinct instances would regress visibly.
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
 
 	// one shared codex mock for task + both reviews + finalize.
-	codexExec := newMockExecutor([]executor.Result{
+	codexExec := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},    // task phase
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // second review
@@ -883,15 +932,15 @@ func TestRunner_CodexAndPostReview_PipelineOrder(t *testing.T) {
 			})
 
 			log := newRunnerMockLogger("progress.txt")
-			claude := newMockExecutor(tc.claudeResults)
-			codex := newMockExecutor(tc.codexResults)
 
 			var planFile string
 			if tc.planFile {
 				tmpDir := t.TempDir()
 				planFile = filepath.Join(tmpDir, "plan.md")
-				require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+				require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 			}
+			claude := newTickingExecutor(t, planFile, tc.claudeResults)
+			codex := newMockExecutor(tc.codexResults)
 
 			cfg := Config{
 				Mode:             tc.mode,
@@ -1797,4 +1846,757 @@ func TestRunner_PlanReview_SameLoopInBothModes(t *testing.T) {
 		require.NoError(t, r.Run(t.Context()))
 		assert.Equal(t, []string{"Review the plan before implementation?"}, questions)
 	})
+}
+
+func TestRunner_SetPhasesStore_StoresInDeps(t *testing.T) {
+	cfg := Config{Mode: ModeReview, MaxIterations: 5, AppConfig: testAppConfig(t)}
+	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
+	require.NotNil(t, r.deps)
+	assert.Nil(t, r.deps.Phases)
+
+	store := &phasemocks.PhasesStoreMock{ClearFunc: func() error { return nil }}
+	r.SetPhasesStore(store)
+
+	require.NotNil(t, r.deps.Phases)
+	require.NoError(t, r.deps.Phases.Clear())
+	assert.Len(t, store.ClearCalls(), 1)
+
+	empty := &Runner{}
+	empty.SetPhasesStore(store)
+	require.NotNil(t, empty.deps)
+	assert.NotNil(t, empty.deps.Phases)
+}
+
+// restartWorld is the state that a restarted process finds again: the phases file beside the progress
+// file, the plan, the branch, HEAD and the review range. each run builds a new Runner on the same
+// world, like a new process.
+type restartWorld struct {
+	t        *testing.T
+	store    *session.PhasesStore
+	planFile string // "" for a planless run
+	branch   string
+	head     string
+	base     string          // merge base of the base ref and HEAD
+	baseRef  string          // review base ref of the run (--base-ref)
+	ancestor map[string]bool // commits that MergeBase reports as ancestors of HEAD
+	mode     Mode
+}
+
+const restartPlan = "# Plan\n### Task 1: first\n- [x] done\n"
+
+// newRestartWorld creates a world with a plan file (planless false) or without one.
+func newRestartWorld(t *testing.T, mode Mode, planless bool) *restartWorld {
+	t.Helper()
+	w := &restartWorld{
+		t: t, store: session.NewPhasesStore(filepath.Join(t.TempDir(), "progress-plan.txt")),
+		branch: "feature", head: "head-1", base: "base-1", baseRef: "main",
+		ancestor: map[string]bool{}, mode: mode,
+	}
+	if !planless {
+		w.planFile = w.newPlan("plan.md", restartPlan)
+	}
+	return w
+}
+
+// newPlan writes a plan file in a new directory and returns its path.
+func (w *restartWorld) newPlan(name, content string) string {
+	w.t.Helper()
+	path := filepath.Join(w.t.TempDir(), name)
+	require.NoError(w.t, os.WriteFile(path, []byte(content), 0o600))
+	return path
+}
+
+// restartBranches is the branch reader of a restartWorld.
+type restartBranches struct{ w *restartWorld }
+
+func (b restartBranches) CurrentBranch() (string, error) { return b.w.branch, nil }
+
+func (b restartBranches) MergeBase(ref string) (string, error) {
+	switch {
+	case ref == b.w.baseRef:
+		return b.w.base, nil
+	case b.w.ancestor[ref]:
+		return ref, nil // an ancestor of HEAD is its own merge base with HEAD
+	}
+	return "diverged-" + ref, nil
+}
+
+// restartRun describes one simulated process.
+type restartRun struct {
+	tool               string // effective external tool of the fake, default codex
+	findings           bool   // the external review found issues
+	failAt             string // name of the phase whose fake returns an error
+	unfinishedFirst    bool   // the first review ends like a timed-out session: no error, not completed
+	unfinishedExternal bool   // the external review ends like a manual break: no error, not completed
+	unfinishedFinalize bool   // finalize returns no error and does not complete
+	noStore            bool   // the runner gets no phases store
+	store              phase.PhasesStore
+	log                Logger // replaces the capturing logger, lines stays empty
+	executor           Executor
+	finalize           *realFinalize // the real finalize phase instead of the fake
+}
+
+// realFinalize makes a run use the real finalize phase, driven by the task executor results.
+type realFinalize struct {
+	enabled bool
+	results []executor.Result
+}
+
+type restartResult struct {
+	calls []string // phases that ran, in order
+	lines []string // log lines
+	err   error
+}
+
+func (r restartResult) hasLine(text string) bool {
+	for _, line := range r.lines {
+		if strings.Contains(line, text) {
+			return true
+		}
+	}
+	return false
+}
+
+// run builds a Runner for one simulated process and runs it.
+func (w *restartWorld) run(o restartRun) restartResult {
+	w.t.Helper()
+	var res restartResult
+	var log Logger = &mocks.LoggerMock{
+		PrintFunc:        func(format string, args ...any) { res.lines = append(res.lines, fmt.Sprintf(format, args...)) },
+		PrintRawFunc:     func(string, ...any) {},
+		PrintSectionFunc: func(status.Section) {},
+		PrintAlignedFunc: func(string) {},
+		PathFunc:         func() string { return "progress.txt" },
+	}
+	if o.log != nil {
+		log = o.log
+	}
+
+	appCfg := testAppConfig(w.t)
+	cfg := Config{
+		Mode: w.mode, PlanFile: w.planFile, MaxIterations: 5, IterationDelayMs: 1,
+		CodexEnabled: true, DefaultBranch: w.baseRef, AppConfig: appCfg,
+	}
+	var execs Executors
+	execs.Task = newMockExecutor(nil)
+	if o.executor != nil {
+		execs.Task = o.executor
+	}
+	if o.finalize != nil {
+		cfg.FinalizeEnabled = o.finalize.enabled
+		execs.Task = newMockExecutor(o.finalize.results)
+	}
+	r := NewWithExecutors(cfg, log, execs, &status.PhaseHolder{})
+
+	rec := func(name string) error {
+		res.calls = append(res.calls, name)
+		if o.failAt == name {
+			return errors.New(name + " failed")
+		}
+		return nil
+	}
+	r.phases.task = testTaskPhase{runFunc: func(context.Context) error { return rec(phase.FinishedTask) }}
+	r.phases.review = testReviewPhase{
+		firstFunc:       func(context.Context) error { return rec(phase.FinishedFirstReview) },
+		firstUnfinished: o.unfinishedFirst,
+		loopFunc: func(_ context.Context, prefix string) error {
+			if prefix != "" {
+				return rec(phase.FinishedPostExternalReview)
+			}
+			return rec(phase.FinishedReviewLoop)
+		},
+	}
+	r.phases.external = testExternalReviewPhase{
+		toolValue: o.tool, hadFindings: o.findings, unfinished: o.unfinishedExternal,
+		runFunc: func(context.Context) error { return rec(phase.FinishedExternalReview) },
+	}
+	if o.finalize == nil {
+		r.phases.finalize = testFinalizePhase{
+			runFunc:    func(context.Context) error { return rec(phase.FinishedFinalize) },
+			unfinished: o.unfinishedFinalize,
+		}
+	}
+
+	switch {
+	case o.noStore:
+	case o.store != nil:
+		r.SetPhasesStore(o.store)
+	default:
+		r.SetPhasesStore(w.store)
+	}
+	r.SetBranchReader(restartBranches{w: w})
+	r.SetGitChecker(&mocks.GitCheckerMock{
+		HeadHashFunc:        func() (string, error) { return w.head, nil },
+		DiffFingerprintFunc: func() (string, error) { return "diff", nil },
+	})
+
+	res.err = r.Run(w.t.Context())
+	return res
+}
+
+// entryNames returns the phase names that the phases file holds, nil when there is no file.
+func (w *restartWorld) entryNames() []string {
+	w.t.Helper()
+	p, ok, err := w.store.Read()
+	require.NoError(w.t, err)
+	if !ok {
+		return nil
+	}
+	var names []string
+	for _, e := range p.Entries {
+		names = append(names, e.Name)
+	}
+	return names
+}
+
+var (
+	fullOrder = []string{
+		phase.FinishedTask, phase.FinishedFirstReview, phase.FinishedReviewLoop, phase.FinishedExternalReview,
+		phase.FinishedPostExternalReview, phase.FinishedFinalize,
+	}
+	// the phases of a full run whose external review found nothing: no post-external review
+	fullOrderNoFindings = []string{
+		phase.FinishedTask, phase.FinishedFirstReview, phase.FinishedReviewLoop, phase.FinishedExternalReview,
+		phase.FinishedFinalize,
+	}
+)
+
+// (a) a first run fails in the external review, the second run skips the finished phases and enters it.
+func TestRunner_Restart_SkipsFinishedPhases(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+
+	first := w.run(restartRun{failAt: phase.FinishedExternalReview})
+	require.ErrorContains(t, first.err, "codex loop")
+	assert.Equal(t, []string{phase.FinishedTask, phase.FinishedFirstReview, phase.FinishedReviewLoop, phase.FinishedExternalReview}, first.calls)
+	assert.Equal(t, []string{phase.FinishedTask, phase.FinishedFirstReview, phase.FinishedReviewLoop}, w.entryNames())
+
+	second := w.run(restartRun{})
+	require.NoError(t, second.err)
+	assert.Equal(t, []string{phase.FinishedExternalReview, phase.FinishedFinalize}, second.calls)
+	assert.True(t, second.hasLine("skipping task: finished in the previous run"), "%v", second.lines)
+	assert.True(t, second.hasLine("skipping first-review: finished in the previous run"))
+	assert.True(t, second.hasLine("skipping review-loop: finished in the previous run"))
+	assert.Equal(t, fullOrderNoFindings, w.entryNames())
+}
+
+// (b) a restart during the post-external review skips the external review and keeps its answer.
+func TestRunner_Restart_DuringPostExternalReview(t *testing.T) {
+	t.Run("findings run the post-external review", func(t *testing.T) {
+		w := newRestartWorld(t, ModeFull, false)
+		first := w.run(restartRun{findings: true, failAt: phase.FinishedPostExternalReview})
+		require.Error(t, first.err)
+
+		second := w.run(restartRun{findings: false}) // the fake would answer no findings, the entry must win
+		require.NoError(t, second.err)
+		assert.Equal(t, []string{phase.FinishedPostExternalReview, phase.FinishedFinalize}, second.calls)
+		assert.True(t, second.hasLine("skipping external-review: finished in the previous run"))
+		assert.Equal(t, fullOrder, w.entryNames())
+	})
+
+	t.Run("no findings skip it too", func(t *testing.T) {
+		w := newRestartWorld(t, ModeFull, false)
+		first := w.run(restartRun{findings: false, failAt: phase.FinishedFinalize})
+		require.Error(t, first.err)
+
+		second := w.run(restartRun{findings: true}) // the entry says no findings, so no post-external review
+		require.NoError(t, second.err)
+		assert.Equal(t, []string{phase.FinishedFinalize}, second.calls)
+		assert.True(t, second.hasLine("external review found no issues, skipping post-codex claude review"))
+		assert.Equal(t, fullOrderNoFindings, w.entryNames())
+	})
+}
+
+// (c), (d), (e): a changed plan, another branch and a rewritten HEAD run every phase again.
+func TestRunner_Restart_ChangedStateRunsEveryPhase(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(w *restartWorld)
+		reason string
+	}{
+		{name: "plan edit", reason: "plan changed", change: func(w *restartWorld) {
+			require.NoError(t, os.WriteFile(w.planFile, []byte(restartPlan+"\nmore\n"), 0o600))
+		}},
+		{name: "another branch", reason: "branch changed", change: func(w *restartWorld) { w.branch = "other" }},
+		{name: "rewritten HEAD", reason: "HEAD rewritten", change: func(w *restartWorld) { w.head = "head-2" }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRestartWorld(t, ModeFull, false)
+			require.Error(t, w.run(restartRun{failAt: phase.FinishedExternalReview}).err)
+			tc.change(w)
+
+			second := w.run(restartRun{})
+
+			require.NoError(t, second.err)
+			assert.Equal(t, fullOrderNoFindings, second.calls)
+			assert.True(t, second.hasLine("not skipping task: "+tc.reason), "%v", second.lines)
+			assert.False(t, second.hasLine("skipping task: finished"))
+		})
+	}
+}
+
+// question 9: a commit made outside ralphex since the phase still skips it.
+func TestRunner_Restart_OutsideCommitStillSkips(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+	require.Error(t, w.run(restartRun{failAt: phase.FinishedExternalReview}).err)
+	w.ancestor["head-1"] = true
+	w.head = "head-2"
+
+	second := w.run(restartRun{})
+
+	require.NoError(t, second.err)
+	assert.Equal(t, []string{phase.FinishedExternalReview, phase.FinishedFinalize}, second.calls)
+}
+
+// (f) a completed run followed by a new run on the same progress path runs every phase. the test goes
+// through the real reopen path: the logger archives the completed log and deletes the phases file.
+func TestRunner_Restart_CompletedRunThenNewRunRunsEveryPhase(t *testing.T) {
+	t.Chdir(t.TempDir())
+	appCfg := testAppConfig(t)
+	colors := progress.NewColors(appCfg.Colors)
+	logCfg := progress.Config{Mode: "review", Branch: "feature", NoColor: true}
+	w := newRestartWorld(t, ModeReview, true)
+
+	first, err := progress.NewLogger(logCfg, colors, &status.PhaseHolder{})
+	require.NoError(t, err)
+	w.store = session.NewPhasesStore(first.Path())
+	res := w.run(restartRun{log: first})
+	require.NoError(t, res.err)
+	assert.Equal(t, []string{phase.FinishedFirstReview, phase.FinishedReviewLoop, phase.FinishedExternalReview, phase.FinishedFinalize}, res.calls)
+	require.Equal(t, res.calls, w.entryNames())
+	require.NoError(t, first.Close()) // writes the Completed: footer
+
+	second, err := progress.NewLogger(logCfg, colors, &status.PhaseHolder{})
+	require.NoError(t, err)
+	defer second.Close()
+	w.store = session.NewPhasesStore(second.Path())
+	assert.Empty(t, w.entryNames(), "reusing a completed log deletes the phases file")
+
+	res = w.run(restartRun{log: second})
+
+	require.NoError(t, res.err)
+	assert.Equal(t, []string{phase.FinishedFirstReview, phase.FinishedReviewLoop, phase.FinishedExternalReview, phase.FinishedFinalize}, res.calls)
+	content, err := os.ReadFile(second.Path())
+	require.NoError(t, err)
+	assert.NotContains(t, string(content), "in the previous run")
+	assert.NotContains(t, string(content), "not skipping")
+}
+
+// (g) tasks-only, review-only and codex-only runs skip their recorded phases too.
+func TestRunner_Restart_Modes(t *testing.T) {
+	t.Run("tasks-only", func(t *testing.T) {
+		w := newRestartWorld(t, ModeTasksOnly, false)
+		first := w.run(restartRun{})
+		require.NoError(t, first.err)
+		assert.Equal(t, []string{phase.FinishedTask}, first.calls)
+		assert.Equal(t, []string{phase.FinishedTask}, w.entryNames())
+
+		second := w.run(restartRun{})
+
+		require.NoError(t, second.err)
+		assert.Empty(t, second.calls)
+		assert.True(t, second.hasLine("skipping task: finished in the previous run"))
+		assert.True(t, second.hasLine("task execution completed successfully"))
+	})
+
+	t.Run("review-only without a plan", func(t *testing.T) {
+		w := newRestartWorld(t, ModeReview, true)
+		require.Error(t, w.run(restartRun{failAt: phase.FinishedExternalReview}).err)
+		require.Equal(t, []string{phase.FinishedFirstReview, phase.FinishedReviewLoop}, w.entryNames())
+
+		second := w.run(restartRun{})
+
+		require.NoError(t, second.err)
+		assert.Equal(t, []string{phase.FinishedExternalReview, phase.FinishedFinalize}, second.calls)
+		assert.True(t, second.hasLine("skipping first-review: finished in the previous run"))
+		assert.True(t, second.hasLine("skipping review-loop: finished in the previous run"))
+	})
+
+	t.Run("codex-only without a plan", func(t *testing.T) {
+		w := newRestartWorld(t, ModeCodexOnly, true)
+		require.Error(t, w.run(restartRun{findings: true, failAt: phase.FinishedPostExternalReview}).err)
+		require.Equal(t, []string{phase.FinishedExternalReview}, w.entryNames())
+
+		second := w.run(restartRun{})
+
+		require.NoError(t, second.err)
+		assert.Equal(t, []string{phase.FinishedPostExternalReview, phase.FinishedFinalize}, second.calls)
+		assert.True(t, second.hasLine("skipping external-review: finished in the previous run"))
+	})
+}
+
+// (h) without a phases store every phase runs and nothing is written.
+func TestRunner_Restart_NoStoreRunsEveryPhase(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+	require.Error(t, w.run(restartRun{noStore: true, failAt: phase.FinishedExternalReview}).err)
+
+	second := w.run(restartRun{noStore: true})
+
+	require.NoError(t, second.err)
+	assert.Equal(t, fullOrderNoFindings, second.calls)
+	assert.Empty(t, w.entryNames())
+	assert.False(t, second.hasLine("in the previous run"))
+	assert.False(t, second.hasLine("not skipping"))
+}
+
+// (j) a manual break ends the external review without an error, so it is not recorded, and neither is
+// any phase behind it: the next run enters the external review again.
+func TestRunner_Restart_ManualBreakInExternalReviewIsUnfinished(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+
+	first := w.run(restartRun{findings: true, unfinishedExternal: true})
+
+	require.NoError(t, first.err)
+	assert.Equal(t, fullOrder, first.calls, "the pipeline goes on after a break")
+	assert.Equal(t, []string{phase.FinishedTask, phase.FinishedFirstReview, phase.FinishedReviewLoop}, w.entryNames())
+
+	second := w.run(restartRun{findings: true})
+
+	require.NoError(t, second.err)
+	assert.Equal(t, []string{phase.FinishedExternalReview, phase.FinishedPostExternalReview, phase.FinishedFinalize}, second.calls)
+	assert.Equal(t, fullOrder, w.entryNames())
+}
+
+// a first review that timed out returns no error and is not recorded, and neither is any phase behind it:
+// the next run enters the first review again, while the finished task phase is still skipped.
+func TestRunner_Restart_TimedOutFirstReviewIsUnfinished(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+
+	first := w.run(restartRun{unfinishedFirst: true})
+
+	require.NoError(t, first.err)
+	assert.Equal(t, fullOrderNoFindings, first.calls, "the pipeline goes on after the soft skip")
+	assert.Equal(t, []string{phase.FinishedTask}, w.entryNames())
+
+	second := w.run(restartRun{})
+
+	require.NoError(t, second.err)
+	assert.Equal(t, fullOrderNoFindings[1:], second.calls)
+	assert.Equal(t, fullOrderNoFindings, w.entryNames())
+}
+
+// (k) a disabled finalize, an executor error and a FAILED signal leave finalize unrecorded, a clean one records it.
+func TestRunner_Restart_FinalizeRecording(t *testing.T) {
+	tests := []struct {
+		name       string
+		fin        realFinalize
+		wantRecord bool
+	}{
+		{name: "disabled", fin: realFinalize{enabled: false}},
+		{name: "executor error", fin: realFinalize{enabled: true, results: []executor.Result{{Error: errors.New("boom")}}}},
+		{name: "failed signal", fin: realFinalize{enabled: true, results: []executor.Result{{Output: "x", Signal: status.Failed}}}},
+		{name: "clean", fin: realFinalize{enabled: true, results: []executor.Result{{Output: "done"}}}, wantRecord: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newRestartWorld(t, ModeFull, false)
+
+			res := w.run(restartRun{finalize: &tc.fin})
+
+			require.NoError(t, res.err, "finalize is best effort")
+			want := fullOrderNoFindings[:4]
+			if tc.wantRecord {
+				want = fullOrderNoFindings
+			}
+			assert.Equal(t, want, w.entryNames())
+		})
+	}
+}
+
+// (l) another --base-ref, a moved merge base and another external tool run the affected phases again.
+func TestRunner_Restart_ReviewRangeAndToolChanges(t *testing.T) {
+	t.Run("another base ref", func(t *testing.T) {
+		w := newRestartWorld(t, ModeFull, false)
+		require.Error(t, w.run(restartRun{failAt: phase.FinishedExternalReview}).err)
+		w.baseRef = "develop"
+
+		second := w.run(restartRun{})
+
+		require.NoError(t, second.err)
+		assert.Equal(t, fullOrderNoFindings[1:], second.calls, "the task phase has no review range and is skipped")
+		assert.True(t, second.hasLine("skipping task: finished in the previous run"))
+		assert.True(t, second.hasLine("not skipping first-review: base ref changed"))
+	})
+
+	t.Run("moved merge base", func(t *testing.T) {
+		w := newRestartWorld(t, ModeFull, false)
+		require.Error(t, w.run(restartRun{failAt: phase.FinishedExternalReview}).err)
+		w.base = "base-2"
+
+		second := w.run(restartRun{})
+
+		require.NoError(t, second.err)
+		assert.Equal(t, fullOrderNoFindings[1:], second.calls)
+		assert.True(t, second.hasLine("not skipping first-review: base commit changed"))
+	})
+
+	t.Run("external tool changed", func(t *testing.T) {
+		w := newRestartWorld(t, ModeFull, false)
+		require.Error(t, w.run(restartRun{tool: "codex", findings: true, failAt: phase.FinishedPostExternalReview}).err)
+		require.Equal(t, fullOrder[:4], w.entryNames())
+
+		second := w.run(restartRun{tool: "custom", findings: true})
+
+		require.NoError(t, second.err)
+		assert.Equal(t, fullOrder[3:], second.calls)
+		assert.True(t, second.hasLine("skipping review-loop: finished in the previous run"))
+		assert.True(t, second.hasLine("not skipping external-review: external tool changed"))
+		assert.Equal(t, fullOrder, w.entryNames())
+	})
+}
+
+// (m) a store that cannot cut the stale entries stops the run before the phase.
+func TestRunner_Restart_FailingStoreStopsTheRun(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+	require.Error(t, w.run(restartRun{failAt: phase.FinishedExternalReview}).err)
+	require.NoError(t, os.WriteFile(w.planFile, []byte(restartPlan+"\nmore\n"), 0o600))
+	failing := &phasemocks.PhasesStoreMock{
+		ReadFunc:  w.store.Read,
+		WriteFunc: func(session.Phases) error { return errors.New("disk full") },
+		ClearFunc: func() error { return errors.New("disk full") },
+	}
+
+	second := w.run(restartRun{store: failing})
+
+	require.ErrorContains(t, second.err, "finished phases")
+	assert.Empty(t, second.calls, "no phase runs when the stale entries cannot be cut")
+	assert.Equal(t, []string{phase.FinishedTask, phase.FinishedFirstReview, phase.FinishedReviewLoop}, w.entryNames(),
+		"the failed run keeps the file as it was")
+}
+
+// the external review stops the run with its own error when the stale entries cannot be cut.
+func TestRunner_Restart_FailingCutStopsTheExternalReview(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+	require.NoError(t, w.run(restartRun{}).err)
+	failing := &phasemocks.PhasesStoreMock{
+		ReadFunc:  w.store.Read,
+		WriteFunc: func(session.Phases) error { return errors.New("disk full") },
+		ClearFunc: func() error { return errors.New("disk full") },
+	}
+
+	// the external tool changed, so the external entry no longer matches and must be cut
+	second := w.run(restartRun{store: failing, tool: "custom"})
+
+	require.ErrorContains(t, second.err, "finished phases")
+	assert.Empty(t, second.calls, "the earlier phases are skipped and the external review stops before it runs")
+	assert.Equal(t, fullOrderNoFindings, w.entryNames(), "the failed run keeps the file as it was")
+}
+
+// (n) two plans with the same basename and the same content must not skip each other's phases.
+func TestRunner_Restart_SameBasenamePlansDoNotSkipEachOther(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+	require.Error(t, w.run(restartRun{failAt: phase.FinishedExternalReview}).err)
+	w.planFile = w.newPlan("plan.md", restartPlan)
+
+	second := w.run(restartRun{})
+
+	require.NoError(t, second.err)
+	assert.Equal(t, fullOrderNoFindings, second.calls)
+	assert.True(t, second.hasLine("not skipping task: plan path changed"), "%v", second.lines)
+}
+
+// a failed phase is never recorded: an error, an abort and a canceled context.
+func TestRunner_Restart_FailedPhasesAreNotRecorded(t *testing.T) {
+	t.Run("task error", func(t *testing.T) {
+		w := newRestartWorld(t, ModeFull, false)
+		require.Error(t, w.run(restartRun{failAt: phase.FinishedTask}).err)
+		assert.Empty(t, w.entryNames())
+	})
+
+	t.Run("first review error", func(t *testing.T) {
+		w := newRestartWorld(t, ModeFull, false)
+		require.Error(t, w.run(restartRun{failAt: phase.FinishedFirstReview}).err)
+		assert.Equal(t, []string{phase.FinishedTask}, w.entryNames())
+	})
+
+	t.Run("user abort in the task phase", func(t *testing.T) {
+		w := newRestartWorld(t, ModeFull, false)
+		log := newRunnerMockLogger("progress.txt")
+		cfg := Config{Mode: ModeFull, PlanFile: w.planFile, MaxIterations: 5, AppConfig: testAppConfig(t)}
+		r := NewWithExecutors(cfg, log, Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
+		r.phases.task = testTaskPhase{runFunc: func(context.Context) error { return ErrUserAborted }}
+		r.SetPhasesStore(w.store)
+		r.SetBranchReader(restartBranches{w: w})
+		r.SetGitChecker(&mocks.GitCheckerMock{HeadHashFunc: func() (string, error) { return w.head, nil }})
+
+		require.ErrorIs(t, r.Run(t.Context()), ErrUserAborted)
+		assert.Empty(t, w.entryNames())
+	})
+
+	t.Run("canceled context", func(t *testing.T) {
+		w := newRestartWorld(t, ModeFull, false)
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		log := newRunnerMockLogger("progress.txt")
+		cfg := Config{Mode: ModeFull, PlanFile: w.planFile, MaxIterations: 5, AppConfig: testAppConfig(t)}
+		r := NewWithExecutors(cfg, log, Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
+		// a wrapper killed by a signal can exit 0, so the phase returns no error while the context is canceled
+		r.phases.task = testTaskPhase{runFunc: func(context.Context) error { cancel(); return nil }}
+		r.phases.review = testReviewPhase{firstFunc: func(context.Context) error { return ctx.Err() }}
+		r.SetPhasesStore(w.store)
+		r.SetBranchReader(restartBranches{w: w})
+		r.SetGitChecker(&mocks.GitCheckerMock{HeadHashFunc: func() (string, error) { return w.head, nil }})
+
+		require.Error(t, r.Run(ctx))
+		assert.Empty(t, w.entryNames(), "a phase that ended while the context was canceled is not finished")
+	})
+}
+
+// sessionCall is one RunSession call of a scripted session executor. the spec is split into the
+// fields that a test compares, because SessionSpec holds a callback.
+type sessionCall struct {
+	prompt string
+	id     string
+	resume bool
+}
+
+// scriptedSessionExecutor returns a session executor that can resume. NewSessionID hands out ids from
+// ids, RunSession records each call, reports the session id through OnStart like the real executors do
+// (the session record is written from it) and returns the results in order, the last one repeats. Run
+// fails the test, because the runs under test start no plain session.
+func scriptedSessionExecutor(t *testing.T, ids []string, results ...executor.Result) (*phasemocks.SessionExecutorMock, *[]sessionCall) {
+	t.Helper()
+	var calls []sessionCall
+	nextID := 0
+	return &phasemocks.SessionExecutorMock{
+		CanResumeFunc: func() bool { return true },
+		NewSessionIDFunc: func() string {
+			id := ids[min(nextID, len(ids)-1)]
+			nextID++
+			return id
+		},
+		RunFunc: func(context.Context, string) executor.Result {
+			t.Error("a plain executor call, the run must use sessions only")
+			return executor.Result{Error: errors.New("unexpected plain call")}
+		},
+		RunSessionFunc: func(_ context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+			calls = append(calls, sessionCall{prompt: prompt, id: spec.ID, resume: spec.Resume})
+			if spec.OnStart != nil {
+				spec.OnStart(spec.ID)
+			}
+			return results[min(len(calls)-1, len(results)-1)]
+		},
+	}, &calls
+}
+
+// (i) a restart that was interrupted in the pre-external review loop resumes the recorded session.
+// the phases file lets the restart skip the task phase and the first review, so ReviewPhase.First never
+// runs and never clears the session record of the loop step.
+func TestRunner_Restart_InterruptedReviewLoopResumesRecordedSession(t *testing.T) {
+	const (
+		firstID    = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+		loopID     = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+		unusedID   = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+		resumeText = "Your previous session for this review round was interrupted"
+	)
+
+	// interrupted builds the world of a first run that finished the task phase and the first review, then died in the loop
+	interrupted := func(t *testing.T) (*restartWorld, *session.Store) {
+		t.Helper()
+		w := newRestartWorld(t, ModeFull, false)
+		sessions := session.NewStore(filepath.Join(filepath.Dir(w.store.Path()), "progress-plan.txt"))
+		exec, calls := scriptedSessionExecutor(t, []string{firstID, loopID},
+			executor.Result{Output: "done", Signal: status.ReviewDone}, executor.Result{Error: errors.New("signal: killed")})
+
+		res := w.runRealReview(restartRealReview{exec: exec, sessions: sessions})
+
+		require.Error(t, res.err, "the loop session died")
+		require.Len(t, *calls, 2)
+		assert.Equal(t, sessionCall{prompt: (*calls)[0].prompt, id: firstID}, (*calls)[0])
+		assert.Equal(t, sessionCall{prompt: (*calls)[1].prompt, id: loopID}, (*calls)[1])
+		assert.Equal(t, []string{phase.FinishedTask, phase.FinishedFirstReview}, w.entryNames())
+		rec, ok, err := sessions.Read()
+		require.NoError(t, err)
+		require.True(t, ok, "the interrupted loop keeps its session record")
+		require.Equal(t, loopID, rec.SessionID)
+		require.Equal(t, "loop", rec.Step)
+		return w, sessions
+	}
+
+	t.Run("with a phases store the loop resumes", func(t *testing.T) {
+		w, sessions := interrupted(t)
+		exec, calls := scriptedSessionExecutor(t, []string{unusedID}, executor.Result{Output: "done", Signal: status.ReviewDone})
+
+		res := w.runRealReview(restartRealReview{exec: exec, sessions: sessions})
+
+		require.NoError(t, res.err)
+		assert.True(t, res.hasLine("skipping task: finished in the previous run"), "%v", res.lines)
+		assert.True(t, res.hasLine("skipping first-review: finished in the previous run"))
+		assert.True(t, res.hasLine("resuming the interrupted review session of the previous run"))
+		require.Len(t, *calls, 1, "no session for the task phase or the first review")
+		assert.Equal(t, loopID, (*calls)[0].id)
+		assert.True(t, (*calls)[0].resume)
+		assert.True(t, strings.HasPrefix((*calls)[0].prompt, resumeText), "the loop gets the short resume prompt")
+		assert.Zero(t, res.taskCalls, "the task phase did not run")
+		_, ok, err := sessions.Read()
+		require.NoError(t, err)
+		assert.False(t, ok, "the finished loop clears the record")
+		assert.Equal(t, []string{phase.FinishedTask, phase.FinishedFirstReview, phase.FinishedReviewLoop}, w.entryNames())
+	})
+
+	t.Run("control: without a phases store the first review clears the record", func(t *testing.T) {
+		w, sessions := interrupted(t)
+		exec, calls := scriptedSessionExecutor(t, []string{unusedID}, executor.Result{Output: "done", Signal: status.ReviewDone})
+
+		res := w.runRealReview(restartRealReview{exec: exec, sessions: sessions, noPhasesStore: true})
+
+		require.NoError(t, res.err)
+		assert.Equal(t, 1, res.taskCalls, "the task phase runs again")
+		assert.True(t, res.hasLine("previous review session not resumed"), "%v", res.lines)
+		require.Len(t, *calls, 2, "the first review and the loop each start a session")
+		for _, call := range *calls {
+			assert.False(t, call.resume, "no call resumes")
+			assert.Equal(t, unusedID, call.id, "every call starts a new session")
+			assert.False(t, strings.HasPrefix(call.prompt, resumeText))
+		}
+	})
+}
+
+// restartRealReview configures runRealReview.
+type restartRealReview struct {
+	exec          *phasemocks.SessionExecutorMock
+	sessions      *session.Store
+	noPhasesStore bool
+}
+
+// realReviewResult is the result of runRealReview.
+type realReviewResult struct {
+	restartResult
+	taskCalls int // calls of the task phase fake
+}
+
+// runRealReview runs a full-mode Runner with the real review phase on a session executor, a real
+// session store and the world's real phases store. the task phase is a counting fake, and the external
+// review is off (codex disabled), so the run ends after the review loop.
+func (w *restartWorld) runRealReview(o restartRealReview) realReviewResult {
+	w.t.Helper()
+	var res realReviewResult
+	log := &mocks.LoggerMock{
+		PrintFunc:        func(format string, args ...any) { res.lines = append(res.lines, fmt.Sprintf(format, args...)) },
+		PrintRawFunc:     func(string, ...any) {},
+		PrintSectionFunc: func(status.Section) {},
+		PrintAlignedFunc: func(string) {},
+		PathFunc:         func() string { return "progress.txt" },
+	}
+	cfg := Config{
+		Mode: w.mode, PlanFile: w.planFile, MaxIterations: 5, IterationDelayMs: 1,
+		DefaultBranch: w.baseRef, AppConfig: testAppConfig(w.t),
+	}
+	r := NewWithExecutors(cfg, log, Executors{Task: o.exec}, &status.PhaseHolder{})
+	r.phases.task = testTaskPhase{runFunc: func(context.Context) error {
+		res.taskCalls++
+		return nil
+	}}
+	r.SetSessionStore(o.sessions)
+	if !o.noPhasesStore {
+		r.SetPhasesStore(w.store)
+	}
+	r.SetBranchReader(restartBranches{w: w})
+	r.SetGitChecker(&mocks.GitCheckerMock{
+		HeadHashFunc:        func() (string, error) { return w.head, nil },
+		DiffFingerprintFunc: func() (string, error) { return "diff", nil },
+	})
+
+	res.err = r.Run(w.t.Context())
+	return res
 }

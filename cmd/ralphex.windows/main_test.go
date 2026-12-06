@@ -31,6 +31,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/processor"
 	"github.com/svtlv/ralphex/pkg/processor/mocks"
 	"github.com/svtlv/ralphex/pkg/progress"
+	phasessession "github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 	"github.com/svtlv/ralphex/pkg/web"
 )
@@ -692,6 +693,43 @@ func TestCreateRunner(t *testing.T) {
 		assert.NotNil(t, runner)
 		// behavioral verification is in runner_test.go
 	})
+}
+
+// createRunner wires the phases store beside the progress file, so a finished phase is recorded and a
+// restarted run can skip it. the runner deps are not readable from here, so the test runs a review-only
+// pipeline against a stub claude that ends every review at once, and reads the phases file back.
+func TestCreateRunner_RecordsFinishedPhases(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the stub claude is a shell script")
+	}
+	dir := setupTestRepo(t)
+	t.Chdir(dir)
+	stub := filepath.Join(t.TempDir(), "claude-stub.sh")
+	script := "#!/bin/sh\ncat >/dev/null\n" +
+		`echo '{"type":"content_block_delta","delta":{"type":"text_delta","text":"<<<RALPHEX:REVIEW_DONE>>>"}}'` + "\n"
+	require.NoError(t, os.WriteFile(stub, []byte(script), 0o700)) //nolint:gosec // test stub must be executable
+
+	gitSvc, err := git.NewService(dir, testColors().Info())
+	require.NoError(t, err)
+	holder := &status.PhaseHolder{}
+	log, err := progress.NewLogger(progress.Config{Mode: "review", Branch: "master", NoColor: true}, testColors(), holder)
+	require.NoError(t, err)
+	defer log.Close()
+
+	req := executePlanRequest{
+		Mode: processor.ModeReview, Config: &config.Config{ClaudeCommand: stub}, DefaultBranch: "master", BaseRef: "master", GitSvc: gitSvc,
+	}
+	runner := createRunner(req, opts{MaxIterations: 5}, log, holder)
+	require.NoError(t, runner.Run(t.Context()))
+
+	phases, ok, err := phasessession.NewPhasesStore(log.Path()).Read()
+	require.NoError(t, err)
+	require.True(t, ok, "createRunner must wire the phases store")
+	names := make([]string, 0, len(phases.Entries))
+	for _, entry := range phases.Entries {
+		names = append(names, entry.Name)
+	}
+	assert.Equal(t, []string{"first-review", "review-loop"}, names)
 }
 
 func TestResolveDefaultBranch(t *testing.T) {

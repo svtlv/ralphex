@@ -189,6 +189,41 @@ func TestReviewPhase_First_TimeoutWarningStillLogged(t *testing.T) {
 	assertLogContains(t, log, "session timed out")
 }
 
+func TestReviewPhase_FirstOutcome_Completed(t *testing.T) {
+	tests := []struct {
+		name          string
+		result        ExecutionResult
+		wantCompleted bool
+	}{
+		{name: "review done signal", result: ExecutionResult{Result: executor.Result{Signal: status.ReviewDone}}, wantCompleted: true},
+		{name: "no signal after fixes is a finish", result: ExecutionResult{Result: executor.Result{Output: "fixed"}}, wantCompleted: true},
+		{name: "claude session timeout continues unfinished", result: ExecutionResult{TimedOut: true}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			log := newMockLogger("progress.txt")
+			phase, _ := reviewPhaseFromRunner(t, reviewPhaseTestOpts{cfg: Config{MaxIterations: 50}, log: log})
+			phase.policy = newScriptedTestPolicy(log, tc.result)
+
+			completed, err := phase.FirstOutcome(t.Context())
+
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantCompleted, completed)
+		})
+	}
+
+	t.Run("error is not completed", func(t *testing.T) {
+		exec := newTaskPhaseMockExecutor([]executor.Result{{Signal: status.Failed}})
+		phase, _ := reviewPhaseFromRunner(t, reviewPhaseTestOpts{cfg: Config{MaxIterations: 50}, exec: exec})
+
+		completed, err := phase.FirstOutcome(t.Context())
+
+		require.Error(t, err)
+		assert.False(t, completed)
+	})
+}
+
 func TestReviewPhase_Loop_TimeoutContinues(t *testing.T) {
 	log := newMockLogger("progress.txt")
 	exec := newTaskPhaseMockExecutor(nil)

@@ -1114,6 +1114,7 @@ func createRunner(req executePlanRequest, o opts, log processor.Logger, holder *
 		r.SetGitChecker(req.GitSvc)
 		// the run holds the progress file lock, so the store needs no locking of its own
 		r.SetSessionStore(session.NewStore(log.Path()))
+		r.SetPhasesStore(session.NewPhasesStore(log.Path()))
 		r.SetBranchReader(req.GitSvc)
 	}
 	return r
