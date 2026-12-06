@@ -15,14 +15,64 @@ import (
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
+// resumeCompletionRules ends every resume prompt. a resume prompt must not demand a signal on its
+// own: the default review prompts end a round that fixed issues with a plain-text summary and no
+// signal, so completion rules stay with the original instructions that the resumed session holds.
+const resumeCompletionRules = `by following the completion rules of the original instructions exactly:
+emit a signal only where those instructions require one, and otherwise end as they describe.`
+
 // resumeReviewPrompt is sent instead of the full review prompt when a retried review round resumes
-// its session. it must not demand a signal on its own: the default review prompts end a round that
-// fixed issues with a plain-text summary and no signal, so completion rules stay with the
-// original instructions that the resumed session already holds.
+// its session.
 const resumeReviewPrompt = `Your previous session for this review round was interrupted before it finished.
 Continue where you stopped. Do not repeat research, file reads or agent runs that already finished.
-Finish the review by following the completion rules of the original instructions exactly:
-emit a signal only where those instructions require one, and otherwise end as they describe.`
+Finish the review ` + resumeCompletionRules
+
+// resumePlanPrompt is sent when a plan creation iteration resumes its session. answers and draft
+// feedback are in the progress file, which the original instructions name.
+const resumePlanPrompt = `Your previous session for this plan creation step was interrupted before it finished.
+Continue where you stopped. Do not repeat research or file reads that already finished.
+Read the progress file named in the original instructions for the answers to your questions and for draft review feedback.
+Finish the step ` + resumeCompletionRules
+
+// resumeCodexReviewPrompt is sent when the external codex review step resumes its session.
+const resumeCodexReviewPrompt = `Your previous session for this external review was interrupted before it finished.
+Continue where you stopped. Do not repeat research or file reads that already finished.
+Report the findings in the format of the original instructions.
+Finish the review ` + resumeCompletionRules
+
+// resumeEvalPrompt is sent when the evaluation of external review findings resumes its session.
+const resumeEvalPrompt = `Your previous session for this evaluation of external review findings was interrupted before it finished.
+Continue where you stopped. Do not repeat checks, fixes or test runs that already finished.
+Finish the evaluation ` + resumeCompletionRules
+
+// resumeFinalizePrompt is sent when the finalize step resumes its session.
+const resumeFinalizePrompt = `Your previous session for this finalize step was interrupted before it finished.
+Continue where you stopped. Do not repeat steps that already finished: check the repository state before you run a step again.
+Finish the step ` + resumeCompletionRules
+
+// step keys of the session record for the phases other than the review phase, which keeps its keys
+// in review.go. a key names one place where a phase runs a session round.
+const (
+	stepPlanIteration    = "iteration"          // one plan creation iteration
+	stepCodexReview      = "codex-review"       // the external codex review call
+	stepClaudeEval       = "claude-eval"        // claude evaluates the findings of codex
+	stepClaudeEvalCustom = "claude-eval-custom" // claude evaluates the findings of a custom script
+	stepFinalize         = "finalize"           // the finalize step
+)
+
+// evalStep returns the step key of the evaluation that follows the external tool. each tool has its
+// own key, so a session whose input came from one tool is never resumed after the tool changed.
+func evalStep(tool string) string {
+	if tool == externalToolCustom {
+		return stepClaudeEvalCustom
+	}
+	return stepClaudeEval
+}
+
+// errSessionLost reports that a resume-only round could not continue its session: the CLI refused the
+// resume, HEAD moved during a rate-limit wait, or no session id is known. the round started no new
+// session, so the phase must produce the input of the step again.
+var errSessionLost = errors.New("previous session cannot be resumed")
 
 // missingSessionMarkers are lowercase substrings of Result.DiagnosticText that mean the resumed
 // session does not exist: claude prints "No conversation found with session ID ...", codex prints
@@ -57,21 +107,75 @@ func (rs *roundStore) base() string {
 	return rs.baseCommit()
 }
 
+// holdsStep reports whether the stored record belongs to this step. it only reads, so a record of
+// another step stays on disk for the round of that step. no record, an unreadable record or an
+// unusable one gives false (the store deletes an unusable file itself).
+func (rs *roundStore) holdsStep() bool {
+	rec, ok, err := rs.store.Read()
+	return err == nil && ok && rec.Step == rs.step
+}
+
+// storeOption changes an optional part of the record identity that newRoundStore builds.
+type storeOption func(*storeSettings)
+
+// storeSettings holds the values the store options set. the zero value keeps the defaults.
+type storeSettings struct {
+	executor, command string // executor kind and raw command; an empty kind keeps the phase executor
+	description       string // plan description whose hash replaces the plan file hash
+	useDescription    bool
+	noBaseRef         bool // keep no base ref and no base commit
+	originBaseRef     bool // keep origin/<baseRef> in place of a non-empty base ref
+}
+
+// withStoreExecutor records the executor kind and command of a step that does not run the phase
+// executor: the external codex review runs codex even when the phase executor is claude.
+func withStoreExecutor(kind, command string) storeOption {
+	return func(s *storeSettings) { s.executor, s.command = kind, command }
+}
+
+// withDescriptionHash makes the plan hash the hash of the plan description instead of a plan file.
+// plan creation uses it, because it has no plan file yet.
+func withDescriptionHash(description string) storeOption {
+	return func(s *storeSettings) { s.description, s.useDescription = description, true }
+}
+
+// withoutBaseRef keeps no base ref and no base commit, for a step that has no review range. without
+// it a repo that lacks the default base ref would never match ("base commit unknown").
+func withoutBaseRef() storeOption {
+	return func(s *storeSettings) { s.noBaseRef = true }
+}
+
+// withOriginBaseRef records origin/<baseRef> and the merge base of that ref. finalize uses it,
+// because its prompt rebases onto origin/{{DEFAULT_BRANCH}}, so a changed target never resumes the
+// old work. it does nothing when there is no base ref.
+func withOriginBaseRef() storeOption {
+	return func(s *storeSettings) { s.originBaseRef = true }
+}
+
 // newRoundStore builds the roundStore of one phase step. it returns nil, which keeps persistence
 // off, when the shared deps, the session store or the branch reader is missing. the deps are late
 // bound, so a phase calls this each time it creates a round, after the runner setters ran.
 // the plan hash is read from the plan file at the path the locator reports (an empty path gives an
 // empty hash, a locator that is nil means no plan), and the branch comes from the branch reader.
 // both are read on every fingerprint call, so a change between two sessions is seen.
-func newRoundStore(cfg Config, deps *Deps, locator Locator, step string) *roundStore {
+// opts change the executor identity, the plan hash source and the base ref (see the store options).
+func newRoundStore(cfg Config, deps *Deps, locator Locator, step string, opts ...storeOption) *roundStore {
 	if deps == nil || deps.Sessions == nil || deps.Branch == nil {
 		return nil
+	}
+	var set storeSettings
+	for _, opt := range opts {
+		opt(&set)
 	}
 	planPath := func() string {
 		if locator == nil {
 			return ""
 		}
 		return locator.Path()
+	}
+	descriptionHash := ""
+	if set.useDescription {
+		descriptionHash = textHash([]byte(set.description))
 	}
 	branches := deps.Branch
 	execName := cfg.executorName()
@@ -82,25 +186,38 @@ func newRoundStore(cfg Config, deps *Deps, locator Locator, step string) *roundS
 			command = cfg.AppConfig.CodexCommand
 		}
 	}
+	if set.executor != "" {
+		execName, command = set.executor, set.command
+	}
+	baseRef := cfg.BaseRef
+	switch {
+	case set.noBaseRef:
+		baseRef = ""
+	case set.originBaseRef && baseRef != "":
+		baseRef = "origin/" + baseRef
+	}
 	return &roundStore{
 		store: deps.Sessions, step: step, executor: execName,
-		command: session.CommandName(command, execName), planFile: planPath(), baseRef: cfg.BaseRef,
+		command: session.CommandName(command, execName), planFile: planPath(), baseRef: baseRef,
 		baseCommit: func() string {
-			if cfg.BaseRef == "" {
+			if baseRef == "" {
 				return ""
 			}
 			// an unreadable merge base (a VCS wrapper without merge-base, a missing ref) gives "",
 			// which never matches a record that holds a value, so such a record is not resumed
-			base, err := branches.MergeBase(cfg.BaseRef)
+			base, err := branches.MergeBase(baseRef)
 			if err != nil {
 				return ""
 			}
 			return base
 		},
 		fingerprint: func() (string, string, error) {
-			hash, err := planFileHash(planPath())
-			if err != nil {
-				return "", "", err
+			hash := descriptionHash
+			if !set.useDescription {
+				var err error
+				if hash, err = planFileHash(planPath()); err != nil {
+					return "", "", err
+				}
 			}
 			branch, err := branches.CurrentBranch()
 			if err != nil {
@@ -111,7 +228,7 @@ func newRoundStore(cfg Config, deps *Deps, locator Locator, step string) *roundS
 	}
 }
 
-// planFileHash returns "sha256:<hex>" of the plan file content. an empty path gives an empty hash,
+// planFileHash returns the textHash of the plan file content. an empty path gives an empty hash,
 // because a run without a plan file has nothing to hash. a configured path that cannot be read is
 // an error, so that an unreadable plan never looks like "no plan".
 func planFileHash(path string) (string, error) {
@@ -122,8 +239,13 @@ func planFileHash(path string) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read plan file: %w", err)
 	}
+	return textHash(data), nil
+}
+
+// textHash returns "sha256:<hex>" of data, the form of every plan hash in a session record.
+func textHash(data []byte) string {
 	sum := sha256.Sum256(data)
-	return "sha256:" + hex.EncodeToString(sum[:]), nil
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 // roundOption changes an optional part of a sessionRound.
@@ -132,6 +254,15 @@ type roundOption func(*sessionRound)
 // withRoundStore makes the round keep its session record in rs. nil keeps persistence off.
 func withRoundStore(rs *roundStore) roundOption {
 	return func(r *sessionRound) { r.rs = rs }
+}
+
+// withResumeOnly makes the round only continue the session it restored from the record. it never
+// starts a new session, because its phase cannot build the full prompt again: the input of the step
+// came from an earlier step whose output the restart lost. a refused resume, a HEAD that moved during
+// a rate-limit wait and a missing session id each delete the record and return errSessionLost.
+// the phase calls Pending first, so the round holds a session when Run is called.
+func withResumeOnly() roundOption {
+	return func(r *sessionRound) { r.resumeOnly = true }
 }
 
 // sessionRound owns the session of one phase step (one round of work done by one session at a
@@ -152,6 +283,9 @@ type sessionRound struct {
 	// the round persists only when it also has a resumable executor and a HEAD reader (see persistent)
 	rs       *roundStore
 	restored bool // the record was read, which happens once per round
+
+	// resumeOnly is set by withResumeOnly: the round never starts a new session
+	resumeOnly bool
 
 	// head reads the current HEAD ("" when unknown); nil disables the commit check below
 	head func() string
@@ -182,8 +316,6 @@ type sessionRound struct {
 // prompt a resumed session receives, and log and phaseName name the phase in progress lines.
 // an executor that is not a SessionExecutor, or whose CanResume is false, gets the current
 // behavior: every Run is a plain exec.Run with the full prompt, and nothing is persisted.
-//
-//nolint:unparam // only the review phase calls this today, the other phases pass their own values in later stories
 func newSessionRound(parent context.Context, exec Executor, sessionTimeout time.Duration, resumePrompt string,
 	log Logger, phaseName status.Phase, opts ...roundOption) *sessionRound {
 	r := &sessionRound{
@@ -202,6 +334,10 @@ func newSessionRound(parent context.Context, exec Executor, sessionTimeout time.
 // Run has the signature of Executor.Run, so it can be handed to Policy.Run in place of exec.Run.
 func (r *sessionRound) Run(ctx context.Context, prompt string) executor.Result {
 	if r.sess == nil {
+		if r.resumeOnly {
+			// an executor that cannot resume has no session to continue
+			return executor.Result{Error: errSessionLost}
+		}
 		return r.exec.Run(ctx, prompt)
 	}
 	r.restore()
@@ -211,6 +347,12 @@ func (r *sessionRound) Run(ctx context.Context, prompt string) executor.Result {
 }
 
 func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
+	if r.id == "" && r.resumeOnly {
+		r.limitHeadSet = false
+		r.clearRecord()
+		r.logNotResumed("session id unknown")
+		return executor.Result{Error: errSessionLost}
+	}
 	if r.id == "" {
 		// no session to resume (the first attempt kept no id, e.g. codex printed none). after a rate
 		// limit the new session starts at the current HEAD whether or not it moved since the limit was
@@ -230,6 +372,11 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 		r.id = ""
 		r.timedOut = false
 		r.clearRecord()
+		if r.resumeOnly {
+			// the session judged the old commit, and a new one would need the full prompt
+			r.logNotResumed("HEAD changed")
+			return executor.Result{Error: errSessionLost}
+		}
 		return r.runNew(ctx, prompt)
 	}
 
@@ -239,6 +386,12 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 		// is written: a codex fallback that reports no banner id never calls OnStart, and the refused
 		// id would stay on disk. the same line covers a restart resume and an in-process resume.
 		r.clearRecord()
+		if r.resumeOnly {
+			r.id = ""
+			r.timedOut = false
+			r.logf("previous %s session no longer exists", r.phaseName)
+			return executor.Result{Error: errSessionLost}
+		}
 		r.logf("previous %s session no longer exists, starting a new session", r.phaseName)
 		fbCtx, cancel := r.fallbackContext()
 		defer cancel()
@@ -382,6 +535,22 @@ func (r *sessionRound) Done() {
 // executor that can resume, and a HEAD reader (without HEAD no record could ever match).
 func (r *sessionRound) persistent() bool {
 	return r.rs != nil && r.sess != nil && r.head != nil
+}
+
+// Pending reports whether an earlier run left an unfinished session of this step that the round can
+// resume. it looks at the record first and leaves a record of another step alone, so a phase can ask
+// about a later step before it runs an earlier one without deleting the record of the earlier step.
+// a record of this step goes through restore: a match makes the round hold its session, a mismatch
+// deletes the record. a round that does not persist has nothing pending.
+func (r *sessionRound) Pending() bool {
+	if !r.persistent() {
+		return false
+	}
+	if !r.restored && !r.rs.holdsStep() {
+		return false
+	}
+	r.restore()
+	return r.id != ""
 }
 
 // restore runs once, before the first session of the round: it reads the record that an earlier

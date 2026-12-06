@@ -594,12 +594,52 @@ func TestSessionRound_NoteTimedOutWithoutSession(t *testing.T) {
 	assert.Equal(t, executor.SessionSpec{ID: "id-1"}, (*calls)[0].spec)
 }
 
-func TestResumeReviewPrompt_KeepsOriginalCompletionRules(t *testing.T) {
-	lower := strings.ToLower(resumeReviewPrompt)
-	assert.Contains(t, lower, "do not repeat")
-	assert.Contains(t, lower, "completion rules of the original instructions")
-	assert.Contains(t, lower, "only where those instructions require one")
-	assert.NotContains(t, resumeReviewPrompt, "<<<RALPHEX:", "the continue prompt must not demand a signal on its own")
+func TestResumePrompts_KeepOriginalCompletionRules(t *testing.T) {
+	tests := []struct {
+		name   string
+		prompt string
+		extra  []string // further lowercase text the prompt must hold
+	}{
+		{name: "review", prompt: resumeReviewPrompt},
+		{name: "plan iteration", prompt: resumePlanPrompt, extra: []string{"progress file", "answers", "review feedback"}},
+		{name: "codex review", prompt: resumeCodexReviewPrompt, extra: []string{"format of the original instructions"}},
+		{name: "claude evaluation", prompt: resumeEvalPrompt},
+		{name: "finalize", prompt: resumeFinalizePrompt},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			lower := strings.ToLower(tt.prompt)
+			assert.Contains(t, lower, "continue where you stopped")
+			assert.Contains(t, lower, "do not repeat")
+			assert.Contains(t, lower, "completion rules of the original instructions exactly")
+			assert.Contains(t, lower, "only where those instructions require one")
+			for _, text := range tt.extra {
+				assert.Contains(t, lower, text)
+			}
+			assert.NotContains(t, tt.prompt, "<<<RALPHEX:", "the continue prompt must not demand a signal on its own")
+			assert.NotContains(t, lower, "signal_", "the continue prompt must not name a signal")
+			for _, name := range []string{"ALL_TASKS_DONE", "REVIEW_DONE", "PLAN_READY", "CODEX_REVIEW_DONE", "COMPLETED"} {
+				assert.NotContains(t, tt.prompt, name, "the continue prompt must not name a signal")
+			}
+		})
+	}
+}
+
+func TestEvalStep(t *testing.T) {
+	assert.Equal(t, stepClaudeEval, evalStep(externalToolCodex))
+	assert.Equal(t, stepClaudeEvalCustom, evalStep(externalToolCustom))
+	assert.NotEqual(t, evalStep(externalToolCodex), evalStep(externalToolCustom))
+}
+
+// the step keys of all phases must differ: Pending tells steps apart by the key alone.
+func TestStepKeysAreUnique(t *testing.T) {
+	keys := []string{stepFirstPass, stepLoop, stepLoopPostExternal, stepPlanIteration, stepCodexReview,
+		stepClaudeEval, stepClaudeEvalCustom, stepFinalize}
+	seen := map[string]bool{}
+	for _, key := range keys {
+		assert.False(t, seen[key], "duplicate step key %q", key)
+		seen[key] = true
+	}
 }
 
 // fakeExecutor is a plain Executor without session support.
@@ -678,9 +718,9 @@ func newRoundWorld(t *testing.T) *roundWorld {
 	}
 }
 
-// round builds a persistent review round on the world. tweak, when set, changes the round before it runs.
-func (w *roundWorld) round(exec Executor, log Logger, tweak func(*sessionRound)) *sessionRound {
-	rs := &roundStore{
+// roundStore builds the record settings of a first-pass review round on the world.
+func (w *roundWorld) roundStore() *roundStore {
+	return &roundStore{
 		store: w.store, step: "first-pass", executor: "claude", command: "claude", planFile: "docs/plans/p.md", baseRef: "main",
 		baseCommit: func() string { return w.base },
 		fingerprint: func() (string, string, error) {
@@ -690,7 +730,11 @@ func (w *roundWorld) round(exec Executor, log Logger, tweak func(*sessionRound))
 			return w.plan, w.branch, nil
 		},
 	}
-	round := newSessionRound(context.Background(), exec, 0, resumeReviewPrompt, log, status.PhaseReview, withRoundStore(rs))
+}
+
+// round builds a persistent review round on the world. tweak, when set, changes the round before it runs.
+func (w *roundWorld) round(exec Executor, log Logger, tweak func(*sessionRound)) *sessionRound {
+	round := newSessionRound(context.Background(), exec, 0, resumeReviewPrompt, log, status.PhaseReview, withRoundStore(w.roundStore()))
 	round.head = func() string { return w.head }
 	if tweak != nil {
 		tweak(round)
@@ -717,9 +761,17 @@ func (w *roundWorld) noRecord(t *testing.T) {
 // interrupted runs a first round that dies with an error and leaves its record behind (claude style id idA).
 func (w *roundWorld) interrupted(t *testing.T) {
 	t.Helper()
+	w.interruptedAt(t, "first-pass")
+}
+
+// interruptedAt is interrupted for a round of the given step key.
+func (w *roundWorld) interruptedAt(t *testing.T, step string) {
+	t.Helper()
 	mock, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: errors.New("signal: killed")})
-	w.round(mock, newMockLogger(""), nil).Run(t.Context(), "full")
-	require.Equal(t, idA, w.record(t).SessionID)
+	w.round(mock, newMockLogger(""), func(r *sessionRound) { r.rs.step = step }).Run(t.Context(), "full")
+	rec := w.record(t)
+	require.Equal(t, idA, rec.SessionID)
+	require.Equal(t, step, rec.Step)
 }
 
 // logLines returns the formatted progress lines of a mock logger.
@@ -1578,4 +1630,500 @@ func TestSessionRound_LimitRetryDropClearsOldRecord(t *testing.T) {
 	require.Len(t, *calls, 2)
 	assert.False(t, (*calls)[1].spec.Resume)
 	w.noRecord(t)
+}
+
+func TestTextHash(t *testing.T) {
+	assert.Equal(t, "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", textHash([]byte("abc")))
+	assert.Equal(t, "sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", textHash(nil))
+
+	// the plan file hash and the description hash share the form, so equal text gives an equal hash
+	path := filepath.Join(t.TempDir(), "plan.md")
+	require.NoError(t, os.WriteFile(path, []byte("add caching"), 0o600))
+	fileHash, err := planFileHash(path)
+	require.NoError(t, err)
+	assert.Equal(t, textHash([]byte("add caching")), fileHash)
+}
+
+// optionWorld builds stores with newRoundStore on a real record file, so the store options decide
+// what a restarted process matches.
+type optionWorld struct {
+	store  *session.Store
+	branch string
+	head   string
+	bases  map[string]string // merge base of each ref; a ref that is not here cannot be read
+	asked  []string          // refs passed to MergeBase, in order
+}
+
+func newOptionWorld(t *testing.T) *optionWorld {
+	t.Helper()
+	return &optionWorld{
+		store: session.NewStore(filepath.Join(t.TempDir(), "progress-plan.txt")), branch: "feature", head: "head-1",
+		bases: map[string]string{"master": "base-m", "develop": "base-d", "origin/develop": "base-od", "origin/main": "base-om"},
+	}
+}
+
+func (w *optionWorld) deps() *Deps {
+	return &Deps{Sessions: w.store, Branch: baseBranches{
+		branchFunc: func() (string, error) { return w.branch, nil },
+		base: func(ref string) (string, error) {
+			w.asked = append(w.asked, ref)
+			if base, ok := w.bases[ref]; ok {
+				return base, nil
+			}
+			return "", errors.New("unknown revision")
+		},
+	}}
+}
+
+// roundSetup is the config and the store options of one simulated process.
+type roundSetup struct {
+	cfg  Config
+	opts []storeOption
+}
+
+// round builds a persistent finalize round on the world with the setup's store.
+func (w *optionWorld) round(s roundSetup, exec Executor, log Logger) *sessionRound {
+	round := newSessionRound(context.Background(), exec, 0, resumeFinalizePrompt, log, status.PhaseFinalize,
+		withRoundStore(newRoundStore(s.cfg, w.deps(), nil, stepFinalize, s.opts...)))
+	round.head = func() string { return w.head }
+	return round
+}
+
+func TestNewRoundStore_Options(t *testing.T) {
+	planPath := filepath.Join(t.TempDir(), "plan.md")
+	require.NoError(t, os.WriteFile(planPath, []byte("# plan\n"), 0o600))
+	planHash := textHash([]byte("# plan\n"))
+	appCfg := &config.Config{ClaudeCommand: "claude", CodexCommand: "/usr/local/bin/codex-agrouter.sh"}
+
+	tests := []struct {
+		name        string
+		cfg         Config
+		opts        []storeOption
+		wantExec    string
+		wantCommand string
+		wantHash    string
+		wantBaseRef string
+		wantBase    string
+		wantAsked   []string
+	}{
+		{
+			name: "defaults", cfg: Config{BaseRef: "develop", AppConfig: appCfg},
+			wantExec: "claude", wantCommand: "claude", wantHash: planHash, wantBaseRef: "develop", wantBase: "base-d",
+			wantAsked: []string{"develop"},
+		},
+		{
+			name: "executor and command override", cfg: Config{BaseRef: "develop", AppConfig: appCfg},
+			opts:     []storeOption{withStoreExecutor("codex", appCfg.CodexCommand)},
+			wantExec: "codex", wantCommand: "codex-agrouter.sh", wantHash: planHash, wantBaseRef: "develop", wantBase: "base-d",
+			wantAsked: []string{"develop"},
+		},
+		{
+			name: "executor override without a command uses the executor name", cfg: Config{BaseRef: "develop", AppConfig: appCfg},
+			opts:     []storeOption{withStoreExecutor("codex", "")},
+			wantExec: "codex", wantCommand: "codex", wantHash: planHash, wantBaseRef: "develop", wantBase: "base-d",
+			wantAsked: []string{"develop"},
+		},
+		{
+			name: "description hash replaces the plan file hash", cfg: Config{BaseRef: "develop", AppConfig: appCfg},
+			opts:     []storeOption{withDescriptionHash("add caching")},
+			wantExec: "claude", wantCommand: "claude", wantHash: textHash([]byte("add caching")), wantBaseRef: "develop",
+			wantBase: "base-d", wantAsked: []string{"develop"},
+		},
+		{
+			name: "no base ref reads no merge base", cfg: Config{BaseRef: "master", AppConfig: appCfg},
+			opts:     []storeOption{withoutBaseRef()},
+			wantExec: "claude", wantCommand: "claude", wantHash: planHash, wantBaseRef: "", wantBase: "",
+		},
+		{
+			name: "origin base ref keeps origin/<ref> and its merge base", cfg: Config{BaseRef: "develop", AppConfig: appCfg},
+			opts:     []storeOption{withOriginBaseRef()},
+			wantExec: "claude", wantCommand: "claude", wantHash: planHash, wantBaseRef: "origin/develop", wantBase: "base-od",
+			wantAsked: []string{"origin/develop"},
+		},
+		{
+			name: "origin base ref without a base ref", cfg: Config{AppConfig: appCfg},
+			opts:     []storeOption{withOriginBaseRef()},
+			wantExec: "claude", wantCommand: "claude", wantHash: planHash, wantBaseRef: "", wantBase: "",
+		},
+		{
+			name: "no base ref wins over the origin base ref", cfg: Config{BaseRef: "develop", AppConfig: appCfg},
+			opts:     []storeOption{withoutBaseRef(), withOriginBaseRef()},
+			wantExec: "claude", wantCommand: "claude", wantHash: planHash, wantBaseRef: "", wantBase: "",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newOptionWorld(t)
+			rs := newRoundStore(tt.cfg, w.deps(), testLocator{path: planPath}, stepFinalize, tt.opts...)
+			require.NotNil(t, rs)
+
+			assert.Equal(t, stepFinalize, rs.step)
+			assert.Equal(t, tt.wantExec, rs.executor)
+			assert.Equal(t, tt.wantCommand, rs.command)
+			assert.Equal(t, planPath, rs.planFile)
+			assert.Equal(t, tt.wantBaseRef, rs.baseRef)
+			assert.Equal(t, tt.wantBase, rs.base())
+			assert.Equal(t, tt.wantAsked, w.asked)
+			hash, branch, err := rs.fingerprint()
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantHash, hash)
+			assert.Equal(t, "feature", branch)
+		})
+	}
+}
+
+// the store options change what a restarted process compares, so each one is checked on a real record.
+func TestNewRoundStore_OptionsDecideRestartMatch(t *testing.T) {
+	noBase := roundSetup{cfg: Config{BaseRef: "trunk"}, opts: []storeOption{withoutBaseRef()}}
+	rebase := func(ref string) roundSetup {
+		return roundSetup{cfg: Config{BaseRef: ref}, opts: []storeOption{withOriginBaseRef()}}
+	}
+	described := func(text string) roundSetup {
+		return roundSetup{opts: []storeOption{withDescriptionHash(text), withoutBaseRef()}}
+	}
+	codexStep := roundSetup{cfg: Config{BaseRef: "develop"}, opts: []storeOption{withStoreExecutor("codex", "codex")}}
+
+	tests := []struct {
+		name       string
+		first      roundSetup
+		change     func(w *optionWorld) // runs between the two processes, nil for none
+		second     roundSetup
+		wantFirst  func(t *testing.T, rec session.Record) // checks the record of the first process, nil for none
+		wantReason string                                 // reason of the log line when the restart starts fresh, "" to resume
+	}{
+		{
+			name: "no base ref matches without a merge base", first: noBase, second: noBase,
+			wantFirst: func(t *testing.T, rec session.Record) {
+				t.Helper()
+				assert.Empty(t, rec.BaseRef)
+				assert.Empty(t, rec.BaseCommit)
+			},
+		},
+		{
+			name: "without the option an unreadable merge base never matches", first: roundSetup{cfg: Config{BaseRef: "trunk"}},
+			second: roundSetup{cfg: Config{BaseRef: "trunk"}}, wantReason: "base commit unknown",
+		},
+		{
+			name: "same description resumes", first: described("add caching"), second: described("add caching"),
+			wantFirst: func(t *testing.T, rec session.Record) {
+				t.Helper()
+				assert.Equal(t, textHash([]byte("add caching")), rec.PlanHash)
+			},
+		},
+		{
+			name: "changed description starts fresh", first: described("add caching"), second: described("add logging"),
+			wantReason: "plan changed",
+		},
+		{
+			name: "same rebase target resumes", first: rebase("develop"), second: rebase("develop"),
+			wantFirst: func(t *testing.T, rec session.Record) {
+				t.Helper()
+				assert.Equal(t, "origin/develop", rec.BaseRef)
+				assert.Equal(t, "base-od", rec.BaseCommit)
+			},
+		},
+		{
+			name: "changed base ref starts fresh", first: rebase("develop"), second: rebase("main"),
+			wantReason: "base ref changed",
+		},
+		{
+			name: "moved rebase target starts fresh", first: rebase("develop"), second: rebase("develop"),
+			change:     func(w *optionWorld) { w.bases["origin/develop"] = "base-od-2" },
+			wantReason: "base commit changed",
+		},
+		{
+			name: "unreadable rebase target starts fresh", first: rebase("develop"), second: rebase("develop"),
+			change:     func(w *optionWorld) { delete(w.bases, "origin/develop") },
+			wantReason: "base commit changed",
+		},
+		{
+			name: "same executor override resumes", first: codexStep, second: codexStep,
+			wantFirst: func(t *testing.T, rec session.Record) {
+				t.Helper()
+				assert.Equal(t, "codex", rec.Executor)
+				assert.Equal(t, "codex", rec.Command)
+			},
+		},
+		{
+			name: "phase executor in place of the override starts fresh", first: codexStep,
+			second: roundSetup{cfg: Config{BaseRef: "develop"}}, wantReason: "executor changed",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newOptionWorld(t)
+			first, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: errors.New("signal: killed")})
+			w.round(tt.first, first, newMockLogger("")).Run(t.Context(), "full")
+			rec, ok, err := w.store.Read()
+			require.NoError(t, err)
+			require.True(t, ok, "the first process leaves its record")
+			if tt.wantFirst != nil {
+				tt.wantFirst(t, rec)
+			}
+			if tt.change != nil {
+				tt.change(w)
+			}
+
+			second, calls := scriptedSessions(t, true, []string{idB}, executor.Result{})
+			log := newMockLogger("")
+			w.round(tt.second, second, log).Run(t.Context(), "full")
+
+			require.Len(t, *calls, 1)
+			if tt.wantReason == "" {
+				assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls)[0].spec)
+				assert.Equal(t, resumeFinalizePrompt, (*calls)[0].prompt)
+				assert.Equal(t, []string{"resuming the interrupted finalize session of the previous run"}, logLines(log))
+				return
+			}
+			assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[0].spec)
+			assert.Equal(t, "full", (*calls)[0].prompt)
+			assert.Equal(t, []string{"previous finalize session not resumed: " + tt.wantReason}, logLines(log))
+		})
+	}
+}
+
+func TestRoundStore_HoldsStep(t *testing.T) {
+	tests := []struct {
+		name     string
+		setup    func(t *testing.T, w *roundWorld)
+		want     bool
+		wantGone bool // the store deletes the file, as it does for every unusable record
+	}{
+		{name: "no record", setup: func(*testing.T, *roundWorld) {}, want: false},
+		{name: "record of this step", setup: func(t *testing.T, w *roundWorld) { t.Helper(); w.interrupted(t) }, want: true},
+		{name: "record of another step", setup: func(t *testing.T, w *roundWorld) { t.Helper(); w.interruptedAt(t, stepLoop) }},
+		{name: "corrupt record", wantGone: true, setup: func(t *testing.T, w *roundWorld) {
+			t.Helper()
+			require.NoError(t, os.WriteFile(w.store.Path(), []byte("{not json"), 0o600))
+		}},
+		{name: "record that does not match the state", want: true, setup: func(t *testing.T, w *roundWorld) {
+			t.Helper()
+			w.interrupted(t)
+			w.head = "head-2" // holdsStep looks at the step only, restore judges the rest
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newRoundWorld(t)
+			tt.setup(t, w)
+			before, beforeErr := os.ReadFile(w.store.Path())
+
+			assert.Equal(t, tt.want, w.roundStore().holdsStep())
+
+			after, afterErr := os.ReadFile(w.store.Path())
+			if tt.wantGone {
+				require.NoError(t, beforeErr)
+				require.ErrorIs(t, afterErr, os.ErrNotExist)
+				return
+			}
+			assert.Equal(t, beforeErr == nil, afterErr == nil, "holdsStep deletes no readable record")
+			assert.Equal(t, before, after, "holdsStep changes no record")
+		})
+	}
+
+	t.Run("read failure", func(t *testing.T) {
+		store := &mocks.SessionStoreMock{ReadFunc: func() (session.Record, bool, error) {
+			return session.Record{}, false, errors.New("disk failure")
+		}}
+		rs := &roundStore{store: store, step: "first-pass"}
+		assert.False(t, rs.holdsStep())
+		assert.Empty(t, store.ClearCalls())
+	})
+}
+
+func TestSessionRound_Pending(t *testing.T) {
+	t.Run("matching record of this step", func(t *testing.T) {
+		w := newRoundWorld(t)
+		w.interrupted(t)
+		mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Output: "done"})
+		log := newMockLogger("")
+		round := w.round(mock, log, nil)
+
+		assert.True(t, round.Pending())
+		assert.True(t, round.Pending(), "a second call reports the same session")
+		round.Run(t.Context(), "full")
+
+		require.Len(t, *calls, 1)
+		assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls)[0].spec)
+		assert.Empty(t, mock.NewSessionIDCalls())
+		assert.Equal(t, []string{"resuming the interrupted review session of the previous run"}, logLines(log))
+	})
+
+	t.Run("record of another step is left alone", func(t *testing.T) {
+		w := newRoundWorld(t)
+		w.interruptedAt(t, stepLoop)
+		mock, calls := scriptedSessions(t, true, []string{idB})
+		log := newMockLogger("")
+
+		assert.False(t, w.round(mock, log, nil).Pending())
+
+		assert.Empty(t, *calls)
+		assert.Empty(t, logLines(log))
+		rec := w.record(t)
+		assert.Equal(t, stepLoop, rec.Step, "the record of the other step stays")
+		assert.Equal(t, idA, rec.SessionID)
+	})
+
+	t.Run("mismatching record of this step is deleted", func(t *testing.T) {
+		w := newRoundWorld(t)
+		w.interrupted(t)
+		w.head = "head-2"
+		mock, calls := scriptedSessions(t, true, []string{idB})
+		log := newMockLogger("")
+
+		assert.False(t, w.round(mock, log, nil).Pending())
+
+		assert.Empty(t, *calls)
+		assert.Equal(t, []string{"previous review session not resumed: HEAD changed"}, logLines(log))
+		w.noRecord(t)
+	})
+
+	t.Run("corrupt record", func(t *testing.T) {
+		w := newRoundWorld(t)
+		require.NoError(t, os.WriteFile(w.store.Path(), []byte("{not json"), 0o600))
+		mock, calls := scriptedSessions(t, true, []string{idB})
+
+		assert.False(t, w.round(mock, newMockLogger(""), nil).Pending())
+
+		assert.Empty(t, *calls)
+		w.noRecord(t)
+	})
+
+	t.Run("no record", func(t *testing.T) {
+		w := newRoundWorld(t)
+		mock, _ := scriptedSessions(t, true, []string{idB})
+		log := newMockLogger("")
+		assert.False(t, w.round(mock, log, nil).Pending())
+		assert.Empty(t, logLines(log))
+	})
+
+	t.Run("round that does not persist", func(t *testing.T) {
+		store := &mocks.SessionStoreMock{}
+		mock, _ := scriptedSessions(t, false, nil)
+		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview,
+			withRoundStore(&roundStore{store: store, step: "first-pass"}))
+		round.head = func() string { return "head" }
+		assert.False(t, round.Pending())
+		assert.Empty(t, store.ReadCalls())
+
+		noStore, _ := scriptedSessions(t, true, nil)
+		assert.False(t, newSessionRound(t.Context(), noStore, 0, resumeReviewPrompt, nil, status.PhaseReview).Pending())
+	})
+}
+
+func TestSessionRound_ResumeOnly(t *testing.T) {
+	resumeOnly := func(r *sessionRound) { withResumeOnly()(r) }
+
+	t.Run("resumes the restored session", func(t *testing.T) {
+		w := newRoundWorld(t)
+		w.interrupted(t)
+		mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Output: "done"})
+		round := w.round(mock, newMockLogger(""), resumeOnly)
+
+		require.True(t, round.Pending())
+		got := round.Run(t.Context(), "")
+
+		require.NoError(t, got.Error)
+		assert.Equal(t, "done", got.Output)
+		require.Len(t, *calls, 1)
+		assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls)[0].spec)
+		assert.Equal(t, resumeReviewPrompt, (*calls)[0].prompt)
+		assert.Empty(t, mock.NewSessionIDCalls())
+		assert.Equal(t, idA, w.record(t).SessionID)
+	})
+
+	t.Run("refused resume starts no session", func(t *testing.T) {
+		w := newRoundWorld(t)
+		w.interrupted(t)
+		mock, calls := scriptedSessions(t, true, []string{idB},
+			executor.Result{DiagnosticText: "No conversation found with session ID: " + idA, Error: errors.New("exit status 1")})
+		log := newMockLogger("")
+		round := w.round(mock, log, resumeOnly)
+
+		require.True(t, round.Pending())
+		got := round.Run(t.Context(), "")
+
+		require.ErrorIs(t, got.Error, errSessionLost)
+		assert.False(t, got.Fallback)
+		require.Len(t, *calls, 1, "no new session may start")
+		assert.Empty(t, mock.NewSessionIDCalls())
+		w.noRecord(t)
+		assert.Equal(t, []string{
+			"resuming the interrupted review session of the previous run",
+			"previous review session no longer exists",
+		}, logLines(log))
+		assertNoSessionID(t, log, idA, idB)
+
+		// the round forgot the session, so another call starts nothing either
+		again := round.Run(t.Context(), "")
+		require.ErrorIs(t, again.Error, errSessionLost)
+		assert.Len(t, *calls, 1)
+	})
+
+	t.Run("HEAD moved during a rate-limit wait", func(t *testing.T) {
+		w := newRoundWorld(t)
+		w.interrupted(t)
+		mock, calls := scriptedSessions(t, true, []string{idB},
+			executor.Result{Error: &executor.LimitPatternError{Pattern: "limit"}})
+		log := newMockLogger("")
+		round := w.round(mock, log, resumeOnly)
+
+		require.True(t, round.Pending())
+		first := round.Run(t.Context(), "")
+		require.Error(t, first.Error)
+		require.NotErrorIs(t, first.Error, errSessionLost)
+		w.head = "head-2" // a commit landed while the policy waited out the limit
+		got := round.Run(t.Context(), "")
+
+		require.ErrorIs(t, got.Error, errSessionLost)
+		require.Len(t, *calls, 1, "no new session may start")
+		assert.Empty(t, mock.NewSessionIDCalls())
+		w.noRecord(t)
+		assert.Equal(t, []string{
+			"resuming the interrupted review session of the previous run",
+			"previous review session not resumed: HEAD changed",
+		}, logLines(log))
+	})
+
+	t.Run("same HEAD after a rate-limit wait resumes again", func(t *testing.T) {
+		w := newRoundWorld(t)
+		w.interrupted(t)
+		mock, calls := scriptedSessions(t, true, []string{idB},
+			executor.Result{Error: &executor.LimitPatternError{Pattern: "limit"}}, executor.Result{Output: "done"})
+		round := w.round(mock, newMockLogger(""), resumeOnly)
+
+		require.True(t, round.Pending())
+		round.Run(t.Context(), "")
+		got := round.Run(t.Context(), "")
+
+		require.NoError(t, got.Error)
+		require.Len(t, *calls, 2)
+		assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls)[1].spec)
+		assert.Empty(t, mock.NewSessionIDCalls())
+	})
+
+	t.Run("no session to resume", func(t *testing.T) {
+		w := newRoundWorld(t)
+		mock, calls := scriptedSessions(t, true, []string{idB})
+		log := newMockLogger("")
+
+		got := w.round(mock, log, resumeOnly).Run(t.Context(), "")
+
+		require.ErrorIs(t, got.Error, errSessionLost)
+		assert.Empty(t, *calls)
+		assert.Empty(t, mock.NewSessionIDCalls())
+		assert.Equal(t, []string{"previous review session not resumed: session id unknown"}, logLines(log))
+		w.noRecord(t)
+	})
+
+	t.Run("executor that cannot resume", func(t *testing.T) {
+		mock, calls := scriptedSessions(t, false, nil)
+		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview, withResumeOnly())
+
+		got := round.Run(t.Context(), "")
+
+		require.ErrorIs(t, got.Error, errSessionLost)
+		assert.Empty(t, *calls)
+		assert.Empty(t, mock.RunCalls())
+	})
 }
