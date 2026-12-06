@@ -144,6 +144,12 @@ type sessionRound struct {
 	// one iteration, where the phase cannot see a commit made during the wait.
 	limitHead    string
 	limitHeadSet bool
+
+	// plan hash and branch read when the current session started (fpSet false when unknown or unreadable).
+	// the record of a session keeps these for the session's whole life: a resume or a timeout flag
+	// rewrite must not pair the old session id with a plan or branch that changed after it began.
+	fpHash, fpBranch string
+	fpSet            bool
 }
 
 // newSessionRound creates the helper for one phase step. parent is the phase context,
@@ -194,11 +200,15 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 	if r.headMoved() {
 		// a commit landed while the policy waited out a rate limit. the old session judged the old
 		// commit, so a new session with the full prompt reviews the current diff.
+		// the old record goes now: a replacement that fails before it reports an id (codex prints
+		// none) would leave it on disk, and a restart that reads the original HEAD could resume it.
 		r.id = ""
+		r.timedOut = false
+		r.clearRecord()
 		return r.runNew(ctx, prompt)
 	}
 
-	result := r.sess.RunSession(ctx, r.resumePrompt, executor.SessionSpec{ID: r.id, Resume: true, OnStart: r.onStart()})
+	result := r.sess.RunSession(ctx, r.resumePrompt, executor.SessionSpec{ID: r.id, Resume: true, OnStart: r.onStart(false)})
 	if r.shouldFallBack(ctx, result) {
 		// the CLI refused the resume, so the record of the refused session must go before the new one
 		// is written: a codex fallback that reports no banner id never calls OnStart, and the refused
@@ -268,7 +278,7 @@ func (r *sessionRound) noteTimedOut() {
 	}
 	r.timedOut = true
 	// keep the flag in the record: a restart then resumes this session once, not once more per restart
-	if rec, ok := r.recordTemplate(); ok {
+	if rec, ok := r.recordTemplate(false); ok {
 		saveRecord(r.rs.store, r.logger, r.phaseName, rec, r.id)
 	}
 }
@@ -279,7 +289,7 @@ func (r *sessionRound) runNew(ctx context.Context, prompt string) executor.Resul
 	// timed_out=false and gets its own timeout allowance
 	r.timedOut = false
 	id := r.sess.NewSessionID()
-	result := r.sess.RunSession(ctx, prompt, executor.SessionSpec{ID: id, OnStart: r.onStart()})
+	result := r.sess.RunSession(ctx, prompt, executor.SessionSpec{ID: id, OnStart: r.onStart(true)})
 	r.id = id
 	if result.SessionID != "" {
 		r.id = result.SessionID
@@ -375,7 +385,8 @@ func (r *sessionRound) restore() {
 	}
 
 	reason := "plan or branch unreadable"
-	if planHash, branch, fpErr := r.rs.fingerprint(); fpErr == nil {
+	planHash, branch, fpErr := r.rs.fingerprint()
+	if fpErr == nil {
 		reason = rec.Mismatch(session.State{
 			Phase: r.phaseName, Step: r.rs.step, Executor: r.rs.executor, Command: r.rs.command,
 			PlanHash: planHash, Branch: branch, Head: r.startHead,
@@ -390,13 +401,16 @@ func (r *sessionRound) restore() {
 	r.logf("resuming the interrupted %s session of the previous run", r.phaseName)
 	r.id = rec.SessionID
 	r.timedOut = rec.TimedOut
+	// the record matched, so these values are also the ones the session started with
+	r.fpHash, r.fpBranch, r.fpSet = planHash, branch, true
 }
 
 // onStart returns the start report for the next RunSession call, nil when the round does not
-// persist. the record template is built here, on the caller goroutine, because the codex executor
+// persist. newSession is true when the call starts a new session (see recordTemplate).
+// the record template is built here, on the caller goroutine, because the codex executor
 // calls the report from its stderr reader goroutine, where the callback must not read round fields.
-func (r *sessionRound) onStart() func(id string) {
-	rec, ok := r.recordTemplate()
+func (r *sessionRound) onStart(newSession bool) func(id string) {
+	rec, ok := r.recordTemplate(newSession)
 	if !ok {
 		return nil
 	}
@@ -404,24 +418,34 @@ func (r *sessionRound) onStart() func(id string) {
 	return func(id string) { saveRecord(store, log, phaseName, rec, id) }
 }
 
-// recordTemplate builds the record of the current session without its id. the plan hash and the
-// branch are read again each time, because a limit retry or a fallback can start after the plan or
+// recordTemplate builds the record of the current session without its id. a new session reads the
+// plan hash and the branch again, because a limit retry or a fallback can start after the plan or
 // the branch changed, and a stale value would let a later restart match the wrong state. when
 // either cannot be read the old record is deleted and no template is returned, so that session runs
-// without persistence.
-func (r *sessionRound) recordTemplate() (session.Record, bool) {
+// without persistence. a resume or a timeout flag rewrite (newSession false) reuses the values the
+// session started with: they describe the state its research was based on, so a later restart
+// must not match a plan or branch that changed during the session. it writes nothing when the
+// session has no such values.
+func (r *sessionRound) recordTemplate(newSession bool) (session.Record, bool) {
 	if !r.persistent() {
 		return session.Record{}, false
 	}
-	planHash, branch, err := r.rs.fingerprint()
-	if err != nil {
-		r.clearRecord()
-		r.logf("warning: %s session not saved: plan or branch unreadable", r.phaseName)
+	if newSession {
+		planHash, branch, err := r.rs.fingerprint()
+		if err != nil {
+			r.fpSet = false
+			r.clearRecord()
+			r.logf("warning: %s session not saved: plan or branch unreadable", r.phaseName)
+			return session.Record{}, false
+		}
+		r.fpHash, r.fpBranch, r.fpSet = planHash, branch, true
+	}
+	if !r.fpSet {
 		return session.Record{}, false
 	}
 	return session.Record{
 		Phase: r.phaseName, Step: r.rs.step, Executor: r.rs.executor, Command: r.rs.command,
-		Started: time.Now(), PlanFile: r.rs.planFile, PlanHash: planHash, Branch: branch,
+		Started: time.Now(), PlanFile: r.rs.planFile, PlanHash: r.fpHash, Branch: r.fpBranch,
 		Head: r.startHead, TimedOut: r.timedOut,
 	}, true
 }

@@ -1432,3 +1432,74 @@ func TestPlanFileHash(t *testing.T) {
 	_, err = planFileHash(filepath.Join(dir, "missing.md"))
 	require.ErrorIs(t, err, os.ErrNotExist)
 }
+
+// the record of a session keeps the plan hash and branch the session started with. a timeout flag
+// rewrite or a resume must not pair the old id with a plan or branch that changed during the session.
+func TestSessionRound_RecordKeepsStartFingerprintForSessionLife(t *testing.T) {
+	t.Run("timeout flag rewrite", func(t *testing.T) {
+		w := newRoundWorld(t)
+		mock, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: errors.New("signal: killed")})
+		round := w.round(mock, newMockLogger(""), nil)
+		round.Run(t.Context(), "full")
+
+		w.plan, w.branch = "sha256:plan-2", "other" // changed while the session ran
+		round.noteTimedOut()
+
+		rec := w.record(t)
+		assert.True(t, rec.TimedOut)
+		assert.Equal(t, "sha256:plan-1", rec.PlanHash)
+		assert.Equal(t, "feature", rec.Branch)
+
+		// a restart sees the changed plan and starts fresh
+		mock2, calls2 := scriptedSessions(t, true, []string{idB}, executor.Result{})
+		w.round(mock2, newMockLogger(""), nil).Run(t.Context(), "full")
+		require.Len(t, *calls2, 1)
+		assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls2)[0].spec)
+	})
+
+	t.Run("resume start report", func(t *testing.T) {
+		w := newRoundWorld(t)
+		mock, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: errors.New("signal: killed")}, executor.Result{})
+		round := w.round(mock, newMockLogger(""), nil)
+		round.Run(t.Context(), "full")
+
+		w.plan, w.branch = "sha256:plan-2", "other"
+		round.Run(t.Context(), "full") // resume
+
+		rec := w.record(t)
+		assert.Equal(t, idA, rec.SessionID)
+		assert.Equal(t, "sha256:plan-1", rec.PlanHash)
+		assert.Equal(t, "feature", rec.Branch)
+	})
+
+	t.Run("restored session keeps the matched values", func(t *testing.T) {
+		w := newRoundWorld(t)
+		w.interrupted(t)
+		mock, _ := scriptedSessions(t, true, []string{idB}, executor.Result{Error: errors.New("signal: killed")})
+		round := w.round(mock, newMockLogger(""), nil)
+		round.Run(t.Context(), "full") // resumes idA from the record
+
+		w.plan = "sha256:plan-2"
+		round.noteTimedOut()
+		assert.Equal(t, "sha256:plan-1", w.record(t).PlanHash)
+	})
+}
+
+// a rate-limit retry that drops the old session (HEAD unreadable) must delete the old record before
+// the replacement starts, because a codex replacement can fail before it reports any id.
+func TestSessionRound_LimitRetryDropClearsOldRecord(t *testing.T) {
+	w := newRoundWorld(t)
+	mock, calls := scriptedSessions(t, true, []string{idA, ""},
+		executor.Result{Error: &executor.LimitPatternError{Pattern: "limit"}},
+		executor.Result{Error: errors.New("exit status 1")}) // the replacement reports no id
+	round := w.round(mock, newMockLogger(""), nil)
+
+	round.Run(t.Context(), "full")
+	require.Equal(t, idA, w.record(t).SessionID)
+	w.head = "" // HEAD cannot be read during the retry, so the old session is dropped
+	round.Run(t.Context(), "full")
+
+	require.Len(t, *calls, 2)
+	assert.False(t, (*calls)[1].spec.Resume)
+	w.noRecord(t)
+}
