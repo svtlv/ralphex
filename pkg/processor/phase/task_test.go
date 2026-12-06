@@ -193,6 +193,74 @@ func TestTaskPhase_Run_TaskRetryCount(t *testing.T) {
 	assert.Len(t, exec.RunCalls(), 3)
 }
 
+func TestTaskPhase_Run_NoUncompletedTasksStartsNoSession(t *testing.T) {
+	archived := filepath.Join(t.TempDir(), "completed", "gone.md") // fs.ErrNotExist: the plan is already archived
+	tests := []struct {
+		name     string
+		planFile func(t *testing.T) string
+	}{
+		{name: "every task ticked", planFile: func(t *testing.T) string {
+			return writeTaskPhasePlan(t, "# Plan\n### Task 1: first\n- [x] done\n### Task 2: second\n- [x] done")
+		}},
+		{name: "unchecked box outside task sections", planFile: func(t *testing.T) string {
+			return writeTaskPhasePlan(t, "# Plan\n## Success criteria\n- [ ] Manual\n### Task 1: first\n- [x] done")
+		}},
+		{name: "plan file already archived", planFile: func(*testing.T) string { return archived }},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			log := newMockLogger("progress.txt")
+			exec := newTaskPhaseMockExecutor(nil)
+			phase := taskPhaseFromRunner(t, taskPhaseTestOpts{cfg: Config{MaxIterations: 10}, planFile: tc.planFile(t), exec: exec, log: log})
+
+			err := phase.Run(t.Context())
+
+			require.NoError(t, err)
+			assert.Empty(t, exec.RunCalls(), "no session starts when no task is open")
+			assert.Empty(t, log.PrintSectionCalls(), "no task iteration section is printed")
+			var logged bool
+			for _, call := range log.PrintCalls() {
+				logged = logged || strings.Contains(call.Format, "all tasks already completed")
+			}
+			assert.True(t, logged, "the skip is logged")
+		})
+	}
+}
+
+func TestTaskPhase_Run_UnparseablePlanStillRunsLoop(t *testing.T) {
+	// a plan path that cannot be read as a file (a directory) is not a missing plan: it counts as open
+	planFile := t.TempDir()
+	log := newMockLogger("progress.txt")
+	exec := newTaskPhaseMockExecutor([]executor.Result{{Signal: status.Failed}, {Signal: status.Failed}})
+	phase := taskPhaseFromRunner(t, taskPhaseTestOpts{cfg: Config{MaxIterations: 10}, planFile: planFile, exec: exec, log: log})
+
+	err := phase.Run(t.Context())
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "FAILED signal")
+	assert.NotEmpty(t, exec.RunCalls(), "the loop runs when the plan cannot be parsed")
+}
+
+func TestTaskPhase_Run_OpenTaskRunsLoopUntilCompleted(t *testing.T) {
+	planFile := writeTaskPhasePlan(t, "# Plan\n### Task 1: first\n- [ ] todo")
+	log := newMockLogger("progress.txt")
+	exec := &executorMock{RunFunc: func(context.Context, string) executor.Result {
+		tickPlan(t, planFile)
+		return executor.Result{Output: "task done", Signal: status.Completed}
+	}}
+	phase := taskPhaseFromRunner(t, taskPhaseTestOpts{cfg: Config{MaxIterations: 10}, planFile: planFile, exec: exec, log: log})
+
+	err := phase.Run(t.Context())
+
+	require.NoError(t, err)
+	assert.Len(t, exec.RunCalls(), 1)
+	assertTaskSectionPrinted(t, log, 1)
+	for _, call := range log.PrintCalls() {
+		assert.NotContains(t, call.Format, "all tasks already completed", "an open plan is not skipped")
+	}
+}
+
 func TestTaskPhase_Run_UsesPlanTaskPosition(t *testing.T) {
 	planContent := "# Plan\n### Task 1: setup\n- [x] done\n### Task 2: build\n- [ ] build it"
 	planFile := writeTaskPhasePlan(t, planContent)
@@ -216,7 +284,7 @@ func TestTaskPhase_Run_UsesPlanTaskPosition(t *testing.T) {
 }
 
 func TestTaskPhase_Run_BreakWithPauseResume(t *testing.T) {
-	planFile := writeTaskPhasePlan(t, "# Plan\n### Task 1:\n- [x] something")
+	planFile := writeTaskPhasePlan(t, "# Plan\n### Task 1:\n- [ ] something")
 	breakCh := make(chan struct{}, 1)
 	pauseCalls := 0
 	exec := &executorMock{RunFunc: func(ctx context.Context, _ string) executor.Result {
@@ -225,6 +293,7 @@ func TestTaskPhase_Run_BreakWithPauseResume(t *testing.T) {
 			<-ctx.Done()
 			return executor.Result{Error: ctx.Err()}
 		}
+		tickPlan(t, planFile)
 		return executor.Result{Output: "done", Signal: status.Completed}
 	}}
 	log := newMockLogger("progress.txt")
@@ -248,7 +317,7 @@ func TestTaskPhase_Run_BreakWithPauseResume(t *testing.T) {
 }
 
 func TestTaskPhase_Run_StickySignalDrainAfterPause(t *testing.T) {
-	planFile := writeTaskPhasePlan(t, "# Plan\n### Task 1:\n- [x] something")
+	planFile := writeTaskPhasePlan(t, "# Plan\n### Task 1:\n- [ ] something")
 	breakCh := make(chan struct{}, 1)
 	pauseCalls := 0
 	runCalls := 0
@@ -259,6 +328,7 @@ func TestTaskPhase_Run_StickySignalDrainAfterPause(t *testing.T) {
 			<-ctx.Done()
 			return executor.Result{Error: ctx.Err()}
 		}
+		tickPlan(t, planFile)
 		return executor.Result{Output: "done", Signal: status.Completed}
 	}}
 	phase := taskPhaseFromRunner(t, taskPhaseTestOpts{cfg: Config{MaxIterations: 10}, planFile: planFile, exec: exec, log: newMockLogger("")})
@@ -294,8 +364,16 @@ func TestTaskPhase_Run_BreakAbort(t *testing.T) {
 }
 
 func TestTaskPhase_Run_TimeoutBacksOffThenContinues(t *testing.T) {
-	planFile := writeTaskPhasePlan(t, "# Plan\n### Task 1: first\n- [x] done")
-	exec := newTaskPhaseMockExecutor(nil)
+	planFile := writeTaskPhasePlan(t, "# Plan\n### Task 1: first\n- [ ] todo")
+	calls := 0
+	// the scripted policy still calls the executor; the second session finishes the task
+	exec := &executorMock{RunFunc: func(context.Context, string) executor.Result {
+		calls++
+		if calls == 2 {
+			tickPlan(t, planFile)
+		}
+		return executor.Result{}
+	}}
 	phase := taskPhaseFromRunner(t, taskPhaseTestOpts{
 		cfg:      Config{MaxIterations: 10},
 		exec:     exec,
@@ -313,6 +391,14 @@ func TestTaskPhase_Run_TimeoutBacksOffThenContinues(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, exec.RunCalls(), 2)
 	assert.Equal(t, []time.Duration{retryBackoff}, policy.sleepCalls, "timeout retry waits the backoff once")
+}
+
+// tickPlan ticks every checkbox of the plan file, like a task session that finished its work.
+func tickPlan(t *testing.T, planFile string) {
+	t.Helper()
+	data, err := os.ReadFile(planFile) //nolint:gosec // test-controlled path
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(planFile, []byte(strings.ReplaceAll(string(data), "- [ ]", "- [x]")), 0o600))
 }
 
 func writeTaskPhasePlan(t *testing.T, content string) string {

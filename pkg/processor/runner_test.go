@@ -39,6 +39,29 @@ func newMockExecutor(results []executor.Result) *mocks.ExecutorMock {
 	}
 }
 
+// openPlan has one unchecked task. TaskPhase.Run starts no session for a plan whose tasks are all
+// ticked, so a test that expects a task session writes this plan and uses newTickingExecutor.
+const openPlan = "# Plan\n### Task 1: first\n- [ ] todo"
+
+// newTickingExecutor is newMockExecutor, except that its first call ticks every checkbox of planFile
+// before it returns, like a task session that finished its work. An empty planFile ticks nothing.
+func newTickingExecutor(t *testing.T, planFile string, results []executor.Result) *mocks.ExecutorMock {
+	t.Helper()
+	m := newMockExecutor(results)
+	next := m.RunFunc
+	ticked := false
+	m.RunFunc = func(ctx context.Context, prompt string) executor.Result {
+		if !ticked && planFile != "" {
+			ticked = true
+			data, err := os.ReadFile(planFile) //nolint:gosec // test-controlled path
+			require.NoError(t, err)
+			require.NoError(t, os.WriteFile(planFile, []byte(strings.ReplaceAll(string(data), "- [ ]", "- [x]")), 0o600))
+		}
+		return next(ctx, prompt)
+	}
+	return m
+}
+
 // newMockLogger creates a mock logger with no-op implementations.
 func newRunnerMockLogger(path string) *mocks.LoggerMock {
 	return &mocks.LoggerMock{
@@ -168,10 +191,10 @@ func TestRunner_RunFull_NoPlanFile(t *testing.T) {
 func TestRunner_NewWithExecutors_NilPhaseHolder(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	task := newMockExecutor([]executor.Result{{Output: "done", Signal: status.Completed}})
+	task := newTickingExecutor(t, planFile, []executor.Result{{Output: "done", Signal: status.Completed}})
 	cfg := Config{Mode: ModeTasksOnly, PlanFile: planFile, MaxIterations: 1, AppConfig: testAppConfig(t)}
 	r := NewWithExecutors(cfg, log, Executors{Task: task}, nil)
 
@@ -184,10 +207,10 @@ func TestRunner_RunFull_Success(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
 	// all tasks complete - no [ ] checkboxes
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},    // task phase completes
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // pre-codex review loop
@@ -214,10 +237,10 @@ func TestRunner_RunFull_Success(t *testing.T) {
 func TestRunner_RunFull_NoCodexFindings(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // pre-codex review loop
@@ -241,10 +264,10 @@ func TestRunner_RunFull_CodexExecutor_SkipsExternalReview(t *testing.T) {
 	// so the external executor is never invoked.
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	task := newMockExecutor([]executor.Result{
+	task := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},    // task phase
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // pre-codex review loop
@@ -395,10 +418,10 @@ func TestRunner_RunTasksOnly_Success(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
 	// all tasks complete - no [ ] checkboxes
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed}, // task phase completes
 	})
 	codex := newMockExecutor(nil)
@@ -410,6 +433,22 @@ func TestRunner_RunTasksOnly_Success(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, codex.RunCalls(), "codex should not be called in tasks-only mode")
 	assert.Len(t, claude.RunCalls(), 1)
+}
+
+func TestRunner_RunTasksOnly_AllTasksTicked_StartsNoSession(t *testing.T) {
+	// a restarted run of a plan whose tasks are all ticked must not pay for a task session
+	planFile := filepath.Join(t.TempDir(), "plan.md")
+	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+
+	log := newRunnerMockLogger("progress.txt")
+	claude := newMockExecutor(nil)
+
+	cfg := Config{Mode: ModeTasksOnly, PlanFile: planFile, MaxIterations: 50, AppConfig: testAppConfig(t)}
+	r := NewWithExecutors(cfg, log, Executors{Task: claude}, &status.PhaseHolder{})
+	err := r.Run(t.Context())
+
+	require.NoError(t, err)
+	assert.Empty(t, claude.RunCalls(), "no task session starts when every task is ticked")
 }
 
 func TestRunner_RunTasksOnly_NoPlanFile(t *testing.T) {
@@ -447,10 +486,10 @@ func TestRunner_RunTasksOnly_TaskPhaseError(t *testing.T) {
 func TestRunner_RunTasksOnly_NoReviews(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done\n### Task 2: second\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [ ] todo\n### Task 2: second\n- [ ] todo"), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},
 	})
 	codex := newMockExecutor(nil)
@@ -647,10 +686,10 @@ func TestRunner_LimitPatternMatch_ClaudeInTaskPhase_NoWait(t *testing.T) {
 func TestRunner_CodexAndPostReview_ShortCircuitWhenCodexExecutorDisablesExternal(t *testing.T) {
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	codexTask := newMockExecutor([]executor.Result{
+	codexTask := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},
 		{Output: "review done", Signal: status.ReviewDone},
 		{Output: "review done", Signal: status.ReviewDone},
@@ -692,10 +731,10 @@ func TestRunner_CodexAndPostReview_ShortCircuitWhenClaudeModeDisablesExternal(t 
 	// external review section header followed by contradictory log lines.
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
-	claude := newMockExecutor([]executor.Result{
+	claude := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},    // task phase
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // pre-codex review loop
@@ -784,12 +823,12 @@ func TestRunner_Finalize_CodexExecutor_RunsAllPhasesThroughSharedInstance(t *tes
 	// distinct instances would regress visibly.
 	tmpDir := t.TempDir()
 	planFile := filepath.Join(tmpDir, "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	log := newRunnerMockLogger("progress.txt")
 
 	// one shared codex mock for task + both reviews + finalize.
-	codexExec := newMockExecutor([]executor.Result{
+	codexExec := newTickingExecutor(t, planFile, []executor.Result{
 		{Output: "task done", Signal: status.Completed},    // task phase
 		{Output: "review done", Signal: status.ReviewDone}, // first review
 		{Output: "review done", Signal: status.ReviewDone}, // second review
@@ -889,15 +928,15 @@ func TestRunner_CodexAndPostReview_PipelineOrder(t *testing.T) {
 			})
 
 			log := newRunnerMockLogger("progress.txt")
-			claude := newMockExecutor(tc.claudeResults)
-			codex := newMockExecutor(tc.codexResults)
 
 			var planFile string
 			if tc.planFile {
 				tmpDir := t.TempDir()
 				planFile = filepath.Join(tmpDir, "plan.md")
-				require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+				require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 			}
+			claude := newTickingExecutor(t, planFile, tc.claudeResults)
+			codex := newMockExecutor(tc.codexResults)
 
 			cfg := Config{
 				Mode:             tc.mode,

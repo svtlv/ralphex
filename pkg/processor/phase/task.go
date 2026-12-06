@@ -53,7 +53,15 @@ func NewTaskPhase(opts TaskPhaseOpts) *TaskPhase {
 }
 
 // Run executes one plan task per iteration until all task checkboxes are complete.
+// A plan with no unchecked task (or an already archived plan) starts no session: a restarted run
+// must not pay for a task session when the previous run finished every task. An unparseable plan
+// still counts as open (see HasUncompletedTasks), so the loop runs.
 func (p *TaskPhase) Run(ctx context.Context) error {
+	if !p.HasUncompletedTasks() {
+		p.log.Print("all tasks already completed, skipping task execution")
+		return nil
+	}
+
 	prompt := p.prompts.TaskPrompt()
 	retryCount := 0
 

@@ -115,13 +115,13 @@ A restarted run of the same plan, mode, branch and executor must not repeat the 
 - Modify: `pkg/processor/phase/task_test.go`
 - Modify: `pkg/processor/runner_test.go`
 
-- [ ] at the start of `TaskPhase.Run`, before the first iteration, return nil with a log line when `HasUncompletedTasks()` is false (the plan has no unchecked task, or the plan file is already archived)
-- [ ] keep the existing parse-error behavior: an unparseable plan still counts as having open tasks, so the loop runs
-- [ ] test: a plan with every task ticked makes zero executor calls and `Run` returns nil
-- [ ] test: a plan with one unchecked task still runs the loop and the existing completion rules
-- [ ] update `TestRunner_RunTasksOnly_Success` and `TestRunner_RunTasksOnly_NoReviews` in `pkg/processor/runner_test.go`: both use fully ticked plans and expect one executor call, so give each plan one unchecked task (the mock still returns the completion signal) and keep the one-call assertion. Search `runner_test.go` and the other runner-level tests for more fully ticked plan fixtures and fix each one before the test gate
-- [ ] check the existing task tests and the executor-level tests; update any test that relied on a session starting for an all-ticked plan
-- [ ] run `go test ./pkg/processor/...` - must pass before task 6 (the gate includes the updated runner tests)
+- [x] at the start of `TaskPhase.Run`, before the first iteration, return nil with a log line when `HasUncompletedTasks()` is false (the plan has no unchecked task, or the plan file is already archived)
+- [x] keep the existing parse-error behavior: an unparseable plan still counts as having open tasks, so the loop runs
+- [x] test: a plan with every task ticked makes zero executor calls and `Run` returns nil
+- [x] test: a plan with one unchecked task still runs the loop and the existing completion rules
+- [x] update `TestRunner_RunTasksOnly_Success` and `TestRunner_RunTasksOnly_NoReviews` in `pkg/processor/runner_test.go`: both use fully ticked plans and expect one executor call, so give each plan one unchecked task (the mock still returns the completion signal) and keep the one-call assertion. Search `runner_test.go` and the other runner-level tests for more fully ticked plan fixtures and fix each one before the test gate (done: a mock that returns the completion signal on an open plan makes the loop continue, so the runner tests use `newTickingExecutor`, whose first call ticks the plan, and the plan fixture `openPlan`; nine runner fixtures, the table test and the `WaitOnLimit` test in `executor_factory_test.go` changed, and a runner test for the all-ticked plan was added)
+- [x] check the existing task tests and the executor-level tests; update any test that relied on a session starting for an all-ticked plan
+- [x] run `go test ./pkg/processor/...` - must pass before task 6 (the gate includes the updated runner tests)
 
 ### Task 6: Backlog cleanup and project notes
 
