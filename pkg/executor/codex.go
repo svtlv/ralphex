@@ -530,7 +530,7 @@ func (e *CodexExecutor) processStderr(ctx context.Context, r io.Reader, opts std
 		// tried to resume, and only before the session banner. codex prints the banner once the thread is
 		// started, so a banner means the session exists. after it, commands get CODEX_THREAD_ID in their
 		// environment and their output is echoed on stderr, so a later match is not a CLI report.
-		if missing == "" && !sessionIDSent && opts.resumeID != "" && isCodexErrorLine(line) {
+		if missing == "" && !sessionIDSent && opts.resumeID != "" && isCodexMissingSessionLine(line) {
 			lower := strings.ToLower(line)
 			if strings.Contains(lower, codexMissingSessionMarker) && strings.Contains(lower, strings.ToLower(opts.resumeID)) {
 				missing = strings.TrimSpace(line)
@@ -601,6 +601,15 @@ func (e *CodexExecutor) scanLineForPatterns(line string, limitMatch, errorMatch 
 	}
 }
 
+// logTimestampPrefix matches the optional "[timestamp] " prefix some codex builds put before a stderr line,
+// for example "[26-05-18 10:40:06]", "[2026-05-18T10:40:06.123Z]" or "[10:40:06]". the bracket content must
+// be a complete time (HH:MM:SS), optionally preceded by a date and followed by a fraction and a zone. a
+// tag such as "[build]", "[1]" or "[3 builds]" on echoed command output is not stripped. only the
+// missing-session check uses it (isCodexMissingSessionLine); the limit/error scan stays strict, because
+// echoed tool logs such as "[10:40:06] ERROR: rate limit exceeded" must not trigger a --wait retry.
+var logTimestampPrefix = regexp.MustCompile(
+	`^\[(?:\d{2,4}[-/]\d{2}[-/]\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)?\]\s*`)
+
 // isCodexErrorLine reports whether a stderr line looks like a CLI error message
 // codex reliably prefixes diagnostics. limit/error pattern matching is gated on
 // this prefix so progress text on stderr (header banners, bold summaries, model
@@ -617,6 +626,17 @@ func isCodexErrorLine(line string) bool {
 	return strings.HasPrefix(lower, "error:") ||
 		strings.HasPrefix(lower, "fatal:") ||
 		strings.HasPrefix(lower, "panic:")
+}
+
+// isCodexMissingSessionLine is isCodexErrorLine that also accepts a leading "[timestamp] " prefix, as
+// the session id banner field does (sessionIDPattern). it gates only the missing-session report, which
+// is further bound to the resumed session id; the limit/error scan keeps the strict gate.
+func isCodexMissingSessionLine(line string) bool {
+	s := strings.TrimSpace(line)
+	if m := logTimestampPrefix.FindString(s); m != "" {
+		s = s[len(m):]
+	}
+	return isCodexErrorLine(s)
 }
 
 // readStdout reads the entire stdout content as the final response.
@@ -714,7 +734,8 @@ var sessionIDPattern = regexp.MustCompile(`(?i)^\s*(?:\[[^\]]*\]\s*)?session id:
 // from configuration, not from the file system. os.Getwd may return a logical path taken from $PWD
 // while codex prints the physical one, so both spellings are checked. an unreadable cwd counts as
 // ambiguous because the banner cannot be proven clean; the caller then keeps no id and the round
-// starts a new session.
+// starts a new session. a wrapper that changes directory before it runs codex is outside this
+// check: codex_command is trusted configuration and the plan accepts wrapper behavior as a risk.
 func workdirHasLineBreak() bool {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -804,7 +825,9 @@ func (e *CodexExecutor) findRolloutFile(ctx context.Context, sessionID string) s
 		}
 		select {
 		case <-ctx.Done():
-			return ""
+			// the run may have created the file and exited between two lookups; one last
+			// look keeps the rollout output of such a short run.
+			return e.lookupRolloutFile(sessionID)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}

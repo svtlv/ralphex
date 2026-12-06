@@ -1415,6 +1415,44 @@ func TestCodexExecutor_Run_LimitPattern_StderrCancellation(t *testing.T) {
 	assert.NotErrorAs(t, result.Error, &patternErr)
 }
 
+func TestIsCodexErrorLine_timestampNotAccepted(t *testing.T) {
+	// the shared limit/error gate stays strict: a timestamped tool log echoed on stderr must not pass
+	for _, line := range []string{
+		"[10:40:06] ERROR: rate limit exceeded",
+		"[26-05-18 10:40:06] ERROR: timestamped",
+		"[2026-05-18T10:40:06.123Z] ERROR: iso",
+	} {
+		assert.False(t, isCodexErrorLine(line), line)
+	}
+}
+
+func TestIsCodexMissingSessionLine(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"plain ERROR", "ERROR: no rollout found", true},
+		{"timestamp then ERROR", "[26-05-18 10:40:06] ERROR: timestamped", true},
+		{"timestamp then prose", "[26-05-18 10:40:06] the code logs an error: foo", false},
+		{"timestamp only", "[26-05-18 10:40:06]", false},
+		{"iso timestamp then ERROR", "[2026-05-18T10:40:06.123Z] ERROR: iso", true},
+		{"non-timestamp tag then ERROR", "[build] ERROR: rate limit exceeded", false},
+		{"digit-led tag with letters then ERROR", "[3 builds] ERROR: rate limit exceeded", false},
+		{"numeric tag then ERROR", "[1] ERROR: rate limit exceeded", false},
+		{"partial time tag then ERROR", "[10:40] ERROR: rate limit exceeded", false},
+		{"time only then ERROR", "[10:40:06] ERROR: timed", true},
+		{"zone offset then ERROR", "[2026-05-18 10:40:06+05:30] ERROR: zoned", true},
+		{"prose", "the code logs an error: foo", false},
+		{"empty", "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isCodexMissingSessionLine(tc.line))
+		})
+	}
+}
+
 func TestIsCodexErrorLine(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1970,6 +2008,22 @@ func TestCodexExecutor_findRolloutFile(t *testing.T) {
 		got := e.findRolloutFile(ctx, "019e3bbe-9788-79f1-b668-222222222222")
 		assert.Empty(t, got)
 	})
+
+	t.Run("canceled ctx still finds a file created before the cancel", func(t *testing.T) {
+		sessionID := "019e3bbe-9788-79f1-b668-333333333333"
+		dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "19")
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+		path := filepath.Join(dir, "rollout-2026-05-19T10-40-06-"+sessionID+".jsonl")
+		ctx, cancel := context.WithCancel(context.Background())
+		// the file appears after the first lookup, then the run ends and the context is canceled
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			_ = os.WriteFile(path, nil, 0o600)
+			cancel()
+		}()
+		got := e.findRolloutFile(ctx, sessionID)
+		assert.Equal(t, path, got)
+	})
 }
 
 func TestCodexExecutor_processStderr_emitsSessionID(t *testing.T) {
@@ -2296,6 +2350,9 @@ func TestCodexExecutor_RunSession_MissingSessionDiagnosticText(t *testing.T) {
 	}{
 		{name: "cli error line", stderr: "ERROR: no rollout found for thread id " + resumeTestSessionID + "\n",
 			want: "ERROR: no rollout found for thread id " + resumeTestSessionID},
+		{name: "cli error line with timestamp prefix",
+			stderr: "[26-05-18 10:40:06] ERROR: no rollout found for thread id " + resumeTestSessionID + "\n",
+			want:   "[26-05-18 10:40:06] ERROR: no rollout found for thread id " + resumeTestSessionID},
 		{name: "echoed tool output with another id", stderr: "ERROR: no rollout found for thread id abc\n", want: ""},
 		{name: "echoed tool output without an id", stderr: "ERROR: no rollout found for thread id\n", want: ""},
 		{name: "model text quotes the message", stderr: "the code matches no rollout found for thread id\n", want: ""},
