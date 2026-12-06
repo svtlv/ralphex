@@ -29,6 +29,11 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Mid-operation worktree guard](worktree-guard-refuses-mid-operation-checkout.md).
   Do not remove the guard as routine cleanup.
 
+## Features (`worth: yes`)
+
+- [Native design step for epics](no-native-design-step-for-epics.md).
+  Add a ralphex design step that writes an epic and splits it into story plans, as autopilot design does.
+
 ## Deferred (`worth: later`, not obsolete)
 
 - [Diagnostic aging](diagnostic-window-evicted-only-by-diagnostics.md)
