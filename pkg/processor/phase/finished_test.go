@@ -22,19 +22,20 @@ var finishedOrder = []string{
 // finishedWorld is the state around a run that a restarted process finds again: the phases file, the
 // plan, the branch, HEAD and the review range. a test builds one FinishedPhases for each simulated process.
 type finishedWorld struct {
-	store    *session.PhasesStore
-	planPath string
-	branch   string
-	head     string
-	base     string          // merge base of the base ref and HEAD
-	ancestor map[string]bool // commits for which MergeBase answers "ancestor of HEAD"
-	headErr  error
-	mbErr    error // when set, every MergeBase call fails
-	cfg      Config
-	mode     string
-	tool     string // effective external tool
-	findings bool   // result of the external review
-	log      *mockLogger
+	store     *session.PhasesStore
+	planPath  string
+	branch    string
+	head      string
+	base      string          // merge base of the base ref and HEAD
+	ancestor  map[string]bool // commits for which MergeBase answers "ancestor of HEAD"
+	headErr   error
+	branchErr error // when set, CurrentBranch fails
+	mbErr     error // when set, every MergeBase call fails
+	cfg       Config
+	mode      string
+	tool      string // effective external tool
+	findings  bool   // result of the external review
+	log       *mockLogger
 }
 
 func newFinishedWorld(t *testing.T) *finishedWorld {
@@ -54,7 +55,7 @@ func newFinishedWorld(t *testing.T) *finishedWorld {
 // finishedBranches is the BranchReader of a finishedWorld.
 type finishedBranches struct{ w *finishedWorld }
 
-func (b finishedBranches) CurrentBranch() (string, error) { return b.w.branch, nil }
+func (b finishedBranches) CurrentBranch() (string, error) { return b.w.branch, b.w.branchErr }
 
 func (b finishedBranches) MergeBase(ref string) (string, error) {
 	switch {
@@ -256,6 +257,11 @@ func TestFinishedPhases_StateChangesRunThePhaseAgain(t *testing.T) {
 			name:       "branch changed",
 			change:     func(w *finishedWorld) { w.branch = "other" },
 			wantReason: "branch changed",
+		},
+		{
+			name:       "branch unreadable",
+			change:     func(w *finishedWorld) { w.branchErr = errors.New("git failed") },
+			wantReason: "branch unreadable",
 		},
 		{
 			name:        "base ref changed",

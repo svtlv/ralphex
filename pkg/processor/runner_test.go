@@ -96,15 +96,19 @@ func (p testTaskPhase) ValidatePlanHasTasks() error {
 }
 
 type testReviewPhase struct {
-	firstFunc func(ctx context.Context) error
-	loopFunc  func(ctx context.Context, prefix string) error
+	firstFunc       func(ctx context.Context) error
+	firstUnfinished bool // the first pass ends with no error and not completed, like a timed-out session
+	loopFunc        func(ctx context.Context, prefix string) error
 }
 
-func (p testReviewPhase) First(ctx context.Context) error {
+func (p testReviewPhase) FirstOutcome(ctx context.Context) (bool, error) {
 	if p.firstFunc == nil {
-		return nil
+		return !p.firstUnfinished, nil
 	}
-	return p.firstFunc(ctx)
+	if err := p.firstFunc(ctx); err != nil {
+		return false, err
+	}
+	return !p.firstUnfinished, nil
 }
 
 func (p testReviewPhase) Loop(ctx context.Context, prefix string) error {
@@ -1788,6 +1792,7 @@ type restartRun struct {
 	tool               string // effective external tool of the fake, default codex
 	findings           bool   // the external review found issues
 	failAt             string // name of the phase whose fake returns an error
+	unfinishedFirst    bool   // the first review ends like a timed-out session: no error, not completed
 	unfinishedExternal bool   // the external review ends like a manual break: no error, not completed
 	unfinishedFinalize bool   // finalize returns no error and does not complete
 	noStore            bool   // the runner gets no phases store
@@ -1858,7 +1863,8 @@ func (w *restartWorld) run(o restartRun) restartResult {
 	}
 	r.phases.task = testTaskPhase{runFunc: func(context.Context) error { return rec(phase.FinishedTask) }}
 	r.phases.review = testReviewPhase{
-		firstFunc: func(context.Context) error { return rec(phase.FinishedFirstReview) },
+		firstFunc:       func(context.Context) error { return rec(phase.FinishedFirstReview) },
+		firstUnfinished: o.unfinishedFirst,
 		loopFunc: func(_ context.Context, prefix string) error {
 			if prefix != "" {
 				return rec(phase.FinishedPostExternalReview)
@@ -2117,6 +2123,24 @@ func TestRunner_Restart_ManualBreakInExternalReviewIsUnfinished(t *testing.T) {
 	assert.Equal(t, fullOrder, w.entryNames())
 }
 
+// a first review that timed out returns no error and is not recorded, and neither is any phase behind it:
+// the next run enters the first review again, while the finished task phase is still skipped.
+func TestRunner_Restart_TimedOutFirstReviewIsUnfinished(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+
+	first := w.run(restartRun{unfinishedFirst: true})
+
+	require.NoError(t, first.err)
+	assert.Equal(t, fullOrderNoFindings, first.calls, "the pipeline goes on after the soft skip")
+	assert.Equal(t, []string{phase.FinishedTask}, w.entryNames())
+
+	second := w.run(restartRun{})
+
+	require.NoError(t, second.err)
+	assert.Equal(t, fullOrderNoFindings[1:], second.calls)
+	assert.Equal(t, fullOrderNoFindings, w.entryNames())
+}
+
 // (k) a disabled finalize, an executor error and a FAILED signal leave finalize unrecorded, a clean one records it.
 func TestRunner_Restart_FinalizeRecording(t *testing.T) {
 	tests := []struct {
@@ -2204,6 +2228,24 @@ func TestRunner_Restart_FailingStoreStopsTheRun(t *testing.T) {
 	assert.Empty(t, second.calls, "no phase runs when the stale entries cannot be cut")
 	assert.Equal(t, []string{phase.FinishedTask, phase.FinishedFirstReview, phase.FinishedReviewLoop}, w.entryNames(),
 		"the failed run keeps the file as it was")
+}
+
+// the external review stops the run with its own error when the stale entries cannot be cut.
+func TestRunner_Restart_FailingCutStopsTheExternalReview(t *testing.T) {
+	w := newRestartWorld(t, ModeFull, false)
+	require.NoError(t, w.run(restartRun{}).err)
+	failing := &phasemocks.PhasesStoreMock{
+		ReadFunc:  w.store.Read,
+		WriteFunc: func(session.Phases) error { return errors.New("disk full") },
+		ClearFunc: func() error { return errors.New("disk full") },
+	}
+
+	// the external tool changed, so the external entry no longer matches and must be cut
+	second := w.run(restartRun{store: failing, tool: "custom"})
+
+	require.ErrorContains(t, second.err, "finished phases")
+	assert.Empty(t, second.calls, "the earlier phases are skipped and the external review stops before it runs")
+	assert.Equal(t, fullOrderNoFindings, w.entryNames(), "the failed run keeps the file as it was")
 }
 
 // (n) two plans with the same basename and the same content must not skip each other's phases.

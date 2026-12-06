@@ -1401,7 +1401,7 @@ Ralphex commits after each completed task. If execution fails, completed tasks a
 
 **What if ralphex is interrupted mid-execution?**
 
-Completed tasks are already committed to the feature branch. To resume, re-run `ralphex docs/plans/<plan>.md`. Ralphex detects completed tasks via `[x]` checkboxes in the plan and continues from the first incomplete task. For review sessions, simply restart. Reviews re-run from iteration 1, but fixes from previous iterations remain in the codebase. Before reusing a completed progress log, ralphex archives it under `.ralphex/progress/history/<stem>/`; the current log plus its nine newest completed archives are retained. Failed or interrupted runs keep appending to the canonical log with a restart separator.
+Completed tasks are already committed to the feature branch. To resume, re-run `ralphex docs/plans/<plan>.md`. Ralphex detects completed tasks via `[x]` checkboxes in the plan and continues from the first incomplete task. A restart of the same plan, mode, branch and executor skips the phases that the previous run finished (task, first review, review loop, external review, post-external review, finalize) and logs `skipping <phase>: finished in the previous run` for each one. A changed plan, branch, base ref, external tool or a rewritten HEAD runs the phases again. A phase that was interrupted starts again, but fixes from previous iterations remain in the codebase. Before reusing a completed progress log, ralphex archives it under `.ralphex/progress/history/<stem>/`; the current log plus its nine newest completed archives are retained. Failed or interrupted runs keep appending to the canonical log with a restart separator.
 
 **Can I adjust the plan or change direction while ralphex is running?**
 

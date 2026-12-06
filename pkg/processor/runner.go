@@ -145,7 +145,7 @@ type taskPlanValidator interface {
 }
 
 type reviewPhaseRunner interface {
-	First(ctx context.Context) error
+	FirstOutcome(ctx context.Context) (completed bool, err error)
 	Loop(ctx context.Context, prefix string) error
 }
 
@@ -483,7 +483,7 @@ func (r *Runner) runExternalAndPostReview(ctx context.Context) error {
 		return r.runFinalize(ctx)
 	}
 
-	err = r.runFinishable(ctx, phase.FinishedPostExternalReview, func() error {
+	err = r.runFinishable(ctx, phase.FinishedPostExternalReview, func() (bool, error) {
 		r.phaseHolder.Set(status.PhaseReview)
 
 		commitPrefix := "IMPORTANT: Before starting the review, run `git status`. " +
@@ -492,9 +492,9 @@ func (r *Runner) runExternalAndPostReview(ctx context.Context) error {
 			"`fix: address code review findings`\n" +
 			"Then continue with the sequence below.\n\n"
 		if loopErr := r.phases.review.Loop(ctx, commitPrefix); loopErr != nil {
-			return fmt.Errorf("post-external review loop: %w", loopErr)
+			return false, fmt.Errorf("post-external review loop: %w", loopErr)
 		}
-		return nil
+		return true, nil
 	})
 	if err != nil {
 		return err
@@ -522,39 +522,40 @@ func (r *Runner) runTasksOnly(ctx context.Context) error {
 
 // runTask runs the task phase unless the previous run finished it.
 func (r *Runner) runTask(ctx context.Context) error {
-	return r.runFinishable(ctx, phase.FinishedTask, func() error {
+	return r.runFinishable(ctx, phase.FinishedTask, func() (bool, error) {
 		r.phaseHolder.Set(status.PhaseTask)
 		r.log.PrintRaw("starting task execution phase\n")
 
 		if err := r.phases.task.Run(ctx); err != nil {
 			if errors.Is(err, ErrUserAborted) {
 				r.log.Print("task phase aborted by user")
-				return ErrUserAborted
+				return false, ErrUserAborted
 			}
-			return fmt.Errorf("task phase: %w", err)
+			return false, fmt.Errorf("task phase: %w", err)
 		}
-		return nil
+		return true, nil
 	})
 }
 
 // runInternalReview runs the first review pass and the review loop before external review, each
 // unless the previous run finished it.
 func (r *Runner) runInternalReview(ctx context.Context) error {
-	err := r.runFinishable(ctx, phase.FinishedFirstReview, func() error {
-		if err := r.phases.review.First(ctx); err != nil {
-			return fmt.Errorf("first review: %w", err)
+	err := r.runFinishable(ctx, phase.FinishedFirstReview, func() (bool, error) {
+		completed, err := r.phases.review.FirstOutcome(ctx)
+		if err != nil {
+			return false, fmt.Errorf("first review: %w", err)
 		}
-		return nil
+		return completed, nil
 	})
 	if err != nil {
 		return err
 	}
 
-	return r.runFinishable(ctx, phase.FinishedReviewLoop, func() error {
+	return r.runFinishable(ctx, phase.FinishedReviewLoop, func() (bool, error) {
 		if err := r.phases.review.Loop(ctx, ""); err != nil {
-			return fmt.Errorf("pre-external review loop: %w", err)
+			return false, fmt.Errorf("pre-external review loop: %w", err)
 		}
-		return nil
+		return true, nil
 	})
 }
 
@@ -608,10 +609,11 @@ func (r *Runner) runFinalize(ctx context.Context) error {
 	return nil
 }
 
-// runFinishable runs a phase that has no completion result of its own: a nil error from run means it
-// finished. a phase that the previous run finished is skipped. a failed cut of the stale entries stops
-// the run before the phase, because an old entry left on disk could skip a phase that must run.
-func (r *Runner) runFinishable(ctx context.Context, name string, run func() error) error {
+// runFinishable runs a phase that reports no outcome beyond completed: a nil error with completed true
+// means it finished, and a nil error with completed false (a soft skip such as a timed-out first review)
+// leaves it unrecorded. a phase that the previous run finished is skipped. a failed cut of the stale
+// entries stops the run before the phase, because an old entry left on disk could skip a phase that must run.
+func (r *Runner) runFinishable(ctx context.Context, name string, run func() (completed bool, err error)) error {
 	_, skipped, err := r.finished.Skip(name)
 	if err != nil {
 		return fmt.Errorf("finished phases: %w", err)
@@ -619,10 +621,15 @@ func (r *Runner) runFinishable(ctx context.Context, name string, run func() erro
 	if skipped {
 		return nil
 	}
-	if err := run(); err != nil {
+	completed, err := run()
+	if err != nil {
 		return err
 	}
-	r.recordFinished(ctx, name)
+	if completed {
+		r.recordFinished(ctx, name)
+	} else {
+		r.finished.Unfinished()
+	}
 	return nil
 }
 

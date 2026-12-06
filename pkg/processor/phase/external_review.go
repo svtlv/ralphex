@@ -144,6 +144,7 @@ func (p *ExternalReviewPhase) runLoop(ctx context.Context, tool string) (Externa
 
 	var claudeResponse string
 	firstCompleted := false
+	reachedVerdict := false // some iteration ended without a timeout
 	stalemate := newStalemateState(p.cfg, p.log)
 
 loop:
@@ -165,6 +166,9 @@ loop:
 		if result.firstCompleted {
 			firstCompleted = true
 			claudeResponse = result.claudeResponse
+		}
+		if result.action != externalReviewRetry {
+			reachedVerdict = true
 		}
 		if result.hadFindings {
 			outcome.HadFindings = true
@@ -195,7 +199,8 @@ loop:
 	}
 
 	p.log.Print("max %s iterations reached, continuing to next phase...", tool)
-	outcome.Completed = true
+	// a loop that only timed out never reviewed anything, so a restart must run it again
+	outcome.Completed = reachedVerdict
 	return outcome, nil
 }
 

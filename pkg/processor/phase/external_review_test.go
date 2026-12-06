@@ -3,9 +3,11 @@ package phase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -366,6 +368,57 @@ func TestExternalReviewPhaseTimeoutRetriesNextIteration(t *testing.T) {
 			assertLogContains(t, log, "session timed out, retrying on next iteration")
 		})
 	}
+}
+
+func TestExternalReviewPhaseOutcomeNotCompletedWhenEveryIterationTimesOut(t *testing.T) {
+	log := newMockLogger("progress.txt")
+	phase, _ := externalReviewPhaseFromRunner(t, externalReviewPhaseTestOpts{
+		cfg: Config{MaxIterations: 50, MaxExternalIterations: 2, CodexEnabled: true, AppConfig: testAppConfig(t)}, log: log,
+	})
+	phase.policy = newScriptedTestPolicy(log,
+		ExecutionResult{TimedOut: true},
+		ExecutionResult{Result: executor.Result{Output: "found issue"}},
+		ExecutionResult{TimedOut: true},
+	)
+
+	outcome, err := phase.Run(t.Context())
+
+	require.NoError(t, err)
+	assert.False(t, outcome.Completed, "a review that only timed out never ran, so a restart must run it again")
+	assert.False(t, outcome.HadFindings)
+	assertLogContains(t, log, "iterations reached, continuing to next phase")
+}
+
+// waitSleepPolicy blocks Sleep until the context ends, so a break always lands in the sleep.
+type waitSleepPolicy struct{ *testPolicy }
+
+func (waitSleepPolicy) Sleep(ctx context.Context, _ time.Duration) error {
+	<-ctx.Done()
+	return fmt.Errorf("sleep interrupted: %w", ctx.Err())
+}
+
+func TestExternalReviewPhaseBreakDuringSleepIsNotCompleted(t *testing.T) {
+	breakCh := make(chan struct{}, 1)
+	log := newMockLogger("progress.txt")
+	external := &executorMock{RunFunc: func(_ context.Context, _ string) executor.Result {
+		breakCh <- struct{}{}
+		return executor.Result{Output: "found issue"}
+	}}
+	phase, _ := externalReviewPhaseFromRunner(t, externalReviewPhaseTestOpts{
+		cfg: Config{MaxIterations: 50, CodexEnabled: true, AppConfig: testAppConfig(t)}, external: external, log: log,
+	})
+	phase.breaks.deps.BreakCh = breakCh
+	phase.policy = waitSleepPolicy{newScriptedTestPolicy(log,
+		ExecutionResult{Result: executor.Result{Output: "found issue"}},
+		ExecutionResult{Result: executor.Result{Output: "fixed"}},
+	)}
+
+	outcome, err := phase.Run(t.Context())
+
+	require.NoError(t, err)
+	assert.False(t, outcome.Completed, "a manual break in the sleep must not count as a finished review")
+	assert.True(t, outcome.HadFindings)
+	assertLogContains(t, log, "manual break requested")
 }
 
 func TestExternalReviewPhaseTimeoutSkipsStalemate(t *testing.T) {
