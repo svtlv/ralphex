@@ -147,11 +147,11 @@ The story also removes the old `commandBaseName` copy in `pkg/executor` and uses
 **Files:**
 - Modify: `CLAUDE.md`
 
-- [ ] in the "Review-round session resume" pattern of `CLAUDE.md`, replace the statements that are now false: the id is no longer memory only for review rounds (the record file holds it), the missing-session fallback is no longer silent (it logs the third line), `reviewRound` is now `sessionRound`; describe the step keys (`first-pass`, `loop`, `loop-post-external`) and the `Done()` points in two or three sentences
-- [ ] in the "Session record store" and "Session start report" patterns, replace "No phase writes or reads the record yet" and "No phase sets `OnStart` yet" with the review phase fact
-- [ ] in the "Session record store" pattern, remove the sentence that says `pkg/executor` keeps its own `commandBaseName` copy until Story 3 switches it to `execx.BaseName`; the switch is done
-- [ ] leave the full rewrite for all phases, `llms.txt` and `README.md` to Story 6; do not touch `CHANGELOG`
-- [ ] run `make test` once more after the edit
+- [x] in the "Review-round session resume" pattern of `CLAUDE.md`, replace the statements that are now false: the id is no longer memory only for review rounds (the record file holds it), the missing-session fallback is no longer silent (it logs the third line), `reviewRound` is now `sessionRound`; describe the step keys (`first-pass`, `loop`, `loop-post-external`) and the `Done()` points in two or three sentences
+- [x] in the "Session record store" and "Session start report" patterns, replace "No phase writes or reads the record yet" and "No phase sets `OnStart` yet" with the review phase fact
+- [x] in the "Session record store" pattern, remove the sentence that says `pkg/executor` keeps its own `commandBaseName` copy until Story 3 switches it to `execx.BaseName`; the switch is done
+- [x] leave the full rewrite for all phases, `llms.txt` and `README.md` to Story 6; do not touch `CHANGELOG`
+- [x] run `make test` once more after the edit
 
 ## Post-Completion
 
