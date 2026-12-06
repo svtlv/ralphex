@@ -16,8 +16,8 @@
 | 3 | Shared session round with persistence, review phases | 1, 2 | done | `docs/plans/20261206-shared-session-round-persistence-review.md` | `feature/persistent-session-resume-3-shared-session-round-with-persistence-re` | [#19](https://github.com/svtlv/ralphex/pull/19) |
 | 4 | Task iteration resume | 3 | done | `docs/plans/20261206-task-iteration-resume.md` | `feature/persistent-session-resume-4-task-iteration-resume` | [#20](https://github.com/svtlv/ralphex/pull/20) |
 | 5 | Plan creation, external review and finalize resume | 3 | running | `docs/plans/20261206-plan-creation-external-review-finalize-resume.md` | `feature/persistent-session-resume-5-plan-creation-external-review-and-finali` | — |
-| 6 | Documentation | 4, 5, 7 | queued | — | — | — |
-| 7 | Skip finished phases on restart | 3 | running | `docs/plans/20261206-skip-finished-phases-on-restart.md` | `feature/persistent-session-resume-7-skip-finished-phases-on-restart` | — |
+| 6 | Documentation | 4, 5, 7 | blocked | — | — | — |
+| 7 | Skip finished phases on restart | 3 | done | `docs/plans/20261206-skip-finished-phases-on-restart.md` | `feature/persistent-session-resume-7-skip-finished-phases-on-restart` | [#21](https://github.com/svtlv/ralphex/pull/21) |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
