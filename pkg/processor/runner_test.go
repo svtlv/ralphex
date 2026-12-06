@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -1102,15 +1103,73 @@ func TestRunner_SetRepoState_StoresInDeps(t *testing.T) {
 	assert.Equal(t, "/repo", r.deps.RepoState.Root())
 }
 
+func TestRunner_SetSessionStore_StoresInDeps(t *testing.T) {
+	cfg := Config{Mode: ModeReview, MaxIterations: 5, AppConfig: testAppConfig(t)}
+	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
+	require.NotNil(t, r.deps)
+	assert.Nil(t, r.deps.Sessions)
+
+	store := &phasemocks.SessionStoreMock{ClearFunc: func() error { return nil }}
+	r.SetSessionStore(store)
+
+	require.NotNil(t, r.deps.Sessions)
+	require.NoError(t, r.deps.Sessions.Clear())
+	assert.Len(t, store.ClearCalls(), 1)
+}
+
+// branchReaderFunc adapts a function to phase.BranchReader.
+type branchReaderFunc func() (string, error)
+
+func (f branchReaderFunc) CurrentBranch() (string, error) { return f() }
+
+func TestRunner_SetBranchReader_StoresInDeps(t *testing.T) {
+	cfg := Config{Mode: ModeReview, MaxIterations: 5, AppConfig: testAppConfig(t)}
+	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
+	require.NotNil(t, r.deps)
+	assert.Nil(t, r.deps.Branch)
+
+	r.SetBranchReader(branchReaderFunc(func() (string, error) { return "feature", nil }))
+
+	require.NotNil(t, r.deps.Branch)
+	branch, err := r.deps.Branch.CurrentBranch()
+	require.NoError(t, err)
+	assert.Equal(t, "feature", branch)
+}
+
 func TestRunner_Setters_NilDeps(t *testing.T) {
 	r := &Runner{}
 
 	r.SetPlanFinder(&phasemocks.PlanFinderMock{})
 	r.SetRepoState(&phasemocks.RepoStateReaderMock{})
+	r.SetSessionStore(&phasemocks.SessionStoreMock{})
+	r.SetBranchReader(branchReaderFunc(func() (string, error) { return "", nil }))
 
 	require.NotNil(t, r.deps)
 	assert.NotNil(t, r.deps.PlanFinder)
 	assert.NotNil(t, r.deps.RepoState)
+	assert.NotNil(t, r.deps.Sessions)
+	assert.NotNil(t, r.deps.Branch)
+}
+
+// the setters run after NewWithExecutors built the phases, so the review phase must share the
+// runner's Deps pointer and get the plan locator. the phase fields are unexported, so the test
+// reads them through reflection (Value.Pointer and IsNil work on unexported fields).
+func TestNewWithExecutors_PassesDepsAndLocatorToReviewPhase(t *testing.T) {
+	cfg := Config{Mode: ModeReview, PlanFile: "docs/plans/p.md", MaxIterations: 5, AppConfig: testAppConfig(t)}
+	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
+
+	review, ok := r.phases.review.(*phase.ReviewPhase)
+	require.True(t, ok, "review phase is %T", r.phases.review)
+	fields := reflect.ValueOf(review).Elem()
+
+	depsField := fields.FieldByName("deps")
+	require.True(t, depsField.IsValid())
+	assert.Equal(t, reflect.ValueOf(r.deps).Pointer(), depsField.Pointer(), "review phase must share the runner deps")
+
+	locatorField := fields.FieldByName("locator")
+	require.True(t, locatorField.IsValid())
+	require.False(t, locatorField.IsNil(), "review phase must get the plan locator")
+	assert.Equal(t, reflect.TypeOf(newPlanLocator(cfg)), locatorField.Elem().Type())
 }
 
 func TestRunner_SetPauseHandler_ReachesConcreteTaskPhase(t *testing.T) {

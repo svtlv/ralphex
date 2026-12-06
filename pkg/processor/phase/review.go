@@ -19,6 +19,8 @@ type ReviewPhase struct {
 	git            *GitState
 	phaseHolder    *status.PhaseHolder
 	iterationDelay time.Duration
+	deps           *Deps
+	locator        Locator
 }
 
 // ReviewPhaseOpts contains dependencies for ReviewPhase.
@@ -31,6 +33,8 @@ type ReviewPhaseOpts struct {
 	Git            *GitState
 	PhaseHolder    *status.PhaseHolder
 	IterationDelay time.Duration
+	Deps           *Deps   // late-bound shared deps, the session store and branch reader come from here
+	Locator        Locator // resolves the plan file whose hash a session record keeps
 }
 
 // NewReviewPhase creates an internal review phase engine.
@@ -38,7 +42,7 @@ func NewReviewPhase(opts ReviewPhaseOpts) *ReviewPhase {
 	return &ReviewPhase{
 		cfg: opts.Cfg, log: opts.Log, exec: opts.Exec, policy: opts.Policy,
 		prompts: opts.Prompts, git: opts.Git, phaseHolder: opts.PhaseHolder,
-		iterationDelay: opts.IterationDelay,
+		iterationDelay: opts.IterationDelay, deps: opts.Deps, locator: opts.Locator,
 	}
 }
 

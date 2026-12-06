@@ -26,6 +26,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/plan"
 	"github.com/svtlv/ralphex/pkg/processor"
 	"github.com/svtlv/ralphex/pkg/progress"
+	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 	"github.com/svtlv/ralphex/pkg/web"
 )
@@ -1111,6 +1112,9 @@ func createRunner(req executePlanRequest, o opts, log processor.Logger, holder *
 	}, log, holder)
 	if req.GitSvc != nil {
 		r.SetGitChecker(req.GitSvc)
+		// the run holds the progress file lock, so the store needs no locking of its own
+		r.SetSessionStore(session.NewStore(log.Path()))
+		r.SetBranchReader(req.GitSvc)
 	}
 	return r
 }

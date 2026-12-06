@@ -98,6 +98,12 @@ type SessionStore interface {
 	Clear() error
 }
 
+// BranchReader reports the current branch. the session round compares it with the branch of a
+// stored session record. *git.Service satisfies it.
+type BranchReader interface {
+	CurrentBranch() (string, error)
+}
+
 // Logger records plain phase progress messages.
 type Logger interface {
 	Print(format string, args ...any)
@@ -174,6 +180,8 @@ type Deps struct {
 	PauseHandler   func(ctx context.Context) bool
 	PlanFinder     PlanFinder
 	RepoState      RepoStateReader
+	Sessions       SessionStore
+	Branch         BranchReader
 }
 
 // ExecutionResult is the execution output plus phase-level timeout metadata.

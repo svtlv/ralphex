@@ -12,6 +12,7 @@ import (
 
 	"github.com/svtlv/ralphex/pkg/config"
 	"github.com/svtlv/ralphex/pkg/executor"
+	"github.com/svtlv/ralphex/pkg/processor/phase/mocks"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -39,6 +40,21 @@ func reviewPhaseFromRunner(t *testing.T, opts reviewPhaseTestOpts) (*reviewPhase
 	phase, ok := r.phases.review.(*reviewPhase)
 	require.True(t, ok)
 	return phase, opts.log
+}
+
+func TestNewReviewPhase_KeepsDepsAndLocator(t *testing.T) {
+	deps := &Deps{}
+	locator := testLocator{path: "docs/plans/p.md"}
+
+	p := NewReviewPhase(ReviewPhaseOpts{Deps: deps, Locator: locator})
+
+	assert.Same(t, deps, p.deps)
+	assert.Equal(t, locator, p.locator)
+
+	// the deps are late bound: a setter that runs after construction reaches the phase
+	deps.Sessions = &mocks.SessionStoreMock{}
+	deps.Branch = branchFunc(func() (string, error) { return "feature", nil })
+	assert.NotNil(t, newRoundStore(p.cfg, p.deps, p.locator, "first-pass"))
 }
 
 func TestReviewPhase_First_FailedSignal(t *testing.T) {

@@ -2,7 +2,11 @@ package phase
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 	"time"
 
@@ -38,6 +42,63 @@ type roundStore struct {
 	// cannot be read: Record.Mismatch treats two empty values as a match, so an unreadable value must
 	// never reach the record or a comparison.
 	fingerprint func() (planHash, branch string, err error)
+}
+
+// newRoundStore builds the roundStore of one phase step. it returns nil, which keeps persistence
+// off, when the shared deps, the session store or the branch reader is missing. the deps are late
+// bound, so a phase calls this each time it creates a round, after the runner setters ran.
+// the plan hash is read from the plan file at the path the locator reports (an empty path gives an
+// empty hash, a locator that is nil means no plan), and the branch comes from the branch reader.
+// both are read on every fingerprint call, so a change between two sessions is seen.
+func newRoundStore(cfg Config, deps *Deps, locator Locator, step string) *roundStore {
+	if deps == nil || deps.Sessions == nil || deps.Branch == nil {
+		return nil
+	}
+	planPath := func() string {
+		if locator == nil {
+			return ""
+		}
+		return locator.Path()
+	}
+	branches := deps.Branch
+	execName := cfg.executorName()
+	command := ""
+	if cfg.AppConfig != nil {
+		command = cfg.AppConfig.ClaudeCommand
+		if cfg.isCodexExecutor() {
+			command = cfg.AppConfig.CodexCommand
+		}
+	}
+	return &roundStore{
+		store: deps.Sessions, step: step, executor: execName,
+		command: session.CommandName(command, execName), planFile: planPath(),
+		fingerprint: func() (string, string, error) {
+			hash, err := planFileHash(planPath())
+			if err != nil {
+				return "", "", err
+			}
+			branch, err := branches.CurrentBranch()
+			if err != nil {
+				return "", "", fmt.Errorf("read branch: %w", err)
+			}
+			return hash, branch, nil
+		},
+	}
+}
+
+// planFileHash returns "sha256:<hex>" of the plan file content. an empty path gives an empty hash,
+// because a run without a plan file has nothing to hash. a configured path that cannot be read is
+// an error, so that an unreadable plan never looks like "no plan".
+func planFileHash(path string) (string, error) {
+	if path == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(path) //nolint:gosec // plan path comes from the user's own selection
+	if err != nil {
+		return "", fmt.Errorf("read plan file: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	return "sha256:" + hex.EncodeToString(sum[:]), nil
 }
 
 // roundOption changes an optional part of a sessionRound.

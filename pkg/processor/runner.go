@@ -219,7 +219,7 @@ func NewWithExecutors(cfg Config, log Logger, execs Executors, holder *status.Ph
 	})
 	reviewPhase := phase.NewReviewPhase(phase.ReviewPhaseOpts{
 		Cfg: phaseCfg, Log: log, Exec: review, Policy: policy, Prompts: prompts,
-		Git: git, PhaseHolder: holder, IterationDelay: iterDelay,
+		Git: git, PhaseHolder: holder, IterationDelay: iterDelay, Deps: deps, Locator: locator,
 	})
 	externalPhase := phase.NewExternalReviewPhase(phase.ExternalReviewPhaseOpts{
 		Cfg: phaseCfg, Log: log, External: execs.External, Custom: execs.Custom, Review: review,
@@ -273,6 +273,23 @@ func (r *Runner) SetPlanFinder(f phase.PlanFinder) {
 		r.deps = &phase.Deps{}
 	}
 	r.deps.PlanFinder = f
+}
+
+// SetSessionStore sets the store that keeps the session record beside the progress file,
+// so a restarted run can resume an interrupted session.
+func (r *Runner) SetSessionStore(s phase.SessionStore) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.Sessions = s
+}
+
+// SetBranchReader sets the reader of the current branch, which a session record is matched against.
+func (r *Runner) SetBranchReader(b phase.BranchReader) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.Branch = b
 }
 
 // SetRepoState sets the repository state reader used by the plan review read-only guard.

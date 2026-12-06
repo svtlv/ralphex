@@ -601,6 +601,28 @@ func TestCreateRunner(t *testing.T) {
 		assert.NotNil(t, runner)
 	})
 
+	t.Run("with_git_service_creates_runner_without_panic", func(t *testing.T) {
+		dir := setupTestRepo(t)
+		oldWd, wdErr := os.Getwd()
+		require.NoError(t, wdErr)
+		require.NoError(t, os.Chdir(dir))
+		t.Cleanup(func() { _ = os.Chdir(oldWd) })
+
+		gitSvc, err := git.NewService(dir, testColors().Info())
+		require.NoError(t, err)
+		holder := &status.PhaseHolder{}
+		log, err := progress.NewLogger(progress.Config{Mode: "review", Branch: "master", NoColor: true}, testColors(), holder)
+		require.NoError(t, err)
+		defer log.Close()
+
+		req := executePlanRequest{Mode: processor.ModeReview, Config: &config.Config{}, DefaultBranch: "master", GitSvc: gitSvc}
+		runner := createRunner(req, opts{MaxIterations: 5}, log, holder)
+
+		// createRunner cannot read the runner deps back, so this covers the wiring path for a run with a
+		// git service. that the review phase uses the store is tested in pkg/processor and pkg/processor/phase.
+		assert.NotNil(t, runner)
+	})
+
 	t.Run("codex_only_mode_creates_runner_without_panic", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		oldWd, wdErr := os.Getwd()

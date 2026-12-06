@@ -3,6 +3,7 @@ package phase
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
+	"github.com/svtlv/ralphex/pkg/config"
 	"github.com/svtlv/ralphex/pkg/executor"
 	"github.com/svtlv/ralphex/pkg/processor/phase/mocks"
 	"github.com/svtlv/ralphex/pkg/session"
@@ -1250,4 +1252,183 @@ func TestSessionRound_StoreFailuresOnlyWarn(t *testing.T) {
 			assertNoSessionID(t, log, idA, idB)
 		})
 	}
+}
+
+// branchFunc adapts a function to BranchReader.
+type branchFunc func() (string, error)
+
+func (f branchFunc) CurrentBranch() (string, error) { return f() }
+
+// pathFunc adapts a function to Locator, so a test can change the plan path between calls.
+type pathFunc func() string
+
+func (f pathFunc) Path() string { return f() }
+
+func TestNewRoundStore_ReturnsNilWithoutItsParts(t *testing.T) {
+	branch := branchFunc(func() (string, error) { return "feature", nil })
+	tests := []struct {
+		name string
+		deps *Deps
+	}{
+		{name: "nil deps", deps: nil},
+		{name: "empty deps", deps: &Deps{}},
+		{name: "no session store", deps: &Deps{Branch: branch}},
+		{name: "no branch reader", deps: &Deps{Sessions: &mocks.SessionStoreMock{}}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Nil(t, newRoundStore(Config{}, tc.deps, testLocator{}, "first-pass"))
+		})
+	}
+}
+
+func TestNewRoundStore_BuildsIdentityAndFingerprint(t *testing.T) {
+	planPath := filepath.Join(t.TempDir(), "plan.md")
+	require.NoError(t, os.WriteFile(planPath, []byte("# plan\n"), 0o600))
+	wantHash := "sha256:" + fmt.Sprintf("%x", sha256.Sum256([]byte("# plan\n")))
+	missingPlan := filepath.Join(t.TempDir(), "missing.md")
+	errBranch := errors.New("detached")
+
+	tests := []struct {
+		name        string
+		cfg         Config
+		locator     Locator
+		branch      func() (string, error)
+		wantExec    string
+		wantCommand string
+		wantPlan    string // planFile of the store
+		wantHash    string
+		wantBranch  string
+		wantErr     string
+	}{
+		{
+			name: "claude without app config", locator: testLocator{path: planPath},
+			branch:   func() (string, error) { return "feature", nil },
+			wantExec: "claude", wantCommand: "claude", wantPlan: planPath, wantHash: wantHash, wantBranch: "feature",
+		},
+		{
+			name: "claude command with wrapper path", cfg: Config{AppConfig: &config.Config{ClaudeCommand: "/opt/bin/Codex-As-Claude.sh"}},
+			locator: testLocator{path: planPath}, branch: func() (string, error) { return "feature", nil },
+			wantExec: "claude", wantCommand: "codex-as-claude.sh", wantPlan: planPath, wantHash: wantHash, wantBranch: "feature",
+		},
+		{
+			name: "windows command path", cfg: Config{AppConfig: &config.Config{ClaudeCommand: `C:\Tools\Claude.CMD`}},
+			locator: testLocator{path: planPath}, branch: func() (string, error) { return "main", nil },
+			wantExec: "claude", wantCommand: "claude", wantPlan: planPath, wantHash: wantHash, wantBranch: "main",
+		},
+		{
+			name: "empty claude command falls back to the executor name", cfg: Config{AppConfig: &config.Config{}},
+			locator: testLocator{path: planPath}, branch: func() (string, error) { return "main", nil },
+			wantExec: "claude", wantCommand: "claude", wantPlan: planPath, wantHash: wantHash, wantBranch: "main",
+		},
+		{
+			name: "codex uses the codex command", locator: testLocator{path: planPath},
+			cfg: Config{AppConfig: &config.Config{
+				Executor: config.ExecutorCodex, ClaudeCommand: "claude", CodexCommand: "/usr/local/bin/codex-agrouter.sh",
+			}},
+			branch:   func() (string, error) { return "feature", nil },
+			wantExec: "codex", wantCommand: "codex-agrouter.sh", wantPlan: planPath, wantHash: wantHash, wantBranch: "feature",
+		},
+		{
+			name: "codex without a command", cfg: Config{AppConfig: &config.Config{Executor: config.ExecutorCodex, ClaudeCommand: "claude"}},
+			locator: testLocator{path: planPath}, branch: func() (string, error) { return "feature", nil },
+			wantExec: "codex", wantCommand: "codex", wantPlan: planPath, wantHash: wantHash, wantBranch: "feature",
+		},
+		{
+			name: "empty plan path gives an empty hash", locator: testLocator{},
+			branch:   func() (string, error) { return "feature", nil },
+			wantExec: "claude", wantCommand: "claude", wantPlan: "", wantHash: "", wantBranch: "feature",
+		},
+		{
+			name: "nil locator gives an empty hash", locator: nil,
+			branch:   func() (string, error) { return "feature", nil },
+			wantExec: "claude", wantCommand: "claude", wantPlan: "", wantHash: "", wantBranch: "feature",
+		},
+		{
+			name: "configured plan that cannot be read is an error", locator: testLocator{path: missingPlan},
+			branch:   func() (string, error) { return "feature", nil },
+			wantExec: "claude", wantCommand: "claude", wantPlan: missingPlan, wantErr: "read plan file",
+		},
+		{
+			name: "branch read error is an error", locator: testLocator{path: planPath},
+			branch:   func() (string, error) { return "", errBranch },
+			wantExec: "claude", wantCommand: "claude", wantPlan: planPath, wantErr: "read branch",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := &mocks.SessionStoreMock{}
+			deps := &Deps{Sessions: store, Branch: branchFunc(tc.branch)}
+
+			rs := newRoundStore(tc.cfg, deps, tc.locator, "loop-post-external")
+
+			require.NotNil(t, rs)
+			assert.Same(t, store, rs.store)
+			assert.Equal(t, "loop-post-external", rs.step)
+			assert.Equal(t, tc.wantExec, rs.executor)
+			assert.Equal(t, tc.wantCommand, rs.command)
+			assert.Equal(t, tc.wantPlan, rs.planFile)
+			hash, branch, err := rs.fingerprint()
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				assert.Empty(t, hash)
+				assert.Empty(t, branch)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.wantHash, hash)
+			assert.Equal(t, tc.wantBranch, branch)
+		})
+	}
+}
+
+func TestNewRoundStore_FingerprintReadsAgainOnEveryCall(t *testing.T) {
+	dir := t.TempDir()
+	planA, planB := filepath.Join(dir, "a.md"), filepath.Join(dir, "b.md")
+	require.NoError(t, os.WriteFile(planA, []byte("one"), 0o600))
+	require.NoError(t, os.WriteFile(planB, []byte("two"), 0o600))
+	current, branch := planA, "feature"
+	deps := &Deps{
+		Sessions: &mocks.SessionStoreMock{},
+		Branch:   branchFunc(func() (string, error) { return branch, nil }),
+	}
+	rs := newRoundStore(Config{}, deps, pathFunc(func() string { return current }), "first-pass")
+	require.NotNil(t, rs)
+
+	hashA, branchA, err := rs.fingerprint()
+	require.NoError(t, err)
+
+	// the plan content changes, then the path the locator reports changes, then the branch changes
+	require.NoError(t, os.WriteFile(planA, []byte("one edited"), 0o600))
+	hashEdited, _, err := rs.fingerprint()
+	require.NoError(t, err)
+	current = planB
+	hashB, _, err := rs.fingerprint()
+	require.NoError(t, err)
+	branch = "other"
+	_, branchOther, err := rs.fingerprint()
+	require.NoError(t, err)
+
+	assert.NotEqual(t, hashA, hashEdited)
+	assert.NotEqual(t, hashEdited, hashB)
+	assert.Equal(t, "feature", branchA)
+	assert.Equal(t, "other", branchOther)
+}
+
+func TestPlanFileHash(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "plan.md")
+	require.NoError(t, os.WriteFile(path, []byte("abc"), 0o600))
+
+	hash, err := planFileHash(path)
+	require.NoError(t, err)
+	// sha256("abc")
+	assert.Equal(t, "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", hash)
+
+	hash, err = planFileHash("")
+	require.NoError(t, err)
+	assert.Empty(t, hash)
+
+	_, err = planFileHash(filepath.Join(dir, "missing.md"))
+	require.ErrorIs(t, err, os.ErrNotExist)
 }
