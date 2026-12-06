@@ -20,7 +20,7 @@ The main change that a user can see: under the codex executor, a `codex_command`
   - `pkg/config/defaults/config`: `codex_command` comment
   - `pkg/processor/phase/phase.go`: comment on `SessionExecutor`
   - `CLAUDE.md`, `llms.txt`, `README.md`, `docs/custom-providers.md`, `docs/backlog/session-ids-lost-on-process-restart.md`
-  - `docs/backlog/20261203-codex-rollout-ignores-codex-home.md` (new item), `docs/backlog/README.md`
+  - `docs/backlog/codex-rollout-ignores-codex-home.md` (new item), `docs/backlog/README.md`
 - Related patterns: table-driven tests with testify, `mocks.CommandRunnerMock` for claude, `mockCodexRunner` for codex, `stderrStreamOpts` for per-run stderr inputs.
 - Dependencies: none. Story 1 runs in parallel and this plan does not need it.
 - `buildArgs` already puts `resume <id> -` after all options. It needs no change.

@@ -2249,6 +2249,24 @@ func TestCodexExecutor_processStderr_untrustedBannerSendsNoID(t *testing.T) {
 	}
 }
 
+// a slow start callback holds the stderr reader, so the lines after the banner are handled only when it
+// returns. they must still reach the error tail and the live pattern scan.
+func TestCodexExecutor_processStderr_slowOnStartKeepsLaterLines(t *testing.T) {
+	e := &CodexExecutor{ErrorPatterns: []string{"boom"}}
+	released := false
+	res := e.processStderr(context.Background(), strings.NewReader(codexBanner()+"ERROR: boom happened\n"), stderrStreamOpts{
+		onStart: func(string) {
+			time.Sleep(50 * time.Millisecond)
+			released = true
+		},
+	})
+
+	assert.True(t, released)
+	assert.Equal(t, resumeTestSessionID, res.sessionID)
+	assert.Equal(t, "boom", res.errorMatch)
+	assert.Contains(t, res.lastLines, "ERROR: boom happened")
+}
+
 // a failed codex resume of an unknown thread must surface the missing-session text in the error,
 // because the review round fallback matches on it. the error pattern list must not swallow it.
 func TestCodexExecutor_RunSession_MissingSessionReachesError(t *testing.T) {
@@ -2447,24 +2465,9 @@ func TestCodexExecutor_RunSession_startReport(t *testing.T) {
 }
 
 func TestCodexExecutor_CanResume(t *testing.T) {
-	tests := []struct {
-		command string
-		want    bool
-	}{
-		{command: "", want: true},
-		{command: "codex", want: true},
-		{command: "/usr/local/bin/codex", want: true},
-		{command: `C:\Users\me\.codex\bin\codex.exe`, want: true},
-		{command: "CODEX.EXE", want: true},
-		{command: ".ralphex/scripts/codex-agrouter.sh", want: true},
-		{command: "scripts/codex-as-claude/codex-as-claude.sh", want: true},
-		{command: "agrouter", want: true},
-		{command: "my-codex", want: true},
-	}
-	for _, tc := range tests {
-		t.Run(tc.command, func(t *testing.T) {
-			e := &CodexExecutor{Command: tc.command}
-			assert.Equal(t, tc.want, e.CanResume())
+	for _, command := range []string{"", "codex", ".ralphex/scripts/codex-agrouter.sh", "scripts/codex-as-claude/codex-as-claude.sh"} {
+		t.Run(command, func(t *testing.T) {
+			assert.True(t, (&CodexExecutor{Command: command}).CanResume(), "every codex_command can resume")
 		})
 	}
 }

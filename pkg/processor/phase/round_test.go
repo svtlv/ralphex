@@ -183,6 +183,8 @@ func TestReviewRound_CodexWrapperResume(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
 			t.Setenv("HOME", dir)
+			t.Setenv("USERPROFILE", dir)
+			t.Setenv("RALPHEX_DOCKER", "")
 			argsFile := filepath.Join(dir, "args")
 			t.Setenv("WRAPPER_ARGS_FILE", argsFile)
 			wrapper := filepath.Join(dir, "codex-wrapper.sh")
