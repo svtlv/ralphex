@@ -1,6 +1,7 @@
 package phase
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -18,6 +19,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/executor"
 	"github.com/svtlv/ralphex/pkg/plan"
 	"github.com/svtlv/ralphex/pkg/processor/phase/mocks"
+	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -414,18 +416,30 @@ func (w *memTaskWorld) phase(exec Executor, scripted ...ExecutionResult) *TaskPh
 // edit replaces text in the plan file, like a session that ticks a box or a user who edits the plan.
 func (w *memTaskWorld) edit(oldText, newText string) {
 	w.t.Helper()
-	data, err := os.ReadFile(w.planFile)
-	require.NoError(w.t, err)
-	require.Contains(w.t, string(data), oldText)
-	require.NoError(w.t, os.WriteFile(w.planFile, []byte(strings.Replace(string(data), oldText, newText, 1)), 0o600))
+	editPlanFile(w.t, w.planFile, oldText, newText)
 }
 
 // tickAll ticks every open box of the plan, like a session that finishes all its work.
 func (w *memTaskWorld) tickAll() {
 	w.t.Helper()
-	data, err := os.ReadFile(w.planFile)
-	require.NoError(w.t, err)
-	require.NoError(w.t, os.WriteFile(w.planFile, []byte(strings.ReplaceAll(string(data), "[ ]", "[x]")), 0o600))
+	tickAllPlanBoxes(w.t, w.planFile)
+}
+
+// editPlanFile replaces the first occurrence of oldText in the plan file at path.
+func editPlanFile(t *testing.T, path, oldText, newText string) {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // the test passes the path of the plan file it created
+	require.NoError(t, err)
+	require.Contains(t, string(data), oldText)
+	require.NoError(t, os.WriteFile(path, []byte(strings.Replace(string(data), oldText, newText, 1)), 0o600))
+}
+
+// tickAllPlanBoxes ticks every open box of the plan file at path.
+func tickAllPlanBoxes(t *testing.T, path string) {
+	t.Helper()
+	data, err := os.ReadFile(path) //nolint:gosec // the test passes the path of the plan file it created
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(path, []byte(strings.ReplaceAll(string(data), "[ ]", "[x]")), 0o600))
 }
 
 // beforeCall runs fn at the start of the RunSession call with the given zero-based index.
@@ -626,6 +640,441 @@ func TestTaskPhase_Run_UnknownPositionPersistsNothing(t *testing.T) {
 	require.NoError(t, phase.Run(t.Context()))
 
 	assertSessionCalls(t, calls, executor.SessionSpec{ID: "id-1"}, executor.SessionSpec{ID: "id-2"})
+}
+
+// task 1 is finished in this plan, so the first open task is task 2.
+const taskPlanTask1Done = "# Plan\n### Task 1: first\n- [x] a\n- [x] b\n### Task 2: second\n- [ ] c\n"
+
+// taskWorld is the state a restarted ralphex finds again for the task phase: the record file, the plan
+// file, the branch and HEAD. a test builds one task phase for each simulated process on the same world.
+// the phases share only the world, and the real session store keeps the record between them.
+type taskWorld struct {
+	*roundWorld
+	t        *testing.T
+	planFile string
+	appCfg   *config.Config
+	sessions SessionStore // the store the phases get: the real one, unless a test swaps or removes it
+	noGit    bool         // the phases get no git checker, so HEAD is unknown
+	noBranch bool         // the phases get no branch reader
+	maxIter  int
+	breakCh  chan struct{}                  // Ctrl+\ arrives here
+	pause    func(ctx context.Context) bool // the pause handler of the phases, nil for none
+	scripted []ExecutionResult              // scripted policy verdicts, for a session that times out
+}
+
+func newTaskWorld(t *testing.T, planContent string) *taskWorld {
+	t.Helper()
+	w := &taskWorld{
+		roundWorld: newRoundWorld(t), t: t, planFile: writeTaskPhasePlan(t, planContent),
+		appCfg: testAppConfig(t), maxIter: 10, breakCh: make(chan struct{}, 1),
+	}
+	w.sessions = w.store
+	return w
+}
+
+// phase builds the task phase of one simulated process.
+func (w *taskWorld) phase(exec Executor, log *mockLogger) *TaskPhase {
+	w.t.Helper()
+	deps := &Deps{Sessions: w.sessions, BreakCh: w.breakCh, PauseHandler: w.pause}
+	if !w.noBranch {
+		deps.Branch = branchFunc(func() (string, error) { return w.branch, nil })
+	}
+	if !w.noGit {
+		deps.Git = &gitCheckerMock{HeadHashFunc: func() (string, error) { return w.head, nil }}
+	}
+	return NewTaskPhase(TaskPhaseOpts{
+		Cfg: Config{MaxIterations: w.maxIter, AppConfig: w.appCfg}, Log: log, Exec: exec,
+		Policy: newScriptedTestPolicy(log, w.scripted...), Prompts: testPrompts{}, Locator: testLocator{path: w.planFile},
+		Deps: deps, Breaks: NewBreakController(deps), Git: NewGitState(deps, log), RetryCount: 1,
+	})
+}
+
+// edit replaces text in the plan file, like a session that ticks a box or a user who edits the plan.
+func (w *taskWorld) edit(oldText, newText string) {
+	w.t.Helper()
+	editPlanFile(w.t, w.planFile, oldText, newText)
+}
+
+// tickAll ticks every open box of the plan, like a session that finishes all its work.
+func (w *taskWorld) tickAll() {
+	w.t.Helper()
+	tickAllPlanBoxes(w.t, w.planFile)
+}
+
+// interrupted runs process one: its session changes the plan with tick (nil for no change) and then dies
+// with an error. the record stays (id idA) and is returned.
+func (w *taskWorld) interrupted(t *testing.T, tick func(w *taskWorld)) session.Record {
+	t.Helper()
+	sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: errors.New("signal: killed")})
+	if tick != nil {
+		beforeCall(sessions, 0, func() { tick(w) })
+	}
+	require.Error(t, w.phase(sessions, newMockLogger("")).Run(t.Context()))
+	rec := w.record(t)
+	require.Equal(t, idA, rec.SessionID)
+	return rec
+}
+
+// afterCall runs fn at the end of the RunSession call with the given zero-based index, before the
+// result goes back to the phase.
+func afterCall(mock *mocks.SessionExecutorMock, index int, fn func()) {
+	inner := mock.RunSessionFunc
+	n := 0
+	mock.RunSessionFunc = func(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+		call := n
+		n++
+		res := inner(ctx, prompt, spec)
+		if call == index {
+			fn()
+		}
+		return res
+	}
+}
+
+// breakDuringCall makes the RunSession call with the given zero-based index end like a Ctrl+\ break:
+// the session starts and reports its id, the break arrives, and the call returns once the iteration
+// context is canceled, with the context error as the executor does.
+func breakDuringCall(mock *mocks.SessionExecutorMock, index int, breakCh chan<- struct{}) {
+	inner := mock.RunSessionFunc
+	n := 0
+	mock.RunSessionFunc = func(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+		call := n
+		n++
+		res := inner(ctx, prompt, spec)
+		if call != index {
+			return res
+		}
+		breakCh <- struct{}{}
+		<-ctx.Done()
+		res.Error = ctx.Err()
+		return res
+	}
+}
+
+// finishRestart runs process two over the world: the session starts, checks the record with check (when
+// set) at its start, ticks every box and ends with the completion signal.
+func (w *taskWorld) finishRestart(t *testing.T, log *mockLogger, check func()) (*mocks.SessionExecutorMock, *[]sessionCall) {
+	t.Helper()
+	sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Output: "done", Signal: status.Completed})
+	beforeCall(sessions, 0, func() {
+		if check != nil {
+			check()
+		}
+		w.tickAll()
+	})
+	require.NoError(t, w.phase(sessions, log).Run(t.Context()))
+	return sessions, calls
+}
+
+func TestTaskPhase_RestartResumesInterruptedTask(t *testing.T) {
+	tests := []struct {
+		name string
+		tick func(w *taskWorld) // what the first session did to the plan before it died
+	}{
+		{name: "plan unchanged"},
+		{name: "after a partial tick", tick: func(w *taskWorld) { w.edit("- [ ] a", "- [x] a") }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTaskWorld(t, memTaskPlan)
+			rec := w.interrupted(t, tc.tick)
+			require.Equal(t, "task-1", rec.Step)
+
+			log := newMockLogger("")
+			sessions, calls := w.finishRestart(t, log, nil)
+
+			assertSessionCalls(t, calls, executor.SessionSpec{ID: idA, Resume: true})
+			assert.Empty(t, sessions.NewSessionIDCalls(), "a resumed task starts no new session")
+			assertLine(t, log, "resuming the interrupted task session of the previous run")
+			assertNoLineWith(t, log, "not resumed")
+			assertNoSessionID(t, log, idA, idB)
+			w.noRecord(t) // the completion signal deletes the record
+		})
+	}
+}
+
+func TestTaskPhase_RestartMismatchStartsFresh(t *testing.T) {
+	changes := []struct {
+		name       string
+		plan       string // the plan of the world, memTaskPlan when empty
+		recordStep string // the step of the record that process one leaves, task-1 when empty
+		change     func(w *taskWorld)
+		reason     string
+	}{
+		{name: "plan text edited", change: func(w *taskWorld) { w.edit("- [ ] b", "- [ ] b changed") }, reason: "plan changed"},
+		{name: "branch changed", change: func(w *taskWorld) { w.branch = "other-branch" }, reason: "branch changed"},
+		{name: "HEAD moved", change: func(w *taskWorld) { w.head = "head-2" }, reason: "HEAD changed"},
+		{
+			name: "record of task 2, task 1 is current", plan: taskPlanTask1Done, recordStep: "task-2",
+			change: func(w *taskWorld) { w.edit("- [x] a", "- [ ] a"); w.edit("- [x] b", "- [ ] b") }, reason: "step changed",
+		},
+		{
+			name:   "task 1 finished since the record",
+			change: func(w *taskWorld) { w.edit("- [ ] a", "- [x] a"); w.edit("- [ ] b", "- [x] b") }, reason: "step changed",
+		},
+		{name: "another executor", change: func(w *taskWorld) { w.appCfg.Executor = config.ExecutorCodex }, reason: "executor changed"},
+		{name: "another command", change: func(w *taskWorld) { w.appCfg.ClaudeCommand = "agrouter" }, reason: "command changed"},
+	}
+	for _, tc := range changes {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTaskWorld(t, cmp.Or(tc.plan, memTaskPlan))
+			rec := w.interrupted(t, nil)
+			require.Equal(t, cmp.Or(tc.recordStep, "task-1"), rec.Step)
+			tc.change(w)
+
+			log := newMockLogger("")
+			sessions, calls := w.finishRestart(t, log, func() { w.noRecord(t) }) // the old record is gone before the new session starts
+
+			assertSessionCalls(t, calls, executor.SessionSpec{ID: idB})
+			assert.Len(t, sessions.NewSessionIDCalls(), 1)
+			assertLine(t, log, "previous task session not resumed: "+tc.reason)
+			assertNoLineWith(t, log, "resuming")
+			assertNoSessionID(t, log, idA, idB)
+			w.noRecord(t)
+		})
+	}
+}
+
+func TestTaskPhase_Run_PauseResumesOrStartsFresh(t *testing.T) {
+	tests := []struct {
+		name   string
+		change func(w *taskWorld) // what the pause handler does while the phase is paused
+		reason string             // why the session is not resumed, empty when it resumes
+	}{
+		{name: "plan unchanged"},
+		{name: "handler only ticks a box", change: func(w *taskWorld) { w.edit("- [ ] a", "- [x] a") }},
+		{name: "handler edits the plan text", change: func(w *taskWorld) { w.edit("- [ ] b", "- [ ] b changed") }, reason: "plan changed"},
+		{name: "handler switches the branch", change: func(w *taskWorld) { w.branch = "other-branch" }, reason: "branch changed"},
+		{name: "handler commits", change: func(w *taskWorld) { w.head = "head-2" }, reason: "HEAD changed"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTaskWorld(t, memTaskPlan)
+			pauses := 0
+			w.pause = func(context.Context) bool {
+				pauses++
+				if tc.change != nil {
+					tc.change(w)
+				}
+				return true
+			}
+			sessions, calls := scriptedSessions(t, true, []string{idA, idB}, executor.Result{}, executor.Result{Signal: status.Completed})
+			breakDuringCall(sessions, 0, w.breakCh)
+			second := executor.SessionSpec{ID: idA, Resume: true}
+			if tc.reason != "" {
+				second = executor.SessionSpec{ID: idB}
+			}
+			beforeCall(sessions, 1, func() {
+				if tc.reason != "" {
+					w.noRecord(t) // the old record is gone before the new session starts
+				}
+				w.tickAll()
+			})
+			log := newMockLogger("")
+
+			require.NoError(t, w.phase(sessions, log).Run(t.Context()))
+
+			assert.Equal(t, 1, pauses)
+			assertSessionCalls(t, calls, executor.SessionSpec{ID: idA}, second)
+			assertLine(t, log, "session interrupted by break signal")
+			if tc.reason == "" {
+				assertLine(t, log, "resuming the interrupted task session of the previous run")
+				assertNoLineWith(t, log, "not resumed")
+			} else {
+				assertLine(t, log, "previous task session not resumed: "+tc.reason)
+				assertNoLineWith(t, log, "resuming")
+			}
+			assertNoSessionID(t, log, idA, idB)
+			w.noRecord(t)
+		})
+	}
+}
+
+func TestTaskPhase_Run_PauseThenAbortKeepsRecord(t *testing.T) {
+	tests := []struct {
+		name  string
+		pause func(context.Context) bool
+	}{
+		{name: "handler declines", pause: func(context.Context) bool { return false }},
+		{name: "no handler"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTaskWorld(t, memTaskPlan)
+			w.pause = tc.pause
+			sessions, calls := scriptedSessions(t, true, []string{idA}, executor.Result{})
+			breakDuringCall(sessions, 0, w.breakCh)
+
+			err := w.phase(sessions, newMockLogger("")).Run(t.Context())
+
+			require.ErrorIs(t, err, ErrUserAborted)
+			assertSessionCalls(t, calls, executor.SessionSpec{ID: idA})
+			rec := w.record(t)
+			assert.Equal(t, idA, rec.SessionID)
+			assert.Equal(t, "task-1", rec.Step)
+
+			// the next process picks the aborted task up again
+			w.pause = nil
+			log := newMockLogger("")
+			_, resumed := w.finishRestart(t, log, nil)
+			assertSessionCalls(t, resumed, executor.SessionSpec{ID: idA, Resume: true})
+			assertLine(t, log, "resuming the interrupted task session of the previous run")
+		})
+	}
+}
+
+// ends of a task iteration: a pause, an abort and the errors keep the record for a restart, and the ends
+// that finish a session delete it.
+func TestTaskPhase_Run_EndsKeepOrClearRecord(t *testing.T) {
+	failed := executor.Result{Signal: status.Failed}
+	tests := []struct {
+		name     string
+		results  []executor.Result
+		scripted []ExecutionResult
+		maxIter  int
+		setup    func(t *testing.T, w *taskWorld, sessions *mocks.SessionExecutorMock, cancel context.CancelFunc)
+		wantErr  string // substring of the error, empty for no error
+		errIs    error
+		kept     bool // the record stays
+		timedOut bool // the kept record is marked as timed out
+	}{
+		{
+			name: "canceled phase context", results: []executor.Result{{}}, kept: true, errIs: context.Canceled,
+			setup: func(_ *testing.T, _ *taskWorld, sessions *mocks.SessionExecutorMock, cancel context.CancelFunc) {
+				afterCall(sessions, 0, cancel) // a wrapper can still exit 0 with an empty result after a SIGTERM
+			},
+		},
+		{name: "executor error", results: []executor.Result{{Error: errors.New("signal: killed")}}, kept: true, wantErr: "claude execution"},
+		{
+			name: "pattern error", kept: true, wantErr: "pattern handling",
+			results: []executor.Result{{Error: &executor.PatternMatchError{Pattern: "usage limit", HelpCmd: "claude /usage"}}},
+		},
+		{
+			name: "limit pattern error", kept: true, wantErr: "pattern handling",
+			results: []executor.Result{{Error: &executor.LimitPatternError{Pattern: "rate limit", HelpCmd: "claude /usage"}}},
+		},
+		{
+			name: "timeout", results: []executor.Result{{}}, scripted: []ExecutionResult{{TimedOut: true}}, maxIter: 1,
+			wantErr: "max iterations", kept: true, timedOut: true,
+		},
+		{name: "normal iteration end", results: []executor.Result{{Output: "worked"}}, maxIter: 1, wantErr: "max iterations"},
+		{
+			name: "completion signal", results: []executor.Result{{Signal: status.Completed}},
+			setup: func(_ *testing.T, w *taskWorld, sessions *mocks.SessionExecutorMock, _ context.CancelFunc) {
+				beforeCall(sessions, 0, w.tickAll)
+			},
+		},
+		{
+			name: "exhausted FAILED retry", results: []executor.Result{failed, failed}, wantErr: "FAILED signal",
+			setup: func(t *testing.T, w *taskWorld, sessions *mocks.SessionExecutorMock, _ context.CancelFunc) {
+				// while the retry is pending the record stays, so a restart during the backoff could resume
+				beforeCall(sessions, 1, func() { assert.Equal(t, idA, w.record(t).SessionID) })
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTaskWorld(t, memTaskPlan)
+			w.scripted = tc.scripted
+			if tc.maxIter > 0 {
+				w.maxIter = tc.maxIter
+			}
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			sessions, _ := scriptedSessions(t, true, []string{idA, idB}, tc.results...)
+			if tc.setup != nil {
+				tc.setup(t, w, sessions, cancel)
+			}
+
+			err := w.phase(sessions, newMockLogger("")).Run(ctx)
+
+			if tc.wantErr == "" && tc.errIs == nil {
+				require.NoError(t, err)
+			}
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			}
+			if tc.errIs != nil {
+				require.ErrorIs(t, err, tc.errIs)
+			}
+			if !tc.kept {
+				w.noRecord(t)
+				return
+			}
+			rec := w.record(t)
+			assert.Equal(t, idA, rec.SessionID)
+			assert.Equal(t, "task-1", rec.Step)
+			assert.Equal(t, tc.timedOut, rec.TimedOut)
+		})
+	}
+}
+
+// task 1 ends normally and the plan shows it ticked: task 2 starts a new session with the full prompt,
+// and the record holds the step of task 2.
+func TestTaskPhase_Run_NextTaskAfterTickStartsNewSession(t *testing.T) {
+	w := newTaskWorld(t, memTaskPlan)
+	sessions, calls := scriptedSessions(t, true, []string{idA, idB},
+		executor.Result{Output: "task 1 done"}, executor.Result{Error: errors.New("signal: killed")})
+	beforeCall(sessions, 0, func() { w.edit("- [ ] a", "- [x] a"); w.edit("- [ ] b", "- [x] b") })
+	beforeCall(sessions, 1, func() { w.noRecord(t) }) // the finished task left no record behind
+	log := newMockLogger("")
+
+	require.Error(t, w.phase(sessions, log).Run(t.Context())) // the second session dies
+
+	assertSessionCalls(t, calls, executor.SessionSpec{ID: idA}, executor.SessionSpec{ID: idB})
+	rec := w.record(t)
+	assert.Equal(t, idB, rec.SessionID)
+	assert.Equal(t, "task-2", rec.Step)
+	assertNoLineWith(t, log, "resuming")
+	assertNoSessionID(t, log, idA, idB)
+}
+
+// a phase that cannot persist never reads, writes or deletes a record, and a pause there starts a fresh
+// session. a SessionStoreMock without functions fails the test on any call.
+func TestTaskPhase_Run_WithoutPersistenceTouchesNoRecord(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(w *taskWorld)
+	}{
+		{name: "no session store", setup: func(w *taskWorld) { w.sessions = nil }},
+		{name: "no branch reader", setup: func(w *taskWorld) { w.noBranch = true; w.sessions = &mocks.SessionStoreMock{} }},
+		{name: "no git checker", setup: func(w *taskWorld) { w.noGit = true; w.sessions = &mocks.SessionStoreMock{} }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newTaskWorld(t, memTaskPlan)
+			tc.setup(w)
+			w.pause = func(context.Context) bool { return true }
+			sessions, calls := scriptedSessions(t, true, []string{idA, idB}, executor.Result{}, executor.Result{Signal: status.Completed})
+			breakDuringCall(sessions, 0, w.breakCh)
+			beforeCall(sessions, 1, w.tickAll)
+			log := newMockLogger("")
+
+			require.NoError(t, w.phase(sessions, log).Run(t.Context()))
+
+			assertSessionCalls(t, calls, executor.SessionSpec{ID: idA}, executor.SessionSpec{ID: idB})
+			assertNoLineWith(t, log, "resuming")
+			assertNoLineWith(t, log, "not resumed")
+			w.noRecord(t) // the real store of the world was never written
+		})
+	}
+}
+
+// a process without git cannot match a record, so it leaves the record of an earlier process alone.
+func TestTaskPhase_RestartWithoutGitLeavesRecordAlone(t *testing.T) {
+	w := newTaskWorld(t, memTaskPlan)
+	w.interrupted(t, nil)
+	w.noGit = true
+
+	log := newMockLogger("")
+	sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Signal: status.Completed})
+	beforeCall(sessions, 0, w.tickAll)
+	require.NoError(t, w.phase(sessions, log).Run(t.Context()))
+
+	assertSessionCalls(t, calls, executor.SessionSpec{ID: idB})
+	assertNoLineWith(t, log, "resuming")
+	assertNoLineWith(t, log, "not resumed")
+	assert.Equal(t, idA, w.record(t).SessionID, "the record was neither read nor deleted")
 }
 
 func writeTaskPhasePlan(t *testing.T, content string) string {

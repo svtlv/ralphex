@@ -97,19 +97,19 @@ Settled decisions (this Overview is the record; the design file is not edited by
 - Modify: `pkg/processor/phase/task_test.go`
 - Modify: `pkg/processor/runner_test.go` (one wiring test, `processor` package)
 
-- [ ] add a `taskWorld` test helper in `task_test.go` built on the existing `roundWorld` (record file, plan file, branch, HEAD, real session store) that builds one `TaskPhase` per simulated process; reuse `scriptedSessions`
-- [ ] restart: process one ends with an executor error (record `task-1`); process two with the same world resumes the same id with `resumeTaskPrompt` and logs `resuming the interrupted task session of the previous run`
-- [ ] restart after a partial tick (the session ticked one box of task 1 before it died): still resumes
-- [ ] restart after the plan text was edited: starts a new session with the full prompt, logs `previous task session not resumed:` with a reason and never an id, and the old record is gone
-- [ ] restart after a changed branch, a moved HEAD, a different step (record `task-2`, current task 1), another executor or command: starts fresh in each case
-- [ ] Ctrl+\ pause with an unchanged plan: the break cancels the session, the pause handler returns true, and the next iteration resumes the same id
-- [ ] Ctrl+\ pause where the handler edits the plan text: the next iteration starts a new session; a handler that only ticks a box still resumes
-- [ ] pause then abort (`PauseHandler` returns false): `ErrUserAborted` and the record stays
-- [ ] a canceled phase context, an executor error and a pattern error each keep the record; a normal iteration end, a completion signal and an exhausted FAILED retry each clear it
-- [ ] the next task after a tick: task 1 ends normally and the plan shows it ticked; task 2 starts a new id with the full prompt, and the record holds step `task-2`
-- [ ] a phase without a store or without git never reads, writes or deletes a record (the store mock fails on any call); after a pause such a phase starts a fresh session
-- [ ] add one `pkg/processor` runner test (`runner_test.go`) for the late-bound wiring: build a `Runner` with `NewWithExecutors`, then call `SetGitChecker`, `SetSessionStore` and `SetBranchReader` the way `createRunner` does, and check that the task phase reads all three through the shared deps (a session-capable mock executor, as in `execution_policy_test.go`, with a first run that ends in an executor error and a second run on a new `Runner` over the same store that resumes). `createRunner` is in the CLI package and cannot be read back (see the comment in `cmd/ralphex.windows/main_test.go`), so no CLI test is added; its three setter calls already exist
-- [ ] run project test suite - must pass before task 5
+- [x] add a `taskWorld` test helper in `task_test.go` built on the existing `roundWorld` (record file, plan file, branch, HEAD, real session store) that builds one `TaskPhase` per simulated process; reuse `scriptedSessions`
+- [x] restart: process one ends with an executor error (record `task-1`); process two with the same world resumes the same id with `resumeTaskPrompt` and logs `resuming the interrupted task session of the previous run`
+- [x] restart after a partial tick (the session ticked one box of task 1 before it died): still resumes
+- [x] restart after the plan text was edited: starts a new session with the full prompt, logs `previous task session not resumed:` with a reason and never an id, and the old record is gone
+- [x] restart after a changed branch, a moved HEAD, a different step (record `task-2`, current task 1), another executor or command: starts fresh in each case
+- [x] Ctrl+\ pause with an unchanged plan: the break cancels the session, the pause handler returns true, and the next iteration resumes the same id
+- [x] Ctrl+\ pause where the handler edits the plan text: the next iteration starts a new session; a handler that only ticks a box still resumes
+- [x] pause then abort (`PauseHandler` returns false): `ErrUserAborted` and the record stays
+- [x] a canceled phase context, an executor error and a pattern error each keep the record; a normal iteration end, a completion signal and an exhausted FAILED retry each clear it
+- [x] the next task after a tick: task 1 ends normally and the plan shows it ticked; task 2 starts a new id with the full prompt, and the record holds step `task-2`
+- [x] a phase without a store or without git never reads, writes or deletes a record (the store mock fails on any call); after a pause such a phase starts a fresh session
+- [x] add one `pkg/processor` runner test (`runner_test.go`) for the late-bound wiring: build a `Runner` with `NewWithExecutors`, then call `SetGitChecker`, `SetSessionStore` and `SetBranchReader` the way `createRunner` does, and check that the task phase reads all three through the shared deps (a session-capable mock executor, as in `execution_policy_test.go`, with a first run that ends in an executor error and a second run on a new `Runner` over the same store that resumes). `createRunner` is in the CLI package and cannot be read back (see the comment in `cmd/ralphex.windows/main_test.go`), so no CLI test is added; its three setter calls already exist
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: Verify acceptance criteria
 
