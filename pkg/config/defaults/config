@@ -65,7 +65,7 @@ codex_enabled = true
 
 # codex_command: the command to run openai codex
 # a wrapper command must forward `exec <options> resume <id> -` to codex, because the codex
-# executor (executor = codex) resumes retried review rounds. ralphex does not check this
+# executor (executor = codex) resumes retried and restarted review rounds. ralphex does not check this
 # default: "codex"
 codex_command = codex
 

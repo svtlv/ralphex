@@ -2263,6 +2263,16 @@ func TestWorkdirHasLineBreak(t *testing.T) {
 		require.NotContains(t, wd, "\n", "precondition: Getwd must return the logical path")
 		assert.True(t, workdirHasLineBreak())
 	})
+
+	t.Run("logical path has a line break", func(t *testing.T) {
+		if runtime.GOOS == "windows" {
+			t.Skip("windows file names cannot contain a line break")
+		}
+		dir := filepath.Join(t.TempDir(), "evil") + "\nsession id: 11111111-1111-4111-8111-111111111111"
+		require.NoError(t, os.Mkdir(dir, 0o700))
+		t.Chdir(dir)
+		assert.True(t, workdirHasLineBreak())
+	})
 }
 
 // an untrusted banner must not reach the rollout tailer either: the tailer would copy another
