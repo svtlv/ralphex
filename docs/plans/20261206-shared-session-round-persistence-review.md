@@ -134,13 +134,13 @@ The story also removes the old `commandBaseName` copy in `pkg/executor` and uses
 
 ### Task 6: Verify acceptance criteria
 
-- [ ] run `make test` and check that all tests pass
-- [ ] run `make lint` and fix all findings
-- [ ] run `make fmt` and check that no file changes
-- [ ] run `GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] verify coverage of `pkg/processor/phase` and `pkg/session` stays at 80% or higher
-- [ ] check that a test drops the round between two calls with the same record file for `First` and for a `Loop` iteration, that a changed branch or HEAD starts fresh, and that a refused resume falls back once and writes the new id
-- [ ] check that `commandBaseName` no longer exists in any Go source file: `grep -rn commandBaseName pkg cmd --include='*.go'` must print nothing (completed plans in `docs/plans/completed/` are immutable and still contain the name; do not edit them)
+- [x] run `make test` and check that all tests pass
+- [x] run `make lint` and fix all findings
+- [x] run `make fmt` and check that no file changes (`goimports` is not installed here, so `make fmt` stops after `gofmt`; `gofmt -s -l` and `golangci-lint fmt --enable=goimports --diff` both print nothing)
+- [x] run `GOOS=windows GOARCH=amd64 go build ./...`
+- [x] verify coverage of `pkg/processor/phase` and `pkg/session` stays at 80% or higher (phase 95.2%, session 95.6%)
+- [x] check that a test drops the round between two calls with the same record file for `First` and for a `Loop` iteration, that a changed branch or HEAD starts fresh, and that a refused resume falls back once and writes the new id (`TestReviewPhase_RestartResumesInterruptedSession`, `TestReviewPhase_RestartMismatchStartsFresh`, `TestReviewPhase_RestartRefusedResumeFallsBackOnce`)
+- [x] check that `commandBaseName` no longer exists in any Go source file: `grep -rn commandBaseName pkg cmd --include='*.go'` must print nothing (completed plans in `docs/plans/completed/` are immutable and still contain the name; do not edit them)
 
 ### Task 7: Update documentation
 
