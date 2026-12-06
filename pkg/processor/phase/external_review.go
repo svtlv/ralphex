@@ -11,9 +11,14 @@ import (
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
-// ExternalReviewOutcome reports whether external review found issues.
+// ExternalReviewOutcome reports whether external review found issues and whether it ended normally.
 type ExternalReviewOutcome struct {
 	HadFindings bool
+	// Completed is true only when the loop ended normally: the tool reported no more findings, the
+	// stalemate rule stopped it, or the iteration limit was reached. it stays false after a manual break
+	// (which Run reports as a nil error), after an error and when the tool is "none", so a restarted run
+	// does not take an unfinished review for a finished one.
+	Completed bool
 }
 
 // ExternalReviewPhase runs codex or custom external review loops.
@@ -144,6 +149,7 @@ func (p *ExternalReviewPhase) runLoop(ctx context.Context, tool string) (Externa
 
 	var claudeResponse string
 	firstCompleted := false
+	reachedVerdict := false // some iteration ended without a timeout
 	stalemate := newStalemateState(p.cfg, p.log)
 
 loop:
@@ -172,9 +178,13 @@ loop:
 			firstCompleted = true
 			claudeResponse = result.claudeResponse
 		}
+		if result.action != externalReviewRetry {
+			reachedVerdict = true
+		}
 		if result.hadFindings {
 			outcome.HadFindings = true
 			if stalemate.Update(result.before, p.git.snapshot()) {
+				outcome.Completed = true
 				return outcome, nil
 			}
 		}
@@ -183,6 +193,7 @@ loop:
 		case externalReviewContinue:
 			// fall through to the sleep before the next iteration below
 		case externalReviewStop:
+			outcome.Completed = true
 			return outcome, nil
 		case externalReviewBreakLoop:
 			break loop
@@ -199,6 +210,8 @@ loop:
 	}
 
 	p.log.Print("max %s iterations reached, continuing to next phase...", tool)
+	// a loop that only timed out never reviewed anything, so a restart must run it again
+	outcome.Completed = reachedVerdict
 	return outcome, nil
 }
 

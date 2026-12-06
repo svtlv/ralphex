@@ -501,6 +501,103 @@ func TestSessionRound_FallbackTimeoutVerdict(t *testing.T) {
 	})
 }
 
+func TestSessionRound_FallbackStopsWithCallContext(t *testing.T) {
+	missing := executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")}
+
+	t.Run("call context canceled stops the fallback", func(t *testing.T) {
+		// Ctrl+\ cancels the iteration context that the policy passes to Run, not the phase context
+		callCtx, cancelCall := context.WithCancel(t.Context())
+		defer cancelCall()
+		mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, missing, executor.Result{Error: errors.New("signal: killed")})
+		var fbErr error
+		mock.RunSessionFunc = wrapRunSession(mock.RunSessionFunc, 2, func(ctx context.Context) {
+			cancelCall()
+			select {
+			case <-ctx.Done():
+				fbErr = ctx.Err()
+			case <-time.After(5 * time.Second):
+				fbErr = errors.New("fallback session kept running after the call context was canceled")
+			}
+		})
+		round := newSessionRound(t.Context(), mock, time.Hour, resumeTaskPrompt, nil, status.PhaseTask)
+
+		round.Run(t.Context(), "full")
+		got := round.Run(callCtx, "full")
+
+		require.Len(t, *calls, 3)
+		require.True(t, (*calls)[2].hasDeadline, "the fallback keeps its own fresh timeout")
+		require.ErrorIs(t, fbErr, context.Canceled)
+		require.NoError(t, t.Context().Err(), "the phase context stays alive")
+		assert.True(t, got.Fallback)
+		assert.False(t, got.FallbackTimedOut, "a break is not a timeout")
+	})
+
+	t.Run("call context canceled stops the fallback without a session timeout", func(t *testing.T) {
+		callCtx, cancelCall := context.WithCancel(t.Context())
+		defer cancelCall()
+		mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, missing, executor.Result{Error: errors.New("signal: killed")})
+		var fbErr error
+		mock.RunSessionFunc = wrapRunSession(mock.RunSessionFunc, 2, func(ctx context.Context) {
+			cancelCall()
+			select {
+			case <-ctx.Done():
+				fbErr = ctx.Err()
+			case <-time.After(5 * time.Second):
+				fbErr = errors.New("fallback session kept running after the call context was canceled")
+			}
+		})
+		round := newSessionRound(t.Context(), mock, 0, resumeTaskPrompt, nil, status.PhaseTask)
+
+		round.Run(t.Context(), "full")
+		got := round.Run(callCtx, "full")
+
+		require.Len(t, *calls, 3)
+		assert.False(t, (*calls)[2].hasDeadline)
+		require.ErrorIs(t, fbErr, context.Canceled)
+		assert.False(t, got.FallbackTimedOut)
+	})
+
+	t.Run("expired call context does not stop the fallback", func(t *testing.T) {
+		// the call context carries the deadline of the earlier session, which the fallback replaces
+		callCtx, cancelCall := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancelCall()
+		mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, missing, executor.Result{Output: "fresh"})
+		var fbErr error
+		mock.RunSessionFunc = wrapRunSession(mock.RunSessionFunc, 2, func(ctx context.Context) {
+			<-callCtx.Done()
+			time.Sleep(100 * time.Millisecond) // time for a wrongly registered cancel to arrive
+			fbErr = ctx.Err()
+		})
+		round := newSessionRound(t.Context(), mock, time.Hour, resumeTaskPrompt, nil, status.PhaseTask)
+
+		round.Run(t.Context(), "full")
+		got := round.Run(callCtx, "full")
+
+		require.Len(t, *calls, 3)
+		require.NoError(t, fbErr, "the expired call context must not cancel the fallback")
+		assert.Equal(t, "fresh", got.Output)
+		assert.True(t, got.Fallback)
+		assert.False(t, got.FallbackTimedOut)
+	})
+
+	t.Run("the watcher is released when the fallback ends", func(t *testing.T) {
+		// canceling the call context after the fallback finished must not touch a later round state
+		callCtx, cancelCall := context.WithCancel(t.Context())
+		mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, missing, executor.Result{Output: "fresh"}, executor.Result{})
+		round := newSessionRound(t.Context(), mock, time.Hour, resumeTaskPrompt, nil, status.PhaseTask)
+
+		round.Run(t.Context(), "full")
+		got := round.Run(callCtx, "full")
+		cancelCall()
+		next := round.Run(t.Context(), "full")
+
+		require.Len(t, *calls, 4)
+		assert.Equal(t, "fresh", got.Output)
+		require.NoError(t, next.Error)
+		assert.Equal(t, executor.SessionSpec{ID: "id-2", Resume: true}, (*calls)[3].spec)
+	})
+}
+
 // wrapRunSession runs before on the call with the given zero-based index, then delegates to inner.
 func wrapRunSession(inner func(context.Context, string, executor.SessionSpec) executor.Result, index int,
 	before func(context.Context)) func(context.Context, string, executor.SessionSpec) executor.Result {
@@ -1559,6 +1656,191 @@ func TestPlanFileHash(t *testing.T) {
 
 	_, err = planFileHash(filepath.Join(dir, "missing.md"))
 	require.ErrorIs(t, err, os.ErrNotExist)
+}
+
+func TestTaskPlanHash(t *testing.T) {
+	dir := t.TempDir()
+	write := func(name, content string) string {
+		path := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+		return path
+	}
+	hashOf := func(path string) string {
+		hash, err := taskPlanHash(path)
+		require.NoError(t, err)
+		return hash
+	}
+	open := "# plan\n\n### Task 1: a\n\n- [ ] one\n- [ ] two\n"
+
+	t.Run("equals the hash of the text with every box unchecked", func(t *testing.T) {
+		got := hashOf(write("ticked.md", "# plan\n\n### Task 1: a\n\n- [x] one\n- [X] two\n"))
+		assert.Equal(t, "sha256:"+fmt.Sprintf("%x", sha256.Sum256([]byte(open))), got)
+	})
+	t.Run("tick state does not change the hash", func(t *testing.T) {
+		want := hashOf(write("open.md", open))
+		assert.Equal(t, want, hashOf(write("partial.md", "# plan\n\n### Task 1: a\n\n- [x] one\n- [ ] two\n")))
+		assert.Equal(t, want, hashOf(write("done.md", "# plan\n\n### Task 1: a\n\n- [x] one\n- [x] two\n")))
+	})
+	t.Run("a text edit changes the hash", func(t *testing.T) {
+		want := hashOf(write("base.md", open))
+		assert.NotEqual(t, want, hashOf(write("edited.md", "# plan\n\n### Task 1: a\n\n- [ ] one\n- [ ] two, changed\n")))
+		assert.NotEqual(t, want, hashOf(write("added.md", open+"- [ ] three\n")))
+	})
+	t.Run("the plan hash helper still hashes raw bytes", func(t *testing.T) {
+		raw, err := planFileHash(write("raw.md", "- [x] one\n"))
+		require.NoError(t, err)
+		task := hashOf(filepath.Join(dir, "raw.md"))
+		assert.NotEqual(t, raw, task)
+	})
+	t.Run("an empty path gives an empty hash and a missing file is an error", func(t *testing.T) {
+		assert.Empty(t, hashOf(""))
+		_, err := taskPlanHash(filepath.Join(dir, "missing.md"))
+		require.ErrorIs(t, err, os.ErrNotExist)
+		require.ErrorContains(t, err, "read plan file")
+	})
+}
+
+func TestNewRoundStore_TaskIdentity(t *testing.T) {
+	dir := t.TempDir()
+	planPath := filepath.Join(dir, "plan.md")
+	open := "### Task 1: a\n\n- [ ] one\n- [ ] two\n"
+	require.NoError(t, os.WriteFile(planPath, []byte(open), 0o600))
+
+	mergeBaseCalls := 0
+	deps := &Deps{
+		Sessions: &mocks.SessionStoreMock{},
+		Branch: baseBranches{
+			branchFunc: func() (string, error) { return "feature", nil },
+			base:       func(string) (string, error) { mergeBaseCalls++; return "", errors.New("no merge-base") },
+		},
+	}
+	cfg := Config{BaseRef: "develop", AppConfig: &config.Config{ClaudeCommand: "/opt/bin/claude"}}
+	task := newRoundStore(cfg, deps, testLocator{path: planPath}, "task-1", withTaskIdentity())
+	review := newRoundStore(cfg, deps, testLocator{path: planPath}, "first-pass")
+	require.NotNil(t, task)
+	require.NotNil(t, review)
+
+	t.Run("ticking a box keeps the hash, editing text changes it", func(t *testing.T) {
+		before, branch, err := task.fingerprint()
+		require.NoError(t, err)
+		assert.Equal(t, "feature", branch)
+
+		require.NoError(t, os.WriteFile(planPath, []byte("### Task 1: a\n\n- [x] one\n- [ ] two\n"), 0o600))
+		ticked, _, err := task.fingerprint()
+		require.NoError(t, err)
+		assert.Equal(t, before, ticked)
+
+		require.NoError(t, os.WriteFile(planPath, []byte("### Task 1: a\n\n- [x] one\n- [ ] two edited\n"), 0o600))
+		edited, _, err := task.fingerprint()
+		require.NoError(t, err)
+		assert.NotEqual(t, before, edited)
+
+		require.NoError(t, os.WriteFile(planPath, []byte(open), 0o600))
+	})
+	t.Run("the record keeps no base ref and no base commit, and the merge base is never read", func(t *testing.T) {
+		assert.Empty(t, task.baseRef)
+		assert.Empty(t, task.base())
+		assert.Zero(t, mergeBaseCalls)
+	})
+	t.Run("identity fields other than the plan hash and base are the common ones", func(t *testing.T) {
+		assert.Equal(t, "task-1", task.step)
+		assert.Equal(t, "claude", task.executor)
+		assert.Equal(t, "claude", task.command)
+		assert.Equal(t, planPath, task.planFile)
+	})
+	t.Run("the review default still hashes raw bytes and keeps the base ref", func(t *testing.T) {
+		before, _, err := review.fingerprint()
+		require.NoError(t, err)
+		wantRaw, err := planFileHash(planPath)
+		require.NoError(t, err)
+		assert.Equal(t, wantRaw, before)
+
+		require.NoError(t, os.WriteFile(planPath, []byte("### Task 1: a\n\n- [x] one\n- [ ] two\n"), 0o600))
+		ticked, _, err := review.fingerprint()
+		require.NoError(t, err)
+		assert.NotEqual(t, before, ticked, "a tick changes the raw hash of the review identity")
+		assert.Equal(t, "develop", review.baseRef)
+		assert.Empty(t, review.base(), "the failing merge base gives an empty value")
+		assert.Equal(t, 1, mergeBaseCalls)
+
+		require.NoError(t, os.WriteFile(planPath, []byte(open), 0o600))
+	})
+	t.Run("an unreadable plan or branch is an error", func(t *testing.T) {
+		missing := newRoundStore(cfg, deps, testLocator{path: filepath.Join(dir, "missing.md")}, "task-1", withTaskIdentity())
+		_, _, err := missing.fingerprint()
+		require.ErrorContains(t, err, "read plan file")
+
+		noBranch := &Deps{Sessions: &mocks.SessionStoreMock{}, Branch: branchFunc(func() (string, error) { return "", errors.New("detached") })}
+		rs := newRoundStore(cfg, noBranch, testLocator{path: planPath}, "task-1", withTaskIdentity())
+		_, _, err = rs.fingerprint()
+		require.ErrorContains(t, err, "read branch")
+	})
+	t.Run("a nil store stays nil with the option", func(t *testing.T) {
+		assert.Nil(t, newRoundStore(cfg, &Deps{}, testLocator{path: planPath}, "task-1", withTaskIdentity()))
+	})
+}
+
+// a task session ticks the boxes of its own plan, so a restart must still resume it, and a text edit or an
+// unreadable merge base must decide the outcome the same way a review step does, except for the base.
+func TestSessionRound_TaskIdentityRestart(t *testing.T) {
+	planPath := filepath.Join(t.TempDir(), "plan.md")
+	write := func(content string) { require.NoError(t, os.WriteFile(planPath, []byte(content), 0o600)) }
+	write("### Task 1: a\n\n- [ ] one\n- [ ] two\n")
+
+	store := session.NewStore(filepath.Join(t.TempDir(), "progress-plan.txt"))
+	deps := &Deps{
+		Sessions: store,
+		Branch: baseBranches{
+			branchFunc: func() (string, error) { return "feature", nil },
+			base:       func(string) (string, error) { return "", errors.New("no merge-base") },
+		},
+	}
+	// BaseRef is set on purpose: the task identity must ignore it
+	cfg := Config{BaseRef: "main"}
+	newRound := func(exec Executor, log Logger) *sessionRound {
+		rs := newRoundStore(cfg, deps, testLocator{path: planPath}, "task-1", withTaskIdentity())
+		round := newSessionRound(context.Background(), exec, 0, "resume task", log, status.PhaseTask, withRoundStore(rs))
+		round.head = func() string { return "head-1" }
+		return round
+	}
+
+	mock, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: errors.New("signal: killed")})
+	newRound(mock, newMockLogger("")).Run(t.Context(), "full")
+	rec, ok, err := store.Read()
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Equal(t, idA, rec.SessionID)
+	assert.Equal(t, "task-1", rec.Step)
+	assert.Equal(t, status.PhaseTask, rec.Phase)
+	assert.Empty(t, rec.BaseRef)
+	assert.Empty(t, rec.BaseCommit)
+
+	t.Run("a tick between the processes still resumes", func(t *testing.T) {
+		write("### Task 1: a\n\n- [x] one\n- [ ] two\n")
+		mock2, calls := scriptedSessions(t, true, []string{idB}, executor.Result{})
+		log := newMockLogger("")
+		newRound(mock2, log).Run(t.Context(), "full")
+
+		require.Len(t, *calls, 1)
+		assert.Equal(t, "resume task", (*calls)[0].prompt)
+		assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls)[0].spec)
+		assert.Equal(t, []string{"resuming the interrupted task session of the previous run"}, logLines(log))
+		assertNoSessionID(t, log, idA, idB)
+	})
+	t.Run("a text edit between the processes starts a new session", func(t *testing.T) {
+		write("### Task 1: a\n\n- [x] one\n- [ ] two, edited\n")
+		mock2, calls := scriptedSessions(t, true, []string{idB}, executor.Result{})
+		log := newMockLogger("")
+		newRound(mock2, log).Run(t.Context(), "full")
+
+		require.Len(t, *calls, 1)
+		assert.Equal(t, "full", (*calls)[0].prompt)
+		assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[0].spec)
+		lines := logLines(log)
+		require.Len(t, lines, 1)
+		assert.Contains(t, lines[0], "previous task session not resumed:")
+		assertNoSessionID(t, log, idA, idB)
+	})
 }
 
 // the record of a session keeps the plan hash and branch the session started with. a timeout flag

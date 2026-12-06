@@ -434,3 +434,49 @@ func TestFinalizePhase_WithoutGitKeepsNoRecord(t *testing.T) {
 	assert.False(t, (*calls)[0].hasOnStart, "a round without HEAD does not persist")
 	w.noRecord(t)
 }
+
+func TestFinalizePhase_RunOutcome(t *testing.T) {
+	tests := []struct {
+		name          string
+		enabled       bool
+		results       []executor.Result
+		wantErr       error
+		wantCompleted bool
+		wantCalls     int
+	}{
+		{name: "clean finish", enabled: true, results: []executor.Result{{Output: "done"}}, wantCompleted: true, wantCalls: 1},
+		{name: "disabled", enabled: false, wantCalls: 0},
+		{name: "executor error", enabled: true, results: []executor.Result{{Error: errors.New("boom")}}, wantCalls: 1},
+		{
+			name: "failed signal", enabled: true, wantCalls: 1,
+			results: []executor.Result{{Output: "failed", Signal: status.Failed}},
+		},
+		{
+			name: "pattern error handled", enabled: true, wantCalls: 1,
+			results: []executor.Result{{Error: &executor.LimitPatternError{Pattern: "limit", HelpCmd: "usage"}}},
+		},
+		{
+			name: "canceled context", enabled: true, wantCalls: 1,
+			results: []executor.Result{{Error: context.Canceled}}, wantErr: context.Canceled,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			exec := newTaskPhaseMockExecutor(tc.results)
+			phase, _, _ := finalizePhaseFromRunner(t, finalizePhaseTestOpts{
+				cfg: Config{MaxIterations: 50, FinalizeEnabled: tc.enabled}, exec: exec,
+			})
+
+			outcome, err := phase.RunOutcome(t.Context())
+
+			if tc.wantErr != nil {
+				require.ErrorIs(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantCompleted, outcome.Completed)
+			assert.Len(t, exec.RunCalls(), tc.wantCalls)
+		})
+	}
+}

@@ -43,13 +43,27 @@ func NewFinalizePhase(opts FinalizePhaseOpts) *FinalizePhase {
 	}
 }
 
+// FinalizeOutcome reports whether the finalize step ran to a clean end.
+type FinalizeOutcome struct {
+	// Completed is true only when finalize is enabled, the executor returned no error, no pattern
+	// error was handled and the signal is not FAILED. finalize is best effort, so the pipeline continues
+	// in every other case too, but a restarted run must not take such a step for a finished one.
+	Completed bool
+}
+
 // Run executes the optional finalize step; ordinary executor failures are logged and do not fail the pipeline.
 // the session runs in a round that keeps a session record, so a restart resumes an interrupted finalize.
 // a canceled or expired context keeps the record. every other end, a failure or a timeout too, finishes
 // the step and clears it, because finalize runs once and is best effort.
 func (p *FinalizePhase) Run(ctx context.Context) error {
+	_, err := p.RunOutcome(ctx)
+	return err
+}
+
+// RunOutcome executes the optional finalize step like Run and also reports whether it completed.
+func (p *FinalizePhase) RunOutcome(ctx context.Context) (FinalizeOutcome, error) {
 	if !p.cfg.FinalizeEnabled {
-		return nil
+		return FinalizeOutcome{}, nil
 	}
 
 	if p.phaseHolder != nil {
@@ -65,34 +79,34 @@ func (p *FinalizePhase) Run(ctx context.Context) error {
 	// a wrapper can exit 0 with no result after a SIGTERM, so a canceled phase context is not an ended
 	// step: Done would delete the record that the restart needs
 	if err := ctx.Err(); err != nil {
-		return fmt.Errorf("finalize step: %w", err)
+		return FinalizeOutcome{}, fmt.Errorf("finalize step: %w", err)
 	}
 	if errors.Is(result.Error, context.Canceled) || errors.Is(result.Error, context.DeadlineExceeded) {
-		return fmt.Errorf("finalize step: %w", result.Error)
+		return FinalizeOutcome{}, fmt.Errorf("finalize step: %w", result.Error)
 	}
 
 	round.Done()
 
 	if result.Error != nil {
 		if p.policy.HandlePatternMatchError(result.Error, execName) != nil {
-			return nil //nolint:nilerr // intentional: best-effort semantics, log but don't propagate
+			return FinalizeOutcome{}, nil //nolint:nilerr // intentional: best-effort semantics, log but don't propagate
 		}
 		p.log.Print("finalize step failed: %v", result.Error)
-		return nil
+		return FinalizeOutcome{}, nil
 	}
 
 	if execResult.TimedOut {
 		p.log.Print("finalize step timed out (non-blocking)")
-		return nil
+		return FinalizeOutcome{}, nil
 	}
 
 	if result.Signal == SignalFailed {
 		p.log.Print("finalize step reported failure (non-blocking)")
-		return nil
+		return FinalizeOutcome{}, nil
 	}
 
 	p.log.Print("finalize step completed")
-	return nil
+	return FinalizeOutcome{Completed: true}, nil
 }
 
 // newRound creates the session helper of the finalize step. the record keeps origin/<baseRef>, the

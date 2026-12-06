@@ -581,12 +581,12 @@ func TestRunner_ClaudeMdSetupHint_FiredOnceAcrossMultipleRunnerConstructions(t *
 
 func TestRunner_WaitOnLimit_RetriesLimitFromConfig(t *testing.T) {
 	planFile := filepath.Join(t.TempDir(), "plan.md")
-	require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] done"), 0o600))
+	require.NoError(t, os.WriteFile(planFile, []byte(openPlan), 0o600))
 
 	appCfg := testAppConfig(t)
 	appCfg.WaitOnLimit = time.Millisecond
 	appCfg.WaitOnLimitSet = true
-	task := newMockExecutor([]executor.Result{
+	task := newTickingExecutor(t, planFile, []executor.Result{
 		{Error: &executor.LimitPatternError{Pattern: "limit", HelpCmd: "usage"}},
 		{Output: "task done", Signal: status.Completed},
 	})

@@ -66,6 +66,14 @@ func NewReviewPhase(opts ReviewPhaseOpts) *ReviewPhase {
 
 // First runs the comprehensive first review pass and applies first-review timeout semantics.
 func (p *ReviewPhase) First(ctx context.Context) error {
+	_, err := p.FirstOutcome(ctx)
+	return err
+}
+
+// FirstOutcome runs the first review pass like First and reports whether it finished. a claude session
+// that timed out returns no error and no completion, because the run goes on but the pass did not finish.
+// a pass without a review-done signal is a finish: the first review prompt stays silent after fixes.
+func (p *ReviewPhase) FirstOutcome(ctx context.Context) (completed bool, err error) {
 	if p.phaseHolder != nil {
 		p.phaseHolder.Set(status.PhaseReview)
 	}
@@ -212,23 +220,23 @@ func (p *ReviewPhase) section(iteration int, suffix string) status.Section {
 
 // run executes the first review pass in one round. an executor error and the codex timeout error
 // leave the session record, so a restart can resume the session. every other end calls Done.
-func (p *ReviewPhase) run(ctx context.Context, prompt, phaseLabel string) error {
+func (p *ReviewPhase) run(ctx context.Context, prompt, phaseLabel string) (completed bool, err error) {
 	execName := p.cfg.executorName()
 	round := p.newRound(ctx, stepFirstPass)
 	execResult := p.policy.Run(ctx, round.Run, prompt, execName)
 	result := execResult.Result
 	if err := wrapExecutorError(p.policy, result.Error, execName); err != nil {
-		return err
+		return false, err
 	}
 
 	if result.Signal == SignalFailed {
 		round.Done()
-		return errors.New("review failed (FAILED signal received)")
+		return false, errors.New("review failed (FAILED signal received)")
 	}
 
 	// see Loop: a canceled phase context keeps the session record
 	if err := ctx.Err(); err != nil && !IsReviewDone(result.Signal) {
-		return fmt.Errorf("review: %w", err)
+		return false, fmt.Errorf("review: %w", err)
 	}
 
 	if execResult.TimedOut {
@@ -236,11 +244,11 @@ func (p *ReviewPhase) run(ctx context.Context, prompt, phaseLabel string) error 
 			// the record then holds timed_out=true: a restart resumes this session once and drops it
 			// after a second timeout, instead of resuming the same timed-out session on every restart
 			round.noteTimedOut()
-			return fmt.Errorf("%s timed out", phaseLabel)
+			return false, fmt.Errorf("%s timed out", phaseLabel)
 		}
 		round.Done()
 		p.log.Print("warning: %s did not complete cleanly (session timed out), continuing...", phaseLabel)
-		return nil
+		return false, nil
 	}
 
 	round.Done()
@@ -248,5 +256,5 @@ func (p *ReviewPhase) run(ctx context.Context, prompt, phaseLabel string) error 
 		p.log.Print("warning: %s did not complete cleanly, continuing...", phaseLabel)
 	}
 
-	return nil
+	return true, nil
 }

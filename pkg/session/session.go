@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
-	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
@@ -291,8 +290,7 @@ func CommandName(command, executorName string) string {
 // progress-<stem>.txt gives session-<stem>.json and progress.txt gives session.json.
 // the name has no "progress-" prefix, so the web dashboard does not list it.
 func Path(progressPath string) string {
-	name := strings.TrimSuffix(filepath.Base(progressPath), ".txt")
-	return filepath.Join(filepath.Dir(progressPath), "session"+strings.TrimPrefix(name, "progress")+".json")
+	return siblingPath(progressPath, "session")
 }
 
 // Store reads and writes the session record of one progress file.

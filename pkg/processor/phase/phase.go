@@ -27,6 +27,7 @@ const (
 //go:generate moq -out mocks/plan_finder.go -pkg mocks -skip-ensure -fmt goimports . PlanFinder
 //go:generate moq -out mocks/session_executor.go -pkg mocks -skip-ensure -fmt goimports . SessionExecutor
 //go:generate moq -out mocks/session_store.go -pkg mocks -skip-ensure -fmt goimports . SessionStore
+//go:generate moq -out mocks/phases_store.go -pkg mocks -skip-ensure -fmt goimports . PhasesStore
 
 // retryBackoff is the pause before re-running an iteration that timed out or hit
 // a transient retry pattern, applied in the task and review retry loops.
@@ -106,6 +107,19 @@ type SessionStore interface {
 	// Write replaces the stored record.
 	Write(rec session.Record) error
 	// Clear deletes the stored record. a missing record is not an error.
+	Clear() error
+}
+
+// PhasesStore keeps the phases file that belongs to the current progress file: the phases that a run
+// finished, so a restarted run can skip them. it does no locking: the run holds the progress file
+// lock. *session.PhasesStore satisfies it.
+type PhasesStore interface {
+	// Read returns the stored phases. ok is false with a nil error when there is no file. a file with
+	// unusable content is deleted and the error wraps session.ErrDiscarded.
+	Read() (p session.Phases, ok bool, err error)
+	// Write replaces the stored phases.
+	Write(p session.Phases) error
+	// Clear deletes the stored phases. a missing file is not an error.
 	Clear() error
 }
 
@@ -194,6 +208,7 @@ type Deps struct {
 	PlanFinder     PlanFinder
 	RepoState      RepoStateReader
 	Sessions       SessionStore
+	Phases         PhasesStore
 	Branch         BranchReader
 }
 
