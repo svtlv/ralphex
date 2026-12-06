@@ -7,25 +7,25 @@ cask "ralphex.windows" do
     end
   end
 
-  version "1.7.0-windows.5"
+  version "1.7.0-windows.6"
 
   on_macos do
     on_arm do
-      sha256 "7f6a73a6736ac0dfb89eb459e9201e04e6ee8c850210acf1cbac6385de79b88e"
+      sha256 "c4c616aa9d3321ce8ab276463fa96492059be7dcc364ee7c1f93d75af96e2723"
       url "https://github.com/svtlv/ralphex/releases/download/v#{version}/ralphex_#{version}_darwin_arm64.tar.gz"
     end
     on_intel do
-      sha256 "25238536f8490044ac6ff86cff79ba9be61dc605b960a52534eed9c7ad48984f"
+      sha256 "5c623552d50b5ed8108cea0fc740c507a826b02ed044ed5977955655e5a3ead9"
       url "https://github.com/svtlv/ralphex/releases/download/v#{version}/ralphex_#{version}_darwin_amd64.tar.gz"
     end
   end
   on_linux do
     on_arm do
-      sha256 "405684227bd17d3765fdd0c6aa0727f7cf09a28ff74d02e462ad3fae6a78dc1f"
+      sha256 "a96fbdf74681575e9acce023f4e7cbeac59dbaa443379fa2bea37a305b173460"
       url "https://github.com/svtlv/ralphex/releases/download/v#{version}/ralphex_#{version}_linux_arm64.tar.gz"
     end
     on_intel do
-      sha256 "481e46168d294b99277f4e6937847475bae60fe8b4eda98fe1ad8bbe41ce78cd"
+      sha256 "3945e0337d36c59e093e815b0a68c4a612a48935fe2346855464ea1e434f4139"
       url "https://github.com/svtlv/ralphex/releases/download/v#{version}/ralphex_#{version}_linux_amd64.tar.gz"
     end
   end
