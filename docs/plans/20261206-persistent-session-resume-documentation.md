@@ -73,10 +73,10 @@ Docs-only story, the last one of the epic in `docs/designs/20261203-persistent-s
 - Delete: `docs/backlog/session-ids-lost-on-process-restart.md`
 - Modify: `docs/backlog/README.md`
 
-- [ ] delete docs/backlog/session-ids-lost-on-process-restart.md
-- [ ] remove its line (item 5) from docs/backlog/README.md and renumber the next item in the "Next: actionable fixes" list, so the numbers stay in order
-- [ ] grep the repo (except docs/plans/completed and docs/designs) for `session-ids-lost-on-process-restart` and fix every remaining link. `docs/designs/20261203-persistent-session-resume.md` links to the item (lines 8 and 203); the design file is off-limits, so those links stay and are historical
-- [ ] check the remaining items in docs/backlog/ that say session resume is missing (for example 20261206-worktree-restart-after-crash.md) and fix any text that is now false
+- [x] delete docs/backlog/session-ids-lost-on-process-restart.md
+- [x] remove its line (item 5) from docs/backlog/README.md and renumber the next item in the "Next: actionable fixes" list, so the numbers stay in order
+- [x] grep the repo (except docs/plans/completed and docs/designs) for `session-ids-lost-on-process-restart` and fix every remaining link. `docs/designs/20261203-persistent-session-resume.md` links to the item (lines 8 and 203); the design file is off-limits, so those links stay and are historical
+- [x] check the remaining items in docs/backlog/ that say session resume is missing (for example 20261206-worktree-restart-after-crash.md) and fix any text that is now false
 
 ### Task 5: Sweep for stale statements
 

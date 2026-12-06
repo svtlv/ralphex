@@ -15,9 +15,7 @@ The linked records contain the requirements and the `worth` decisions. This orde
    This depends on the external authentication decision.
 4. [Reject unknown pi thinking levels](pi-ignores-unknown-thinking-level.md).
    Check upstream behavior before you select a fix for this fork. This is separate from reporting the effective thinking level.
-5. [Persist session ids for every phase](session-ids-lost-on-process-restart.md).
-   Resume plan, task and review sessions after a process restart, for the claude and the codex setups.
-6. [Restart after a killed worktree run](20261206-worktree-restart-after-crash.md).
+5. [Restart after a killed worktree run](20261206-worktree-restart-after-crash.md).
    A killed `--worktree` run blocks the restart, so session resume cannot start.
 
 ## Design decisions (`worth: maybe`, not rejected)
