@@ -1283,8 +1283,12 @@ func newTestRunner(opts testRunnerOpts) *Runner {
 	external := NewExternalReviewPhase(ExternalReviewPhaseOpts{
 		Cfg: opts.cfg, Log: opts.log, External: opts.execs.External, Custom: opts.execs.Custom, Review: review,
 		Policy: policy, Prompts: prompts, Breaks: breaks, Git: git, PhaseHolder: opts.holder, IterationDelay: iterDelay,
+		Deps: deps, Locator: locator,
 	})
-	finalize := NewFinalizePhase(FinalizePhaseOpts{Cfg: opts.cfg, Log: opts.log, Exec: review, Policy: policy, Prompts: prompts, PhaseHolder: opts.holder})
+	finalize := NewFinalizePhase(FinalizePhaseOpts{
+		Cfg: opts.cfg, Log: opts.log, Exec: review, Policy: policy, Prompts: prompts, PhaseHolder: opts.holder,
+		Git: git, Deps: deps, Locator: locator,
+	})
 	planCreation := NewPlanCreationPhase(PlanCreationPhaseOpts{
 		Cfg: opts.cfg, Log: opts.log, Exec: opts.execs.Task, Policy: policy, Prompts: prompts,
 		Deps: deps, PhaseHolder: opts.holder, IterationDelay: iterDelay,

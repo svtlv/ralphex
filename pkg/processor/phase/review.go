@@ -208,10 +208,7 @@ func (p *ReviewPhase) headHash() string {
 // sessionTimeout returns the configured per-session timeout, 0 when none applies.
 // the review phase always runs claude or codex, so the policy's executor gating always holds.
 func (p *ReviewPhase) sessionTimeout() time.Duration {
-	if p.cfg.AppConfig == nil {
-		return 0
-	}
-	return p.cfg.AppConfig.SessionTimeout
+	return p.cfg.sessionTimeout()
 }
 
 func (p *ReviewPhase) section(iteration int, suffix string) status.Section {

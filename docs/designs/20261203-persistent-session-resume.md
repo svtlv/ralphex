@@ -226,7 +226,7 @@ The plan of each story settles the questions of its rows and records the answer.
 | 4 | 3 | Where the phase reports "step finished" | An explicit `Done()` call on the round from each phase at the points listed in Lifecycle. |
 | 5 | 3 | Wording of the three log lines | As in Target architecture; no session id in the log. |
 | 6 | 4 | Does a pause resume also need the plan file mtime | No: the plan hash covers an edit. |
-| 7 | 5 | Plan creation after the user answered a QUESTION and the process died before the next iteration | Fresh session; the answer is in the progress file. |
+| 7 | 5 | Plan creation after the user answered a QUESTION and the process died before the next iteration | Settled by Story 5: fresh session. The record is cleared when the iteration ends with QUESTION, PLAN_DRAFT or PLAN_READY, as soon as the executor returns and before the user is asked. The next iteration starts fresh and reads the Q&A and the draft review from the progress file. A revise feedback that was only in memory is also in the progress file, so it is not lost. |
 | 8 | 7 | Where the finished phases are stored | In the Story 1 store package, a second small file `phases-<stem>.json` (same dir, 0600, atomic, no `progress-` prefix), so the session record format stays version 1. |
 | 9 | 7 | Does a HEAD that moved by a commit outside ralphex (ancestor rule passes) still skip | Yes; only a rewrite (recorded HEAD not an ancestor) runs the phases again. |
 

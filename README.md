@@ -1121,7 +1121,7 @@ Provider-related CLI flags (`--claude-command`, `--claude-args`, `--external-rev
 | `task_model` | Model for task execution as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Effort: `low`, `medium`, `high`, `xhigh`, `max`. Appended as `--model <m>` and/or `--effort <e>` to `claude_command`; custom wrappers may ignore or implement the flags. Under `--codex`, selects the codex task-phase model/effort instead (see *Model selection under `--codex`*) | empty |
 | `review_model` | Model for review phases as `model[:effort]`. Falls back to `task_model` if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex review-phase model/effort | empty |
 | `codex_enabled` | Enable codex review phase | `true` |
-| `codex_command` | Codex CLI command; with `--codex` or `executor = codex`, a wrapper must forward `exec <options> resume <id> -` to codex (see Transient retry) | `codex` |
+| `codex_command` | Codex CLI command; a wrapper must forward `exec <options> resume <id> -` to codex, because the codex executor (`--codex` or `executor = codex`) and the external codex review resume retried and restarted sessions (see Transient retry) | `codex` |
 | `codex_model` | Codex model ID. Set to an empty value (`codex_model =`) in user config to inherit from `~/.codex/config.toml` instead | `gpt-5.6-sol` |
 | `codex_reasoning_effort` | Reasoning effort level. Set to an empty value (`codex_reasoning_effort =`) in user config to inherit from `~/.codex/config.toml` instead | `high` |
 | `codex_timeout_ms` | Codex timeout in ms | `3600000` |

@@ -57,6 +57,16 @@ func (c Config) executorName() string {
 	return "claude"
 }
 
+// sessionTimeout returns the configured per-session timeout, 0 when none applies. a session round
+// gives the same value to the replacement session it starts after a refused resume, so the policy's
+// executor gating must hold for the phase that uses it: claude, or every call under --codex.
+func (c Config) sessionTimeout() time.Duration {
+	if c.AppConfig == nil {
+		return 0
+	}
+	return c.AppConfig.SessionTimeout
+}
+
 // wrapExecutorError wraps a phase executor error, routing through pattern-match handling first.
 // shared by task, review, and plan-creation phases (distinct from external_review's break-aware variant).
 func wrapExecutorError(policy Policy, err error, execName string) error {

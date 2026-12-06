@@ -40,6 +40,9 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Codex rollout lookup ignores CODEX_HOME](20261203-codex-rollout-ignores-codex-home.md)
 - [Codex session id in the error tail](20261206-codex-session-id-in-error-tail.md)
 - [Orphan executor after a ralphex kill](20261206-orphan-executor-survives-ralphex-kill.md)
+- [Finalize restart after a moved HEAD](20261206-finalize-restart-after-head-moved.md)
+- [Evaluation timeout runs codex again](20261206-external-eval-timeout-reruns-codex.md)
+- [Plan written before a crash skips the plan review](20261206-plan-written-before-crash-skips-plan-review.md)
 
 ## Existing plans
 
