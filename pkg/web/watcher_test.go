@@ -17,6 +17,7 @@ import (
 	"github.com/tmaxmax/go-sse"
 
 	"github.com/svtlv/ralphex/pkg/progress"
+	sessionrec "github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -68,6 +69,10 @@ func TestIsProgressFile(t *testing.T) {
 		{"session-test.json", false},
 		{"session.json", false},
 		{"/some/project/.ralphex/progress/session-test.json", false},
+		{"phases-test.json", false},
+		{"phases.json", false},
+		{"phases-test.tmp", false},
+		{"/some/project/.ralphex/progress/phases-test.json", false},
 		{"", false},
 	}
 
@@ -305,6 +310,68 @@ func TestWatcher_HandleEventIgnoresSessionRecord(t *testing.T) {
 			assert.Len(t, sm.All(), 1)
 		})
 	}
+}
+
+func TestWatcher_HandleEventIgnoresPhasesFile(t *testing.T) {
+	tests := []struct {
+		name string
+		op   fsnotify.Op
+	}{
+		{name: "create", op: fsnotify.Create},
+		{name: "write", op: fsnotify.Write},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			// a progress file in the same directory: an event treated as a progress
+			// event would run discovery on the directory and add its session
+			progressPath := filepath.Join(dir, "progress-test.txt")
+			createProgressFile(t, progressPath, "plan.md", "main", "full")
+			phasesStore := sessionrec.NewPhasesStore(progressPath)
+			require.NoError(t, phasesStore.Write(sessionrec.Phases{
+				Mode:     "full",
+				Executor: "claude",
+				Entries:  []sessionrec.PhaseEntry{{Name: "task", Head: "0123456789abcdef0123456789abcdef01234567"}},
+			}))
+			require.FileExists(t, phasesStore.Path())
+
+			sm := NewSessionManager()
+			t.Cleanup(sm.Close)
+			w, err := NewWatcher([]string{dir}, sm)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, w.Close()) })
+
+			w.handleEvent(fsnotify.Event{Name: phasesStore.Path(), Op: tc.op})
+
+			assert.Empty(t, sm.All())
+
+			// control: the same event for the progress file does add a session
+			w.handleEvent(fsnotify.Event{Name: progressPath, Op: tc.op})
+			assert.Len(t, sm.All(), 1)
+		})
+	}
+}
+
+func TestSessionManager_DiscoverIgnoresPhasesFile(t *testing.T) {
+	root := t.TempDir()
+	progressDir := filepath.Join(root, ".ralphex", "progress")
+	require.NoError(t, os.MkdirAll(progressDir, 0o750))
+	progressPath := filepath.Join(progressDir, "progress-test.txt")
+	createProgressFile(t, progressPath, "plan.md", "main", "full")
+	// phases-test.json and the bare phases.json name of a plan-less progress.txt
+	for _, name := range []string{"phases-test.json", "phases.json"} {
+		require.NoError(t, os.WriteFile(filepath.Join(progressDir, name), []byte("{}"), 0o600))
+	}
+
+	m := NewSessionManager()
+	t.Cleanup(m.Close)
+
+	ids, err := m.DiscoverRecursive(root)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{sessionIDFromPath(progressPath)}, ids)
+	assert.Len(t, m.All(), 1)
 }
 
 func TestWatcher_WatchesSubdirectories(t *testing.T) {

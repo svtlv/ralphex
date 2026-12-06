@@ -59,13 +59,13 @@ A restarted run of the same plan, mode, branch and executor must not repeat the 
 - Modify: `pkg/progress/progress_test.go`
 - Modify: `pkg/web/watcher_test.go`
 
-- [ ] in `archiveAndTruncateCompleted`, clear `session.NewPhasesStore(f.Name())` next to the session record clear, before the truncate; a failed clear rolls back the new archive like the session record does
-- [ ] update the doc comment of `archiveAndTruncateCompleted` to name both files
-- [ ] test: a completed log with a phases file and a session file is archived, both files are gone, the canonical file is truncated
-- [ ] test: a log with a `Failed:` footer or no footer keeps the phases file
-- [ ] test: the clear failure path withdraws the archive and keeps the log
-- [ ] test in the web watcher: `phases-*.json` and `phases.json` are not listed as progress files
-- [ ] run `go test ./pkg/progress/... ./pkg/web/...` - must pass before task 3
+- [x] in `archiveAndTruncateCompleted`, clear `session.NewPhasesStore(f.Name())` next to the session record clear, before the truncate; a failed clear rolls back the new archive like the session record does
+- [x] update the doc comment of `archiveAndTruncateCompleted` to name both files
+- [x] test: a completed log with a phases file and a session file is archived, both files are gone, the canonical file is truncated
+- [x] test: a log with a `Failed:` footer or no footer keeps the phases file
+- [x] test: the clear failure path withdraws the archive and keeps the log
+- [x] test in the web watcher: `phases-*.json` and `phases.json` are not listed as progress files
+- [x] run `go test ./pkg/progress/... ./pkg/web/...` - must pass before task 3
 
 ### Task 3: FinishedPhases helper in pkg/processor/phase
 
