@@ -46,11 +46,11 @@ Docs-only story, the last one of the epic in `docs/designs/20261203-persistent-s
 **Files:**
 - Modify: `CLAUDE.md`
 
-- [ ] read pkg/session/phases.go, pkg/processor/phase/finished.go, the `runFinishable`/`runExternalReview`/`runFinalize` code in pkg/processor/runner.go, `archiveAndTruncateCompleted` in pkg/progress/progress.go and `TaskPhase.Run` in pkg/processor/phase/task.go
-- [ ] compare the "Finished-phase skipping" bullet with the code and fix anything that differs: file `phases-<stem>.json`, phase names and order, guard fields (plan path and hash, branch, review base ref and merge base, executor kind, external review tool, HEAD equal to or descending from the saved HEAD), contiguous-prefix cut that fails closed, what counts as a clean finish, the log lines `skipping <phase>: finished in the previous run` and `not skipping <phase>: <reason>`
-- [ ] place the bullet directly after the session resume bullets and add one sentence that says how the two features work together: a restart skips finished phases, then the first unfinished phase resumes its own session if the record matches
-- [ ] confirm that `archiveAndTruncateCompleted` deletes the phases file and `TaskPhase.Run` returns `all tasks already completed, skipping task execution` when no task is open, and say so
-- [ ] if the code and an earlier statement differ in a way that needs a code change, write a backlog item in docs/backlog/ and add it to docs/backlog/README.md (do not change code)
+- [x] read pkg/session/phases.go, pkg/processor/phase/finished.go, the `runFinishable`/`runExternalReview`/`runFinalize` code in pkg/processor/runner.go, `archiveAndTruncateCompleted` in pkg/progress/progress.go and `TaskPhase.Run` in pkg/processor/phase/task.go
+- [x] compare the "Finished-phase skipping" bullet with the code and fix anything that differs: file `phases-<stem>.json`, phase names and order, guard fields (plan path and hash, branch, review base ref and merge base, executor kind, external review tool, HEAD equal to or descending from the saved HEAD), contiguous-prefix cut that fails closed, what counts as a clean finish, the log lines `skipping <phase>: finished in the previous run` and `not skipping <phase>: <reason>`
+- [x] place the bullet directly after the session resume bullets and add one sentence that says how the two features work together: a restart skips finished phases, then the first unfinished phase resumes its own session if the record matches
+- [x] confirm that `archiveAndTruncateCompleted` deletes the phases file and `TaskPhase.Run` returns `all tasks already completed, skipping task execution` when no task is open, and say so
+- [x] if the code and an earlier statement differ in a way that needs a code change, write a backlog item in docs/backlog/ and add it to docs/backlog/README.md (do not change code) (none needed - only doc wording differed)
 
 ### Task 3: Update llms.txt, README.md and docs/custom-providers.md
 
