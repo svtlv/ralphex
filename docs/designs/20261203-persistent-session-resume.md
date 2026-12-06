@@ -43,7 +43,7 @@ A restarted run also skips the phases that the previous run of the same plan alr
 - A task iteration always starts a fresh session that reads the plan again. A Ctrl+\ pause re-runs the same task in a fresh session, so the user can edit the plan during the pause.
 - `retryPolicy.Run` (`pkg/processor/execution_policy.go`) waits out a limit (`--wait`) and calls the run function again inside one call. It reads `Result.Fallback` for the timeout verdict of a fallback session.
 - `ClaudeExecutor.CanResume` (`pkg/executor/executor.go`) is true for `claude` and for `agrouter` with `exec claude` args. The claude id is known before the process starts (`NewSessionID`).
-- `CodexExecutor.CanResume` (`pkg/executor/codex.go:184`) is true only for the real `codex` binary. Codex assigns the id. ralphex reads it from the stderr banner (`extractSessionID`), and returns it only in `Result.SessionID` after the process ends. A process killed during the session loses it.
+- `CodexExecutor.CanResume` (`pkg/executor/codex.go`) is true for every `codex_command` (Story 2); a wrapper must forward `exec <options> resume <id> -`. Codex assigns the id. ralphex reads it from the stderr banner (`extractSessionID`), and returns it only in `Result.SessionID` after the process ends. A process killed during the session loses it.
 - The progress file is `.ralphex/progress/progress-<stem>.txt` (`pkg/progress/progress.go`, `progressFilename`). `NewLogger` holds an exclusive flock on it for the whole run, so only one ralphex uses one progress path. A file with a `Completed:` footer is archived and truncated on reuse; a failed or interrupted run keeps its file. The dashboard discovers only `progress-*.txt` (`pkg/web/watcher.go`, `isProgressFile`).
 
 ## 3. Target architecture

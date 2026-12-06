@@ -1415,6 +1415,44 @@ func TestCodexExecutor_Run_LimitPattern_StderrCancellation(t *testing.T) {
 	assert.NotErrorAs(t, result.Error, &patternErr)
 }
 
+func TestIsCodexErrorLine_timestampNotAccepted(t *testing.T) {
+	// the shared limit/error gate stays strict: a timestamped tool log echoed on stderr must not pass
+	for _, line := range []string{
+		"[10:40:06] ERROR: rate limit exceeded",
+		"[26-05-18 10:40:06] ERROR: timestamped",
+		"[2026-05-18T10:40:06.123Z] ERROR: iso",
+	} {
+		assert.False(t, isCodexErrorLine(line), line)
+	}
+}
+
+func TestIsCodexMissingSessionLine(t *testing.T) {
+	tests := []struct {
+		name string
+		line string
+		want bool
+	}{
+		{"plain ERROR", "ERROR: no rollout found", true},
+		{"timestamp then ERROR", "[26-05-18 10:40:06] ERROR: timestamped", true},
+		{"timestamp then prose", "[26-05-18 10:40:06] the code logs an error: foo", false},
+		{"timestamp only", "[26-05-18 10:40:06]", false},
+		{"iso timestamp then ERROR", "[2026-05-18T10:40:06.123Z] ERROR: iso", true},
+		{"non-timestamp tag then ERROR", "[build] ERROR: rate limit exceeded", false},
+		{"digit-led tag with letters then ERROR", "[3 builds] ERROR: rate limit exceeded", false},
+		{"numeric tag then ERROR", "[1] ERROR: rate limit exceeded", false},
+		{"partial time tag then ERROR", "[10:40] ERROR: rate limit exceeded", false},
+		{"time only then ERROR", "[10:40:06] ERROR: timed", true},
+		{"zone offset then ERROR", "[2026-05-18 10:40:06+05:30] ERROR: zoned", true},
+		{"prose", "the code logs an error: foo", false},
+		{"empty", "", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, isCodexMissingSessionLine(tc.line))
+		})
+	}
+}
+
 func TestIsCodexErrorLine(t *testing.T) {
 	tests := []struct {
 		name string
@@ -1970,6 +2008,22 @@ func TestCodexExecutor_findRolloutFile(t *testing.T) {
 		got := e.findRolloutFile(ctx, "019e3bbe-9788-79f1-b668-222222222222")
 		assert.Empty(t, got)
 	})
+
+	t.Run("canceled ctx still finds a file created before the cancel", func(t *testing.T) {
+		sessionID := "019e3bbe-9788-79f1-b668-333333333333"
+		dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "19")
+		require.NoError(t, os.MkdirAll(dir, 0o750))
+		path := filepath.Join(dir, "rollout-2026-05-19T10-40-06-"+sessionID+".jsonl")
+		ctx, cancel := context.WithCancel(context.Background())
+		// the file appears after the first lookup, then the run ends and the context is canceled
+		go func() {
+			time.Sleep(30 * time.Millisecond)
+			_ = os.WriteFile(path, nil, 0o600)
+			cancel()
+		}()
+		got := e.findRolloutFile(ctx, sessionID)
+		assert.Equal(t, path, got)
+	})
 }
 
 func TestCodexExecutor_processStderr_emitsSessionID(t *testing.T) {
@@ -2121,6 +2175,12 @@ func TestCodexExecutor_RunSession_sessionID(t *testing.T) {
 			stderr: codexBanner(),
 			want:   resumeTestSessionID,
 		},
+		{
+			name:   "resume with another banner id returns the banner id",
+			spec:   SessionSpec{ID: "11111111-1111-4111-8111-111111111111", Resume: true},
+			stderr: codexBanner(),
+			want:   resumeTestSessionID,
+		},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2150,6 +2210,7 @@ func TestCodexExecutor_RunSession_workdirWithLineBreak(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "evil\nsession id: "+forged)
 	require.NoError(t, os.Mkdir(dir, 0o700))
 	t.Chdir(dir)
+	cleanDir := t.TempDir()
 
 	banner := "workdir: " + dir + "\nmodel: gpt\nsession id: " + resumeTestSessionID + "\n"
 	tests := []struct {
@@ -2164,12 +2225,18 @@ func TestCodexExecutor_RunSession_workdirWithLineBreak(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			mock := &mockCodexRunner{
 				runFunc: func(_ context.Context, _ string, _ ...string) (CodexStreams, func() error, error) {
+					// the trust decision must come before the child starts, so a later change has no effect
+					t.Chdir(cleanDir)
 					return mockStreams(banner, "out"), mockWaitError(nil), nil
 				},
 			}
 			e := &CodexExecutor{runner: mock}
-			result := e.RunSession(context.Background(), "p", tc.spec)
+			var reports []string
+			spec := tc.spec
+			spec.OnStart = func(id string) { reports = append(reports, id) }
+			result := e.RunSession(context.Background(), "p", spec)
 			assert.Equal(t, tc.want, result.SessionID)
+			assert.Empty(t, reports, "an untrusted banner must not be reported")
 		})
 	}
 }
@@ -2202,20 +2269,30 @@ func TestWorkdirHasLineBreak(t *testing.T) {
 // session's text into the progress log.
 func TestCodexExecutor_processStderr_untrustedBannerSendsNoID(t *testing.T) {
 	tests := []struct {
-		name      string
-		untrusted bool
-		wantID    string
+		name        string
+		untrusted   bool
+		wantID      string
+		wantReports []string
 	}{
-		{name: "trusted banner", wantID: resumeTestSessionID},
+		{name: "trusted banner", wantID: resumeTestSessionID, wantReports: []string{resumeTestSessionID}},
 		{name: "untrusted banner", untrusted: true, wantID: ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			e := &CodexExecutor{}
 			ch := make(chan string, 1)
-			res := e.processStderr(context.Background(), strings.NewReader(codexBanner()),
-				stderrStreamOpts{sessionIDCh: ch, untrustedBanner: tc.untrusted})
+			var reports []string
+			res := e.processStderr(context.Background(), strings.NewReader(codexBanner()), stderrStreamOpts{
+				sessionIDCh: ch,
+				onStart: func(id string) {
+					// a slow callback must not delay the rollout tail, so the id is sent first
+					assert.Len(t, ch, 1, "the tailer must get the id before the start report")
+					reports = append(reports, id)
+				},
+				untrustedBanner: tc.untrusted,
+			})
 			assert.Equal(t, tc.wantID, res.sessionID)
+			assert.Equal(t, tc.wantReports, reports)
 			select {
 			case id := <-ch:
 				assert.Equal(t, tc.wantID, id)
@@ -2224,6 +2301,24 @@ func TestCodexExecutor_processStderr_untrustedBannerSendsNoID(t *testing.T) {
 			}
 		})
 	}
+}
+
+// a slow start callback holds the stderr reader, so the lines after the banner are handled only when it
+// returns. they must still reach the error tail and the live pattern scan.
+func TestCodexExecutor_processStderr_slowOnStartKeepsLaterLines(t *testing.T) {
+	e := &CodexExecutor{ErrorPatterns: []string{"boom"}}
+	released := false
+	res := e.processStderr(context.Background(), strings.NewReader(codexBanner()+"ERROR: boom happened\n"), stderrStreamOpts{
+		onStart: func(string) {
+			time.Sleep(50 * time.Millisecond)
+			released = true
+		},
+	})
+
+	assert.True(t, released)
+	assert.Equal(t, resumeTestSessionID, res.sessionID)
+	assert.Equal(t, "boom", res.errorMatch)
+	assert.Contains(t, res.lastLines, "ERROR: boom happened")
 }
 
 // a failed codex resume of an unknown thread must surface the missing-session text in the error,
@@ -2255,6 +2350,9 @@ func TestCodexExecutor_RunSession_MissingSessionDiagnosticText(t *testing.T) {
 	}{
 		{name: "cli error line", stderr: "ERROR: no rollout found for thread id " + resumeTestSessionID + "\n",
 			want: "ERROR: no rollout found for thread id " + resumeTestSessionID},
+		{name: "cli error line with timestamp prefix",
+			stderr: "[26-05-18 10:40:06] ERROR: no rollout found for thread id " + resumeTestSessionID + "\n",
+			want:   "[26-05-18 10:40:06] ERROR: no rollout found for thread id " + resumeTestSessionID},
 		{name: "echoed tool output with another id", stderr: "ERROR: no rollout found for thread id abc\n", want: ""},
 		{name: "echoed tool output without an id", stderr: "ERROR: no rollout found for thread id\n", want: ""},
 		{name: "model text quotes the message", stderr: "the code matches no rollout found for thread id\n", want: ""},
@@ -2317,25 +2415,153 @@ func TestCodexExecutor_RunSession_startErrorKeepsResumeID(t *testing.T) {
 	assert.Empty(t, fresh.SessionID)
 }
 
-func TestCodexExecutor_CanResume(t *testing.T) {
+// the report must reach the caller while codex still runs: the fake process writes the banner and
+// keeps its output open until the report arrives. the time limit turns a missing report into a
+// test failure instead of a hang.
+func TestCodexExecutor_RunSession_reportsStartDuringRun(t *testing.T) {
+	stderrR, stderrW := io.Pipe()
+	stdoutR, stdoutW := io.Pipe()
+	reported := make(chan struct{}, 1)
+	reportedWhileRunning := make(chan bool, 1)
+	var mu sync.Mutex
+	var events []string
+	record := func(event string) {
+		mu.Lock()
+		defer mu.Unlock()
+		events = append(events, event)
+	}
+
+	mock := &mockCodexRunner{
+		runFunc: func(_ context.Context, _ string, _ ...string) (CodexStreams, func() error, error) {
+			go func() {
+				defer stderrW.Close()
+				defer stdoutW.Close()
+				_, _ = stderrW.Write([]byte(codexBanner()))
+				select {
+				case <-reported:
+					reportedWhileRunning <- true
+				case <-time.After(5 * time.Second):
+					reportedWhileRunning <- false
+				}
+			}()
+			wait := func() error {
+				record("wait")
+				return nil
+			}
+			return CodexStreams{Stderr: stderrR, Stdout: stdoutR}, wait, nil
+		},
+	}
+	e := &CodexExecutor{runner: mock}
+
+	result := e.RunSession(context.Background(), "p", SessionSpec{OnStart: func(id string) {
+		record("report " + id)
+		select {
+		case reported <- struct{}{}:
+		default:
+		}
+	}})
+
+	require.NoError(t, result.Error)
+	assert.True(t, <-reportedWhileRunning, "report must arrive before the process closes its output")
+	mu.Lock()
+	defer mu.Unlock()
+	assert.Equal(t, []string{"report " + resumeTestSessionID, "wait"}, events)
+}
+
+func TestCodexExecutor_RunSession_startReport(t *testing.T) {
+	const otherID = "11111111-1111-4111-8111-111111111111"
 	tests := []struct {
-		command string
-		want    bool
+		name     string
+		spec     SessionSpec
+		stderr   string
+		startErr error
+		want     []string
 	}{
-		{command: "", want: true},
-		{command: "codex", want: true},
-		{command: "/usr/local/bin/codex", want: true},
-		{command: `C:\Users\me\.codex\bin\codex.exe`, want: true},
-		{command: "CODEX.EXE", want: true},
-		{command: ".ralphex/scripts/codex-agrouter.sh", want: false},
-		{command: "scripts/codex-as-claude/codex-as-claude.sh", want: false},
-		{command: "agrouter", want: false},
-		{command: "my-codex", want: false},
+		{name: "fresh run reports the banner id", stderr: codexBanner(), want: []string{resumeTestSessionID}},
+		{
+			name:   "resume reports the banner id",
+			spec:   SessionSpec{ID: otherID, Resume: true},
+			stderr: codexBanner(),
+			want:   []string{resumeTestSessionID},
+		},
+		{
+			name:   "two banner lines report the first id once",
+			stderr: codexBanner() + "session id: " + otherID + "\n",
+			want:   []string{resumeTestSessionID},
+		},
+		{name: "no banner gives no report", stderr: "--------\nmodel: gpt-5.5\n--------\n"},
+		{name: "resume without a banner gives no report", spec: SessionSpec{ID: resumeTestSessionID, Resume: true}},
+		{name: "workdir line with a session id gives no report", stderr: "workdir: /tmp/session id: " + otherID + "\n"},
+		{name: "start error gives no report", spec: SessionSpec{ID: resumeTestSessionID, Resume: true}, startErr: errors.New("not found")},
 	}
 	for _, tc := range tests {
-		t.Run(tc.command, func(t *testing.T) {
-			e := &CodexExecutor{Command: tc.command}
-			assert.Equal(t, tc.want, e.CanResume())
+		t.Run(tc.name, func(t *testing.T) {
+			mock := &mockCodexRunner{
+				runFunc: func(_ context.Context, _ string, _ ...string) (CodexStreams, func() error, error) {
+					if tc.startErr != nil {
+						return CodexStreams{}, nil, tc.startErr
+					}
+					return mockStreams(tc.stderr, "out"), mockWait(), nil
+				},
+			}
+			e := &CodexExecutor{runner: mock}
+			var got []string
+			spec := tc.spec
+			spec.OnStart = func(id string) { got = append(got, id) }
+
+			result := e.RunSession(context.Background(), "p", spec)
+
+			if tc.startErr != nil {
+				require.Error(t, result.Error)
+			} else {
+				require.NoError(t, result.Error)
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
+}
+
+func TestCodexExecutor_CanResume(t *testing.T) {
+	for _, command := range []string{"", "codex", ".ralphex/scripts/codex-agrouter.sh", "scripts/codex-as-claude/codex-as-claude.sh"} {
+		t.Run(command, func(t *testing.T) {
+			assert.True(t, (&CodexExecutor{Command: command}).CanResume(), "every codex_command can resume")
+		})
+	}
+}
+
+// checks only the command and argv that ralphex builds; forwarding them is the wrapper's job.
+func TestCodexExecutor_RunSession_wrapperResume(t *testing.T) {
+	tests := []struct {
+		name    string
+		command string
+	}{
+		{name: "agrouter script", command: ".ralphex/scripts/codex-agrouter.sh"},
+		{name: "agrouter binary", command: "agrouter"},
+		{name: "custom name", command: "my-codex"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			t.Setenv("USERPROFILE", home)
+			var gotName string
+			var gotArgs []string
+			mock := &mockCodexRunner{
+				runFunc: func(_ context.Context, name string, args ...string) (CodexStreams, func() error, error) {
+					gotName, gotArgs = name, args
+					return mockStreams("", "out"), mockWait(), nil
+				},
+			}
+			e := &CodexExecutor{Command: tc.command, runner: mock}
+
+			result := e.RunSession(context.Background(), "p", SessionSpec{ID: resumeTestSessionID, Resume: true})
+
+			require.NoError(t, result.Error)
+			assert.Equal(t, tc.command, gotName)
+			require.GreaterOrEqual(t, len(gotArgs), 4)
+			assert.Equal(t, "exec", gotArgs[0])
+			assert.Equal(t, []string{"resume", resumeTestSessionID, "-"}, gotArgs[len(gotArgs)-3:])
+			assert.Equal(t, resumeTestSessionID, result.SessionID)
 		})
 	}
 }
@@ -2402,6 +2628,130 @@ func TestCodexExecutor_RunSession_resumeTailsOnlyNewRecords(t *testing.T) {
 	joined := strings.Join(captured, "\n")
 	assert.Contains(t, joined, "new work")
 	assert.NotContains(t, joined, "old research", "records before the resume offset must not replay")
+}
+
+// a wrapper that drops `resume <id> -` makes codex start a new session. the resume offset belongs
+// to the old rollout file, so the new session's file must be read from its start.
+func TestCodexExecutor_RunSession_resumeWithNewBannerIDTailsWholeFile(t *testing.T) {
+	const oldID = "11111111-1111-4111-8111-111111111111"
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("RALPHEX_DOCKER", "")
+
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "18")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	record := func(text string) string {
+		return `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"` + text + `"}]}}` + "\n"
+	}
+	rollout := func(id string) string { return filepath.Join(dir, "rollout-2026-05-18T10-40-06-"+id+".jsonl") }
+	require.NoError(t, os.WriteFile(rollout(oldID), []byte(strings.Repeat(record("old research"), 5)), 0o600))
+
+	var (
+		mu       sync.Mutex
+		captured []string
+		once     sync.Once
+	)
+	seen := make(chan struct{})
+	mock := &mockCodexRunner{
+		runFunc: func(_ context.Context, _ string, _ ...string) (CodexStreams, func() error, error) {
+			require.NoError(t, os.WriteFile(rollout(resumeTestSessionID), []byte(record("first new record")), 0o600))
+			wait := func() error {
+				select { // keep the process alive until the tailer shows the record
+				case <-seen:
+				case <-time.After(2 * time.Second):
+				}
+				return nil
+			}
+			return mockStreams(codexBanner(), "done"), wait, nil
+		},
+	}
+	e := &CodexExecutor{runner: mock, OutputHandler: func(text string) {
+		mu.Lock()
+		defer mu.Unlock()
+		captured = append(captured, text)
+		if strings.Contains(text, "first new record") {
+			once.Do(func() { close(seen) })
+		}
+	}}
+
+	result := e.RunSession(context.Background(), "continue", SessionSpec{ID: oldID, Resume: true})
+	require.NoError(t, result.Error)
+	assert.Equal(t, resumeTestSessionID, result.SessionID)
+
+	mu.Lock()
+	defer mu.Unlock()
+	joined := strings.Join(captured, "\n")
+	assert.Contains(t, joined, "first new record")
+	assert.NotContains(t, joined, "old research")
+}
+
+// a run can end before the tail goroutine is scheduled, so the id and the cancel are both ready.
+// the queued id must still be drained every time, not only when select happens to pick it.
+func TestCodexExecutor_startRolloutTail_drainsQueuedIDAfterCancel(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "18")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	path := filepath.Join(dir, "rollout-2026-05-18T10-40-06-"+resumeTestSessionID+".jsonl")
+	line := `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"late"}]}}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(line), 0o600))
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	for range 50 {
+		var captured []string
+		e := &CodexExecutor{OutputHandler: func(text string) { captured = append(captured, text) }}
+		ch := make(chan string, 1)
+		ch <- resumeTestSessionID
+
+		tailCancel, done := e.startRolloutTail(ctx, ch, "", 0, nil)
+		<-done
+		tailCancel()
+
+		require.Contains(t, strings.Join(captured, ""), "late")
+	}
+}
+
+// the resume offset belongs to the resumed session's file, so it stays only for the same id.
+// the id comparison ignores letter case.
+func TestCodexExecutor_startRolloutTail_offsetByID(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "18")
+	require.NoError(t, os.MkdirAll(dir, 0o750))
+	path := filepath.Join(dir, "rollout-2026-05-18T10-40-06-"+resumeTestSessionID+".jsonl")
+	first := `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"first"}]}}` + "\n"
+	second := `{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"second"}]}}` + "\n"
+	require.NoError(t, os.WriteFile(path, []byte(first+second), 0o600))
+
+	tests := []struct {
+		name     string
+		resumeID string
+		want     []string
+	}{
+		{name: "same id keeps the offset", resumeID: resumeTestSessionID, want: []string{"second"}},
+		{name: "same id in another letter case keeps the offset", resumeID: strings.ToUpper(resumeTestSessionID), want: []string{"second"}},
+		{name: "other id reads from the start", resumeID: "11111111-1111-4111-8111-111111111111", want: []string{"first", "second"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var got []string
+			e := &CodexExecutor{OutputHandler: func(text string) { got = append(got, strings.TrimSpace(text)) }}
+			ch := make(chan string, 1)
+			ch <- resumeTestSessionID
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel() // canceled up front: the tailer still drains the queued id
+
+			tailCancel, done := e.startRolloutTail(ctx, ch, tc.resumeID, int64(len(first)), nil)
+			<-done
+			tailCancel()
+
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }
 
 func TestCodexExecutor_tailRolloutFile_offset(t *testing.T) {

@@ -166,6 +166,11 @@ func (e *CodexExecutor) Run(ctx context.Context, prompt string) Result {
 // session through `codex exec resume <id> -`; any other spec starts a fresh session, because
 // codex assigns its own session id (spec.ID is ignored for a new session). Result.SessionID
 // carries the id read from codex's stderr banner, or spec.ID after a resume that printed none.
+//
+// spec.OnStart, when set, receives the trusted banner id once, from the stderr reader goroutine,
+// while the process runs; the call returns before RunSession returns. there is no report without
+// a banner id (also a resume that printed none), with an untrusted banner or when the process
+// does not start.
 func (e *CodexExecutor) RunSession(ctx context.Context, prompt string, spec SessionSpec) Result {
 	result, stderrRes := e.runCodex(ctx, prompt, spec)
 	// stderrRes.sessionID is empty when the working directory made the banner untrustworthy
@@ -178,20 +183,14 @@ func (e *CodexExecutor) RunSession(ctx context.Context, prompt string, spec Sess
 	return result
 }
 
-// CanResume reports whether this executor can resume a codex session. it is true only for the
-// real codex CLI (empty command, or base name codex / codex.exe, split on both path separators).
-// wrapper scripts such as codex-agrouter.sh or codex-as-claude.sh never resume.
-func (e *CodexExecutor) CanResume() bool {
-	switch commandBaseName(e.Command) {
-	case "", "codex":
-		return true
-	default:
-		return false
-	}
-}
+// CanResume reports whether this executor can resume a codex session. it is true for every
+// codex_command, so a wrapper command must forward `exec <options> resume <id> -` to codex.
+// ralphex does not check this: a wrapper that drops those arguments starts a new session which
+// receives only the short resume prompt.
+func (e *CodexExecutor) CanResume() bool { return true }
 
 // NewSessionID returns "" because codex assigns the session id itself; the caller learns it
-// from Result.SessionID after the first run.
+// from SessionSpec.OnStart during the run, and from Result.SessionID after the run.
 func (e *CodexExecutor) NewSessionID() string { return "" }
 
 // buildArgs assembles the codex argv for one run. a resume run ends with `resume <id> -`, so
@@ -290,6 +289,10 @@ func (e *CodexExecutor) runCodex(ctx context.Context, prompt string, spec Sessio
 		idleTouch = func() { timer.Reset(e.IdleTimeout) }
 	}
 
+	// decided before the child starts, so neither the rollout tailer nor the caller can receive
+	// an id read from a banner that a directory name could have forged
+	untrustedBanner := workdirHasLineBreak()
+
 	streams, wait, err := runner.Run(execCtx, cmd, args...)
 	if err != nil {
 		return Result{Error: fmt.Errorf("start codex: %w", err)}, stderrResult{}
@@ -302,22 +305,20 @@ func (e *CodexExecutor) runCodex(ctx context.Context, prompt string, spec Sessio
 	// gives shouldDisplay license to leak codex's resolved model/sandbox/effort
 	// once at the top of the run instead of repeating the full banner per phase.
 	firstRun := e.headerEmitted.CompareAndSwap(false, true)
-	untrustedBanner := workdirHasLineBreak()
 	sessionIDCh := make(chan string, 1)
 	stderrDone := make(chan stderrResult, 1)
 	go func() {
 		stderrDone <- e.processStderr(execCtx, streams.Stderr, stderrStreamOpts{
-			idleTouch:   idleTouch,
-			sessionIDCh: sessionIDCh,
-			resumeID:    resumeID,
-			firstRun:    firstRun,
-			// decided before the child starts, so neither the rollout tailer nor the caller can
-			// receive an id read from a banner that a directory name could have forged
+			idleTouch:       idleTouch,
+			sessionIDCh:     sessionIDCh,
+			onStart:         spec.OnStart,
+			resumeID:        resumeID,
+			firstRun:        firstRun,
 			untrustedBanner: untrustedBanner,
 		})
 	}()
 
-	tailCancel, tailDone := e.startRolloutTail(execCtx, sessionIDCh, rolloutOffset, idleTouch)
+	tailCancel, tailDone := e.startRolloutTail(execCtx, sessionIDCh, resumeID, rolloutOffset, idleTouch)
 
 	// read stdout entirely as final response; wrap with touch-on-read so reads
 	// keep the idle timer alive even while stderr is quiet.
@@ -491,11 +492,12 @@ type stderrResult struct {
 type stderrStreamOpts struct {
 	idleTouch   func()        // invoked for every stderr line to reset the idle-timeout timer; pass a no-op when idle timeout is disabled
 	sessionIDCh chan<- string // when non-nil, receives the first detected "session id: <uuid>" (non-blocking, buffered channel expected)
+	onStart     func(string)  // when non-nil, called with that id on the reader goroutine (see SessionSpec.OnStart)
 	resumeID    string        // session id of a resume run; empty otherwise, which disables missing-session detection
 	firstRun    bool          // gates the one-time emission of codex's resolved model/sandbox/effort header lines
 
 	// untrustedBanner is true when the working directory name could forge a "session id:" line (see
-	// workdirHasLineBreak). the banner id is then neither recorded nor sent to the rollout tailer.
+	// workdirHasLineBreak). the banner id is then neither recorded, sent to the rollout tailer nor reported.
 	untrustedBanner bool
 }
 
@@ -528,7 +530,7 @@ func (e *CodexExecutor) processStderr(ctx context.Context, r io.Reader, opts std
 		// tried to resume, and only before the session banner. codex prints the banner once the thread is
 		// started, so a banner means the session exists. after it, commands get CODEX_THREAD_ID in their
 		// environment and their output is echoed on stderr, so a later match is not a CLI report.
-		if missing == "" && !sessionIDSent && opts.resumeID != "" && isCodexErrorLine(line) {
+		if missing == "" && !sessionIDSent && opts.resumeID != "" && isCodexMissingSessionLine(line) {
 			lower := strings.ToLower(line)
 			if strings.Contains(lower, codexMissingSessionMarker) && strings.Contains(lower, strings.ToLower(opts.resumeID)) {
 				missing = strings.TrimSpace(line)
@@ -546,6 +548,9 @@ func (e *CodexExecutor) processStderr(ctx context.Context, r io.Reader, opts std
 			if !opts.untrustedBanner {
 				sessionID = bannerID
 				sendSessionID(opts.sessionIDCh, bannerID)
+				if opts.onStart != nil {
+					opts.onStart(bannerID)
+				}
 			}
 		}
 
@@ -596,6 +601,15 @@ func (e *CodexExecutor) scanLineForPatterns(line string, limitMatch, errorMatch 
 	}
 }
 
+// logTimestampPrefix matches the optional "[timestamp] " prefix some codex builds put before a stderr line,
+// for example "[26-05-18 10:40:06]", "[2026-05-18T10:40:06.123Z]" or "[10:40:06]". the bracket content must
+// be a complete time (HH:MM:SS), optionally preceded by a date and followed by a fraction and a zone. a
+// tag such as "[build]", "[1]" or "[3 builds]" on echoed command output is not stripped. only the
+// missing-session check uses it (isCodexMissingSessionLine); the limit/error scan stays strict, because
+// echoed tool logs such as "[10:40:06] ERROR: rate limit exceeded" must not trigger a --wait retry.
+var logTimestampPrefix = regexp.MustCompile(
+	`^\[(?:\d{2,4}[-/]\d{2}[-/]\d{2}[T ])?\d{2}:\d{2}:\d{2}(?:[.,]\d+)?(?:Z|[+-]\d{2}(?::?\d{2})?)?\]\s*`)
+
 // isCodexErrorLine reports whether a stderr line looks like a CLI error message
 // codex reliably prefixes diagnostics. limit/error pattern matching is gated on
 // this prefix so progress text on stderr (header banners, bold summaries, model
@@ -612,6 +626,17 @@ func isCodexErrorLine(line string) bool {
 	return strings.HasPrefix(lower, "error:") ||
 		strings.HasPrefix(lower, "fatal:") ||
 		strings.HasPrefix(lower, "panic:")
+}
+
+// isCodexMissingSessionLine is isCodexErrorLine that also accepts a leading "[timestamp] " prefix, as
+// the session id banner field does (sessionIDPattern). it gates only the missing-session report, which
+// is further bound to the resumed session id; the limit/error scan keeps the strict gate.
+func isCodexMissingSessionLine(line string) bool {
+	s := strings.TrimSpace(line)
+	if m := logTimestampPrefix.FindString(s); m != "" {
+		s = s[len(m):]
+	}
+	return isCodexErrorLine(s)
 }
 
 // readStdout reads the entire stdout content as the final response.
@@ -709,7 +734,8 @@ var sessionIDPattern = regexp.MustCompile(`(?i)^\s*(?:\[[^\]]*\]\s*)?session id:
 // from configuration, not from the file system. os.Getwd may return a logical path taken from $PWD
 // while codex prints the physical one, so both spellings are checked. an unreadable cwd counts as
 // ambiguous because the banner cannot be proven clean; the caller then keeps no id and the round
-// starts a new session.
+// starts a new session. a wrapper that changes directory before it runs codex is outside this
+// check: codex_command is trusted configuration and the plan accepts wrapper behavior as a risk.
 func workdirHasLineBreak() bool {
 	wd, err := os.Getwd()
 	if err != nil {
@@ -752,20 +778,33 @@ func (e *CodexExecutor) extractSessionID(line string) string {
 // sessionIDCh, then follows codex's session rollout file until the returned
 // cancel is called. caller must invoke tailCancel and wait on tailDone before
 // returning so the tailer drains remaining file content and exits cleanly.
-// offset is the byte position the tail starts at (non-zero only for a resumed session).
+// offset is the byte position the tail starts at in the file of the resumed session resumeID
+// (non-zero only for a resume). another id means a new session was started instead (e.g. a wrapper
+// dropped the resume arguments), so its file is read from the start.
 // the goroutine is a no-op when OutputHandler is nil — extracted from Run()
 // to keep its cyclomatic complexity in check.
-func (e *CodexExecutor) startRolloutTail(parent context.Context, sessionIDCh <-chan string, offset int64, idleTouch func()) (context.CancelFunc, <-chan struct{}) {
+func (e *CodexExecutor) startRolloutTail(parent context.Context, sessionIDCh <-chan string, resumeID string,
+	offset int64, idleTouch func()) (context.CancelFunc, <-chan struct{}) {
 	tailCtx, tailCancel := context.WithCancel(parent)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
+		var id string
 		select {
+		case id = <-sessionIDCh:
 		case <-tailCtx.Done():
-			return
-		case id := <-sessionIDCh:
-			e.tailRolloutFile(tailCtx, id, offset, idleTouch)
+			// select picks at random when both are ready. a run that ended before this goroutine
+			// was scheduled still has its id queued and its rollout file to drain.
+			select {
+			case id = <-sessionIDCh:
+			default:
+				return
+			}
 		}
+		if !strings.EqualFold(id, resumeID) {
+			offset = 0
+		}
+		e.tailRolloutFile(tailCtx, id, offset, idleTouch)
 	}()
 	return tailCancel, done
 }
@@ -786,7 +825,9 @@ func (e *CodexExecutor) findRolloutFile(ctx context.Context, sessionID string) s
 		}
 		select {
 		case <-ctx.Done():
-			return ""
+			// the run may have created the file and exited between two lookups; one last
+			// look keeps the rollout output of such a short run.
+			return e.lookupRolloutFile(sessionID)
 		case <-time.After(100 * time.Millisecond):
 		}
 	}
