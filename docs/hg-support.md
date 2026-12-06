@@ -27,6 +27,8 @@ chmod +x ~/.config/ralphex/scripts/hg2git.sh
 
 Or use the script directly from the ralphex source tree if you prefer.
 
+The copy does not update itself. After you upgrade ralphex, copy the script again. An older copy lacks the `merge-base` command, so an interrupted review cannot resume: ralphex then logs `previous review session not resumed: base commit unknown` and starts a new session.
+
 ### 2. Configure ralphex
 
 Add `vcs_command` to your config file (`~/.config/ralphex/config` or `.ralphex/config`):
@@ -71,9 +73,11 @@ The default prompts contain git commands that Claude executes as bash commands d
 | Default (git) | Replacement (hg) |
 |---|---|
 | `git log {{DEFAULT_BRANCH}}..HEAD --oneline` | `hg log -r "::. and not ::{{DEFAULT_BRANCH}}" --template '{node\|short} {desc\|firstline}\n'` |
-| `git diff {{DEFAULT_BRANCH}}...HEAD` | `hg diff -r "ancestor(., {{DEFAULT_BRANCH}})"` |
-| `git diff --stat {{DEFAULT_BRANCH}}...HEAD` | `hg diff --stat -r "ancestor(., {{DEFAULT_BRANCH}})"` |
+| `git diff {{DEFAULT_BRANCH}}...HEAD` | `hg diff -r "ancestor(., {{DEFAULT_BRANCH}})" -r .` |
+| `git diff --stat {{DEFAULT_BRANCH}}...HEAD` | `hg diff --stat -r "ancestor(., {{DEFAULT_BRANCH}})" -r .` |
 | `git commit -m "fix: ..."` | `hg amend` (if on a draft commit) or `hg commit -m "fix: ..."` (if on public) |
+
+Use `-r .` as the second revision. It limits the diff to committed changes, as `git diff A...HEAD` does. Without it, `hg diff` also shows uncommitted edits, and a resumed review session can skip a file that changed while the review was stopped.
 
 ### Example: modified review_first.txt snippet
 
@@ -81,9 +85,9 @@ Replace the git-specific lines in the review steps:
 
 ```
 - `hg log -r "::. and not ::{{DEFAULT_BRANCH}}" --template '{node|short} {desc|firstline}\n'` - see commit history
-- `hg diff -r "ancestor(., {{DEFAULT_BRANCH}})"` - see actual code changes
+- `hg diff -r "ancestor(., {{DEFAULT_BRANCH}})" -r .` - see actual code changes
 
-1. Run `hg diff -r "ancestor(., {{DEFAULT_BRANCH}})"` and `hg diff --stat -r "ancestor(., {{DEFAULT_BRANCH}})"` to get the changes
+1. Run `hg diff -r "ancestor(., {{DEFAULT_BRANCH}})" -r .` and `hg diff --stat -r "ancestor(., {{DEFAULT_BRANCH}})" -r .` to get the changes
 
 3. Commit fixes: `hg amend` (folds changes into current draft commit)
 ```
@@ -190,7 +194,7 @@ Run individual commands to see what the script produces:
 ./scripts/hg2git/hg2git.sh rev-parse --show-toplevel
 
 # test current branch detection
-./scripts/hg2git/hg2git.sh symbolic-ref --short HEAD
+./scripts/hg2git/hg2git.sh symbolic-ref HEAD
 
 # test status output format
 ./scripts/hg2git/hg2git.sh status --porcelain

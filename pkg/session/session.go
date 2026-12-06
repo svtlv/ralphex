@@ -39,35 +39,40 @@ var (
 
 // Record describes one executor session.
 type Record struct {
-	Version   int          `json:"version"`
-	Phase     status.Phase `json:"phase"`
-	Step      string       `json:"step"`
-	Executor  string       `json:"executor"`
-	Command   string       `json:"command"`
-	SessionID string       `json:"session_id"`
-	Started   time.Time    `json:"started"`
-	PlanFile  string       `json:"plan_file"`
-	PlanHash  string       `json:"plan_hash"`
-	Branch    string       `json:"branch"`
-	Head      string       `json:"head"`
-	TimedOut  bool         `json:"timed_out"`
+	Version    int          `json:"version"`
+	Phase      status.Phase `json:"phase"`
+	Step       string       `json:"step"`
+	Executor   string       `json:"executor"`
+	Command    string       `json:"command"`
+	SessionID  string       `json:"session_id"`
+	Started    time.Time    `json:"started"`
+	PlanFile   string       `json:"plan_file"`
+	PlanHash   string       `json:"plan_hash"`
+	Branch     string       `json:"branch"`
+	BaseRef    string       `json:"base_ref"`
+	BaseCommit string       `json:"base_commit"`
+	Head       string       `json:"head"`
+	TimedOut   bool         `json:"timed_out"`
 }
 
 // State describes the step that a run is about to start, to match against a stored record.
 type State struct {
-	Phase    status.Phase
-	Step     string
-	Executor string
-	Command  string // command identity, see CommandName
-	PlanHash string
-	Branch   string
-	Head     string
+	Phase      status.Phase
+	Step       string
+	Executor   string
+	Command    string // command identity, see CommandName
+	PlanHash   string
+	Branch     string
+	BaseRef    string // review base of the diff (--base-ref, config or detected default branch)
+	BaseCommit string // merge base of BaseRef and HEAD, where the review range starts ("" when unknown)
+	Head       string
 }
 
 // Mismatch returns "" when the session of the record can be resumed in state s, otherwise
-// the first reason why it cannot. a reason never contains a value or an id. an empty plan hash
-// or branch on both sides matches; an empty HEAD on either side does not, because a commit
-// cannot be ruled out. plan file, start time and timeout flag are not matched.
+// the first reason why it cannot. a reason never contains a value or an id. an empty plan hash,
+// branch or base ref on both sides matches, and so does an empty base commit when there is no base ref;
+// an empty HEAD on either side does not, because a commit cannot be ruled out, and neither does an
+// empty base commit under a base ref, because a moved ref cannot be ruled out. plan file, start time and timeout flag are not matched.
 // text fields are compared byte for byte. the record file keeps the original bytes of a value
 // that is not valid UTF-8 (see wireRecord), so a record that went through the file still matches,
 // and two different names never match.
@@ -89,6 +94,14 @@ func (r Record) Mismatch(s State) string {
 		return "plan changed"
 	case r.Branch != s.Branch:
 		return "branch changed"
+	case r.BaseRef != s.BaseRef:
+		return "base ref changed"
+	case r.BaseCommit != s.BaseCommit:
+		return "base commit changed"
+	case s.BaseRef != "" && s.BaseCommit == "":
+		// a base ref is set but its merge base could not be read on either side, so a moved ref
+		// cannot be ruled out
+		return "base commit unknown"
 	case r.Head == "" || s.Head == "":
 		return "HEAD unknown"
 	case r.Head != s.Head:
@@ -105,12 +118,12 @@ type wireRecord struct {
 	Raw map[string][]byte `json:"raw,omitempty"`
 }
 
-// textFields returns the text fields that can hold bytes outside UTF-8 (a branch name, a command
+// textFields returns the text fields that can hold bytes outside UTF-8 (a branch name, a base ref, a command
 // name), keyed by JSON name. the session id is checked against a pattern, so it is not listed.
 func (r *Record) textFields() map[string]*string {
 	return map[string]*string{
 		"step": &r.Step, "executor": &r.Executor, "command": &r.Command,
-		"plan_file": &r.PlanFile, "branch": &r.Branch,
+		"plan_file": &r.PlanFile, "branch": &r.Branch, "base_ref": &r.BaseRef,
 	}
 }
 

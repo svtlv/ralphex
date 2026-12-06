@@ -17,6 +17,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
    Check upstream behavior before you select a fix for this fork. This is separate from reporting the effective thinking level.
 5. [Persist session ids for every phase](session-ids-lost-on-process-restart.md).
    Resume plan, task and review sessions after a process restart, for the claude and the codex setups.
+6. [Restart after a killed worktree run](20261206-worktree-restart-after-crash.md).
+   A killed `--worktree` run blocks the restart, so session resume cannot start.
 
 ## Design decisions (`worth: maybe`, not rejected)
 
@@ -37,6 +39,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Durable completed-worktree progress](worktree-archives-unticked-plan.md)
 - [Restart repeats finished phases](20261203-restart-repeats-finished-phases.md)
 - [Codex rollout lookup ignores CODEX_HOME](20261203-codex-rollout-ignores-codex-home.md)
+- [Codex session id in the error tail](20261206-codex-session-id-in-error-tail.md)
+- [Orphan executor after a ralphex kill](20261206-orphan-executor-survives-ralphex-kill.md)
 
 ## Existing plans
 

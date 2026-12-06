@@ -391,7 +391,7 @@ func newTestRunner(opts testRunnerOpts) *Runner {
 	})
 	reviewPhase := NewReviewPhase(ReviewPhaseOpts{
 		Cfg: opts.cfg, Log: opts.log, Exec: review, Policy: policy, Prompts: prompts,
-		Git: git, PhaseHolder: opts.holder, IterationDelay: iterDelay,
+		Git: git, PhaseHolder: opts.holder, IterationDelay: iterDelay, Deps: deps, Locator: locator,
 	})
 	external := NewExternalReviewPhase(ExternalReviewPhaseOpts{
 		Cfg: opts.cfg, Log: opts.log, External: opts.execs.External, Custom: opts.execs.Custom, Review: review,

@@ -2637,12 +2637,18 @@ func TestClaudeExecutor_CanResume(t *testing.T) {
 		{name: "claude.cmd", command: "claude.cmd", want: true},
 		{name: "claude.exe windows path", command: `C:\Users\me\AppData\Roaming\npm\claude.exe`, want: true},
 		{name: "claude path", command: "/path/claude", want: true},
+		{name: "claude upper case exe", command: "Claude.EXE", want: true},
+		{name: "claude windows cmd path", command: `C:\bin\claude.cmd`, want: true},
 		{name: "claude with custom args", command: "claude", args: "--verbose --output-format stream-json", want: true},
 		{name: "claude no session persistence", command: "claude", args: "--no-session-persistence --verbose", want: false},
 		{name: "default args no persistence flag", command: "", args: "", want: true},
 		{name: "wrapper script", command: "codex-as-claude.sh", want: false},
 		{name: "wrapper path", command: "/opt/scripts/gemini-as-claude.sh", want: false},
 		{name: "claude lookalike", command: "my-claude", want: false},
+		{name: "claude name with invalid utf-8 byte", command: "/bin/claude\xff", want: false},
+		{name: "claude name with other invalid byte", command: "/bin/claude\xfe.exe", want: false},
+		{name: "agrouter name with invalid utf-8 byte", command: "agrouter\xff", args: "exec claude -- --verbose", want: false},
+		{name: "agrouter exe upper case exec claude", command: `C:\bin\AGROUTER.EXE`, args: "exec claude -- --verbose", want: true},
 		{name: "agrouter exec claude", command: "agrouter", args: "exec claude --doc=CLAUDE.md -- --verbose", want: true},
 		{name: "agrouter path exec claude", command: "/opt/bin/agrouter", args: "exec claude -- --verbose", want: true},
 		{name: "agrouter exec codex", command: "agrouter", args: "exec codex -- --verbose", want: false},
@@ -2668,22 +2674,5 @@ func TestClaudeExecutor_NewSessionID(t *testing.T) {
 		assert.Regexp(t, uuidV4, id)
 		assert.False(t, seen[id], "ids must be unique")
 		seen[id] = true
-	}
-}
-
-func TestCommandBaseName(t *testing.T) {
-	tests := []struct{ in, want string }{
-		{"", ""},
-		{"claude", "claude"},
-		{"Claude.EXE", "claude"},
-		{"/usr/bin/claude", "claude"},
-		{`C:\bin\claude.cmd`, "claude"},
-		{"run.bat", "run"},
-		{"codex-as-claude.sh", "codex-as-claude.sh"},
-	}
-	for _, tc := range tests {
-		t.Run(tc.in, func(t *testing.T) {
-			assert.Equal(t, tc.want, commandBaseName(tc.in))
-		})
 	}
 }
