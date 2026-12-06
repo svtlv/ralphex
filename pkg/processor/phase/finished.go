@@ -160,6 +160,17 @@ func (f *FinishedPhases) Done(name string, opts ...FinishedOption) {
 	f.stopped = true
 }
 
+// Unfinished tells the helper that a phase ran but did not finish cleanly (a manual break, a disabled or
+// failed step), so the caller records nothing for it. no later phase is recorded either: the file
+// holds a contiguous prefix, and a phase that ran after an unrecorded one would leave a gap that
+// the next run could only cut.
+func (f *FinishedPhases) Unfinished() {
+	if f == nil {
+		return
+	}
+	f.gap = true
+}
+
 // load reads the file on the first call and checks the run-level fields. a file that does not fit
 // this run is deleted and ends the skipping. a failed read or delete returns an error and the file
 // is read again on the next call.

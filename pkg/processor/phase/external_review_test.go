@@ -103,6 +103,7 @@ func TestExternalReviewPhaseRunCodexNoFindings(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.False(t, outcome.HadFindings)
+	assert.True(t, outcome.Completed)
 	assert.Len(t, external.RunCalls(), 1)
 	assert.Len(t, review.RunCalls(), 1)
 }
@@ -132,6 +133,7 @@ func TestExternalReviewPhaseRunCodexFindings(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.True(t, outcome.HadFindings)
+	assert.True(t, outcome.Completed)
 	assert.Len(t, external.RunCalls(), 2)
 	assert.Len(t, review.RunCalls(), 2)
 }
@@ -236,6 +238,7 @@ func TestExternalReviewPhaseRunBreakChannelExitsEarly(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.False(t, outcome.HadFindings)
+	assert.False(t, outcome.Completed, "a manual break must not count as a finished review")
 	assertLogContains(t, log, "manual break requested")
 }
 
@@ -325,6 +328,7 @@ func TestExternalReviewPhaseStalemateBreaksAfterPatience(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.True(t, outcome.HadFindings)
+	assert.True(t, outcome.Completed, "a stalemate is a normal end of the loop")
 	assert.Len(t, external.RunCalls(), 2)
 	assert.Len(t, review.RunCalls(), 2)
 	assertLogContains(t, log, "stalemate detected")
@@ -419,4 +423,78 @@ func TestExternalReviewPhaseKeepsBranchDiffAfterTimeout(t *testing.T) {
 	assert.Contains(t, prompts[0], "git diff")
 	assert.Contains(t, prompts[1], "git diff")
 	assert.NotContains(t, prompts[1], "PREVIOUS REVIEW CONTEXT")
+}
+
+func TestExternalReviewPhaseOutcomeCompleted(t *testing.T) {
+	tests := []struct {
+		name          string
+		cfg           func(t *testing.T) Config
+		review        []executor.Result
+		external      []executor.Result
+		wantErr       bool
+		wantCompleted bool
+		wantFindings  bool
+	}{
+		{
+			name:          "review done signal ends the loop",
+			cfg:           func(t *testing.T) Config { return configuredExternalToolConfig(t, "codex") },
+			review:        []executor.Result{{Output: "done", Signal: status.CodexDone}},
+			external:      []executor.Result{{Output: "found issue"}},
+			wantCompleted: true,
+		},
+		{
+			name: "iteration limit reached",
+			cfg: func(t *testing.T) Config {
+				c := configuredExternalToolConfig(t, "codex")
+				c.MaxExternalIterations = 1
+				return c
+			},
+			review:        []executor.Result{{Output: "fixed"}},
+			external:      []executor.Result{{Output: "found issue"}},
+			wantCompleted: true,
+			wantFindings:  true,
+		},
+		{
+			name:          "tool without output ends the loop",
+			cfg:           func(t *testing.T) Config { return configuredExternalToolConfig(t, "codex") },
+			external:      []executor.Result{{Output: ""}},
+			wantCompleted: true,
+		},
+		{
+			name:     "tool none runs nothing",
+			cfg:      func(t *testing.T) Config { return explicitExternalToolConfig(t, "none", false) },
+			external: nil,
+		},
+		{
+			name:     "external tool error",
+			cfg:      func(t *testing.T) Config { return configuredExternalToolConfig(t, "codex") },
+			external: []executor.Result{{Error: errors.New("boom")}},
+			wantErr:  true,
+		},
+		{
+			name:     "evaluation error after findings",
+			cfg:      func(t *testing.T) Config { return configuredExternalToolConfig(t, "codex") },
+			review:   []executor.Result{{Error: errors.New("eval failed")}},
+			external: []executor.Result{{Output: "found issue"}},
+			wantErr:  true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			phase, _ := externalReviewPhaseFromRunner(t, externalReviewPhaseTestOpts{
+				cfg: tc.cfg(t), review: newTaskPhaseMockExecutor(tc.review), external: newTaskPhaseMockExecutor(tc.external),
+			})
+
+			outcome, err := phase.Run(t.Context())
+
+			if tc.wantErr {
+				require.Error(t, err)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantCompleted, outcome.Completed)
+			assert.Equal(t, tc.wantFindings, outcome.HadFindings)
+		})
+	}
 }

@@ -679,6 +679,25 @@ func TestFinishedPhases_ADoneThatRecordsNothingEndsTheRecording(t *testing.T) {
 	assert.Equal(t, []string{FinishedTask}, w.entryNames(t))
 }
 
+func TestFinishedPhases_UnfinishedEndsTheRecording(t *testing.T) {
+	w := newFinishedWorld(t)
+	f := w.process()
+	w.finish(t, f, FinishedTask, FinishedFirstReview, FinishedReviewLoop)
+
+	// the external review ran but did not finish (a manual break), so the runner records nothing for it
+	f.Unfinished()
+	f.Done(FinishedPostExternalReview)
+	f.Done(FinishedFinalize)
+
+	assert.Equal(t, []string{FinishedTask, FinishedFirstReview, FinishedReviewLoop}, w.entryNames(t),
+		"no phase is recorded behind the unfinished one")
+}
+
+func TestFinishedPhases_UnfinishedOnANilReceiver(t *testing.T) {
+	var f *FinishedPhases
+	assert.NotPanics(t, f.Unfinished)
+}
+
 func TestFinishedPhases_AFailedWriteOfAnEntryOnlyWarns(t *testing.T) {
 	w := newFinishedWorld(t)
 	w.finish(t, w.process(), FinishedTask)
