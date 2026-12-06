@@ -17,6 +17,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/config"
 	"github.com/svtlv/ralphex/pkg/executor"
 	"github.com/svtlv/ralphex/pkg/plan"
+	"github.com/svtlv/ralphex/pkg/processor/phase/mocks"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -373,6 +374,258 @@ func TestTaskPhase_AfterTimeout(t *testing.T) {
 func TestResumeTaskPrompt_DoesNotDemandSignal(t *testing.T) {
 	assert.NotContains(t, resumeTaskPrompt, "<<<RALPHEX:")
 	assert.Contains(t, resumeTaskPrompt, "read it again", "the plan file may show boxes the session already ticked")
+}
+
+// memTaskWorld is a task phase with an in-memory round: a HEAD reader and a branch reader, no session
+// store. a test changes head, branch or the plan between two calls of the executor to simulate the
+// outside changes that the guard of a kept round must see.
+type memTaskWorld struct {
+	t         *testing.T
+	planFile  string
+	head      string
+	branch    string
+	branchErr error
+	log       *mockLogger
+}
+
+const memTaskPlan = "# Plan\n### Task 1: first\n- [ ] a\n- [ ] b\n### Task 2: second\n- [ ] c\n"
+
+func newMemTaskWorld(t *testing.T, planContent string) *memTaskWorld {
+	t.Helper()
+	return &memTaskWorld{
+		t: t, planFile: writeTaskPhasePlan(t, planContent), head: testHeadA, branch: "feature",
+		log: newMockLogger("progress.txt"),
+	}
+}
+
+// phase builds the task phase. scripted results, when given, replace what the executor returns, which
+// is how a test makes an iteration time out.
+func (w *memTaskWorld) phase(exec Executor, scripted ...ExecutionResult) *TaskPhase {
+	w.t.Helper()
+	phase := taskPhaseFromRunner(w.t, taskPhaseTestOpts{cfg: Config{MaxIterations: 10}, planFile: w.planFile, exec: exec, log: w.log})
+	phase.deps.Git = &gitCheckerMock{HeadHashFunc: func() (string, error) { return w.head, nil }}
+	phase.deps.Branch = branchFunc(func() (string, error) { return w.branch, w.branchErr })
+	if len(scripted) > 0 {
+		phase.policy = newScriptedTestPolicy(w.log, scripted...)
+	}
+	return phase
+}
+
+// edit replaces text in the plan file, like a session that ticks a box or a user who edits the plan.
+func (w *memTaskWorld) edit(oldText, newText string) {
+	w.t.Helper()
+	data, err := os.ReadFile(w.planFile)
+	require.NoError(w.t, err)
+	require.Contains(w.t, string(data), oldText)
+	require.NoError(w.t, os.WriteFile(w.planFile, []byte(strings.Replace(string(data), oldText, newText, 1)), 0o600))
+}
+
+// tickAll ticks every open box of the plan, like a session that finishes all its work.
+func (w *memTaskWorld) tickAll() {
+	w.t.Helper()
+	data, err := os.ReadFile(w.planFile)
+	require.NoError(w.t, err)
+	require.NoError(w.t, os.WriteFile(w.planFile, []byte(strings.ReplaceAll(string(data), "[ ]", "[x]")), 0o600))
+}
+
+// beforeCall runs fn at the start of the RunSession call with the given zero-based index.
+func beforeCall(mock *mocks.SessionExecutorMock, index int, fn func()) {
+	mock.RunSessionFunc = wrapRunSession(mock.RunSessionFunc, index, func(context.Context) { fn() })
+}
+
+// assertSessionCalls checks the session spec and the prompt kind of every call. a resumed call must
+// carry the short task resume prompt, any other call the full task prompt.
+func assertSessionCalls(t *testing.T, calls *[]sessionCall, want ...executor.SessionSpec) {
+	t.Helper()
+	require.Len(t, *calls, len(want))
+	for i, spec := range want {
+		assert.Equal(t, spec, (*calls)[i].spec, "call %d", i)
+		if spec.Resume {
+			assert.Equal(t, resumeTaskPrompt, (*calls)[i].prompt, "call %d", i)
+		} else {
+			assert.Equal(t, "task prompt", (*calls)[i].prompt, "call %d", i)
+		}
+	}
+}
+
+func TestTaskPhase_Run_InMemoryRound(t *testing.T) {
+	failed := executor.Result{Signal: status.Failed}
+	done := executor.Result{Signal: status.Completed}
+
+	t.Run("FAILED retry resumes the same session", func(t *testing.T) {
+		w := newMemTaskWorld(t, memTaskPlan)
+		sessions, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, failed, done)
+		beforeCall(sessions, 1, w.tickAll)
+
+		require.NoError(t, w.phase(sessions).Run(t.Context()))
+
+		assertSessionCalls(t, calls, executor.SessionSpec{ID: "id-1"}, executor.SessionSpec{ID: "id-1", Resume: true})
+	})
+
+	t.Run("two timeouts resume once and then start a new session", func(t *testing.T) {
+		w := newMemTaskWorld(t, memTaskPlan)
+		sessions, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, executor.Result{}, executor.Result{})
+		beforeCall(sessions, 2, w.tickAll)
+
+		phase := w.phase(sessions, ExecutionResult{TimedOut: true}, ExecutionResult{TimedOut: true}, ExecutionResult{Result: done})
+		require.NoError(t, phase.Run(t.Context()))
+
+		assertSessionCalls(t, calls,
+			executor.SessionSpec{ID: "id-1"}, executor.SessionSpec{ID: "id-1", Resume: true}, executor.SessionSpec{ID: "id-2"})
+	})
+
+	t.Run("timeout with a moved HEAD starts a new session", func(t *testing.T) {
+		w := newMemTaskWorld(t, memTaskPlan)
+		sessions, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, executor.Result{})
+		beforeCall(sessions, 0, func() { w.head = testHeadB }) // the timed-out session committed
+		beforeCall(sessions, 1, w.tickAll)
+
+		phase := w.phase(sessions, ExecutionResult{TimedOut: true}, ExecutionResult{Result: done})
+		require.NoError(t, phase.Run(t.Context()))
+
+		assertSessionCalls(t, calls, executor.SessionSpec{ID: "id-1"}, executor.SessionSpec{ID: "id-2"})
+	})
+
+	t.Run("a normal end starts a new session for the next iteration", func(t *testing.T) {
+		tests := []struct {
+			name string
+			tick func(w *memTaskWorld) // what the first session did to the plan
+		}{
+			{name: "box ticked, same task", tick: func(w *memTaskWorld) { w.edit("- [ ] a", "- [x] a") }},
+			{name: "task finished, next task", tick: func(w *memTaskWorld) { w.edit("- [ ] a", "- [x] a"); w.edit("- [ ] b", "- [x] b") }},
+			{name: "nothing ticked", tick: func(*memTaskWorld) {}},
+		}
+		for _, tc := range tests {
+			t.Run(tc.name, func(t *testing.T) {
+				w := newMemTaskWorld(t, memTaskPlan)
+				sessions, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{Output: "worked"}, done)
+				beforeCall(sessions, 0, func() { tc.tick(w) })
+				beforeCall(sessions, 1, w.tickAll) // the second session finishes every box
+
+				require.NoError(t, w.phase(sessions).Run(t.Context()))
+
+				assertSessionCalls(t, calls, executor.SessionSpec{ID: "id-1"}, executor.SessionSpec{ID: "id-2"})
+			})
+		}
+	})
+
+	t.Run("completion signal with boxes left starts a new session", func(t *testing.T) {
+		w := newMemTaskWorld(t, memTaskPlan)
+		sessions, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, done, done)
+		beforeCall(sessions, 1, w.tickAll)
+
+		require.NoError(t, w.phase(sessions).Run(t.Context()))
+
+		assertSessionCalls(t, calls, executor.SessionSpec{ID: "id-1"}, executor.SessionSpec{ID: "id-2"})
+		assert.Contains(t, logLines(w.log), "warning: completion signal received but plan still has [ ] items, continuing...")
+	})
+
+	t.Run("exhausted FAILED retries return the error", func(t *testing.T) {
+		w := newMemTaskWorld(t, memTaskPlan)
+		sessions, calls := scriptedSessions(t, true, []string{"id-1"}, failed, failed)
+
+		err := w.phase(sessions).Run(t.Context())
+
+		require.ErrorContains(t, err, "FAILED signal")
+		assertSessionCalls(t, calls, executor.SessionSpec{ID: "id-1"}, executor.SessionSpec{ID: "id-1", Resume: true})
+	})
+}
+
+func TestTaskPhase_Run_InMemoryRoundGuard(t *testing.T) {
+	failed := executor.Result{Signal: status.Failed}
+	done := executor.Result{Signal: status.Completed}
+	// a change made while the first session ran, and whether the retry that follows may still resume
+	changes := []struct {
+		name       string
+		change     func(w *memTaskWorld)
+		wantResume bool
+	}{
+		{name: "only a checkbox tick", change: func(w *memTaskWorld) { w.edit("- [ ] a", "- [x] a") }, wantResume: true},
+		{name: "plan text edited", change: func(w *memTaskWorld) { w.edit("- [ ] b", "- [ ] b changed") }},
+		{name: "branch changed", change: func(w *memTaskWorld) { w.branch = "other" }},
+		{name: "branch unreadable", change: func(w *memTaskWorld) { w.branchErr = errors.New("no branch") }},
+		{name: "HEAD moved", change: func(w *memTaskWorld) { w.head = testHeadB }},
+		{name: "task finished, position changed", change: func(w *memTaskWorld) { w.edit("- [ ] a", "- [x] a"); w.edit("- [ ] b", "- [x] b") }},
+		{name: "plan file gone", change: func(w *memTaskWorld) { require.NoError(t, os.Remove(w.planFile)) }},
+	}
+	retries := []struct {
+		name string
+		// scripted results of the first and the second iteration, nil lets the executor results decide
+		scripted []ExecutionResult
+		first    executor.Result
+	}{
+		{name: "FAILED retry", first: failed},
+		{name: "timeout retry", scripted: []ExecutionResult{{TimedOut: true}, {Result: done}}, first: executor.Result{}},
+	}
+
+	for _, rt := range retries {
+		for _, ch := range changes {
+			t.Run(rt.name+" after "+ch.name, func(t *testing.T) {
+				w := newMemTaskWorld(t, memTaskPlan)
+				sessions, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, rt.first, done)
+				beforeCall(sessions, 0, func() { ch.change(w) })
+				beforeCall(sessions, 1, func() {
+					// the retry finishes the plan, whatever state the first session left
+					if _, err := os.Stat(w.planFile); err != nil {
+						require.NoError(t, os.WriteFile(w.planFile, []byte("# Plan\n### Task 1: first\n- [x] a\n"), 0o600))
+						return
+					}
+					w.tickAll()
+				})
+
+				require.NoError(t, w.phase(sessions, rt.scripted...).Run(t.Context()))
+
+				second := executor.SessionSpec{ID: "id-2"}
+				if ch.wantResume {
+					second = executor.SessionSpec{ID: "id-1", Resume: true}
+				}
+				assertSessionCalls(t, calls, executor.SessionSpec{ID: "id-1"}, second)
+			})
+		}
+	}
+}
+
+func TestTaskPhase_Run_NonSessionExecutorKeepsOldBehavior(t *testing.T) {
+	w := newMemTaskWorld(t, memTaskPlan)
+	exec := newTaskPhaseMockExecutor([]executor.Result{{Signal: status.Failed}, {Signal: status.Failed}})
+
+	require.Error(t, w.phase(exec).Run(t.Context()))
+
+	calls := exec.RunCalls()
+	require.Len(t, calls, 2)
+	assert.Equal(t, "task prompt", calls[0].Prompt)
+	assert.Equal(t, "task prompt", calls[1].Prompt, "an executor that cannot resume gets the full prompt on a retry")
+}
+
+func TestTaskPhase_Run_SessionExecutorThatCannotResumeKeepsOldBehavior(t *testing.T) {
+	w := newMemTaskWorld(t, memTaskPlan)
+	exec := &mocks.SessionExecutorMock{
+		CanResumeFunc: func() bool { return false },
+		RunFunc:       func(context.Context, string) executor.Result { return executor.Result{Signal: status.Failed} },
+	}
+	phase := w.phase(exec)
+	phase.deps.Sessions = &mocks.SessionStoreMock{} // fails on any call
+
+	require.Error(t, phase.Run(t.Context()))
+
+	assert.Len(t, exec.RunCalls(), 2)
+	assert.Empty(t, exec.RunSessionCalls())
+	for _, call := range exec.RunCalls() {
+		assert.Equal(t, "task prompt", call.Prompt)
+	}
+}
+
+func TestTaskPhase_Run_UnknownPositionPersistsNothing(t *testing.T) {
+	// a plan without task sections has no task position: every session is new and no record is touched
+	w := newMemTaskWorld(t, "# Plan\n- [ ] todo\n")
+	sessions, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{Signal: status.Failed}, executor.Result{Signal: status.Completed})
+	beforeCall(sessions, 1, func() { w.edit("- [ ] todo", "- [x] todo") })
+	phase := w.phase(sessions)
+	phase.deps.Sessions = &mocks.SessionStoreMock{} // fails on any call
+
+	require.NoError(t, phase.Run(t.Context()))
+
+	assertSessionCalls(t, calls, executor.SessionSpec{ID: "id-1"}, executor.SessionSpec{ID: "id-2"})
 }
 
 func writeTaskPhasePlan(t *testing.T, content string) string {

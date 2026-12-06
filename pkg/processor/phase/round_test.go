@@ -501,6 +501,103 @@ func TestSessionRound_FallbackTimeoutVerdict(t *testing.T) {
 	})
 }
 
+func TestSessionRound_FallbackStopsWithCallContext(t *testing.T) {
+	missing := executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")}
+
+	t.Run("call context canceled stops the fallback", func(t *testing.T) {
+		// Ctrl+\ cancels the iteration context that the policy passes to Run, not the phase context
+		callCtx, cancelCall := context.WithCancel(t.Context())
+		defer cancelCall()
+		mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, missing, executor.Result{Error: errors.New("signal: killed")})
+		var fbErr error
+		mock.RunSessionFunc = wrapRunSession(mock.RunSessionFunc, 2, func(ctx context.Context) {
+			cancelCall()
+			select {
+			case <-ctx.Done():
+				fbErr = ctx.Err()
+			case <-time.After(5 * time.Second):
+				fbErr = errors.New("fallback session kept running after the call context was canceled")
+			}
+		})
+		round := newSessionRound(t.Context(), mock, time.Hour, resumeTaskPrompt, nil, status.PhaseTask)
+
+		round.Run(t.Context(), "full")
+		got := round.Run(callCtx, "full")
+
+		require.Len(t, *calls, 3)
+		require.True(t, (*calls)[2].hasDeadline, "the fallback keeps its own fresh timeout")
+		require.ErrorIs(t, fbErr, context.Canceled)
+		require.NoError(t, t.Context().Err(), "the phase context stays alive")
+		assert.True(t, got.Fallback)
+		assert.False(t, got.FallbackTimedOut, "a break is not a timeout")
+	})
+
+	t.Run("call context canceled stops the fallback without a session timeout", func(t *testing.T) {
+		callCtx, cancelCall := context.WithCancel(t.Context())
+		defer cancelCall()
+		mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, missing, executor.Result{Error: errors.New("signal: killed")})
+		var fbErr error
+		mock.RunSessionFunc = wrapRunSession(mock.RunSessionFunc, 2, func(ctx context.Context) {
+			cancelCall()
+			select {
+			case <-ctx.Done():
+				fbErr = ctx.Err()
+			case <-time.After(5 * time.Second):
+				fbErr = errors.New("fallback session kept running after the call context was canceled")
+			}
+		})
+		round := newSessionRound(t.Context(), mock, 0, resumeTaskPrompt, nil, status.PhaseTask)
+
+		round.Run(t.Context(), "full")
+		got := round.Run(callCtx, "full")
+
+		require.Len(t, *calls, 3)
+		assert.False(t, (*calls)[2].hasDeadline)
+		require.ErrorIs(t, fbErr, context.Canceled)
+		assert.False(t, got.FallbackTimedOut)
+	})
+
+	t.Run("expired call context does not stop the fallback", func(t *testing.T) {
+		// the call context carries the deadline of the earlier session, which the fallback replaces
+		callCtx, cancelCall := context.WithTimeout(t.Context(), 200*time.Millisecond)
+		defer cancelCall()
+		mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, missing, executor.Result{Output: "fresh"})
+		var fbErr error
+		mock.RunSessionFunc = wrapRunSession(mock.RunSessionFunc, 2, func(ctx context.Context) {
+			<-callCtx.Done()
+			time.Sleep(100 * time.Millisecond) // time for a wrongly registered cancel to arrive
+			fbErr = ctx.Err()
+		})
+		round := newSessionRound(t.Context(), mock, time.Hour, resumeTaskPrompt, nil, status.PhaseTask)
+
+		round.Run(t.Context(), "full")
+		got := round.Run(callCtx, "full")
+
+		require.Len(t, *calls, 3)
+		require.NoError(t, fbErr, "the expired call context must not cancel the fallback")
+		assert.Equal(t, "fresh", got.Output)
+		assert.True(t, got.Fallback)
+		assert.False(t, got.FallbackTimedOut)
+	})
+
+	t.Run("the watcher is released when the fallback ends", func(t *testing.T) {
+		// canceling the call context after the fallback finished must not touch a later round state
+		callCtx, cancelCall := context.WithCancel(t.Context())
+		mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, missing, executor.Result{Output: "fresh"}, executor.Result{})
+		round := newSessionRound(t.Context(), mock, time.Hour, resumeTaskPrompt, nil, status.PhaseTask)
+
+		round.Run(t.Context(), "full")
+		got := round.Run(callCtx, "full")
+		cancelCall()
+		next := round.Run(t.Context(), "full")
+
+		require.Len(t, *calls, 4)
+		assert.Equal(t, "fresh", got.Output)
+		require.NoError(t, next.Error)
+		assert.Equal(t, executor.SessionSpec{ID: "id-2", Resume: true}, (*calls)[3].spec)
+	})
+}
+
 // wrapRunSession runs before on the call with the given zero-based index, then delegates to inner.
 func wrapRunSession(inner func(context.Context, string, executor.SessionSpec) executor.Result, index int,
 	before func(context.Context)) func(context.Context, string, executor.SessionSpec) executor.Result {

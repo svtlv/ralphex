@@ -281,7 +281,7 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 		// id would stay on disk. the same line covers a restart resume and an in-process resume.
 		r.clearRecord()
 		r.logf("previous %s session no longer exists, starting a new session", r.phaseName)
-		fbCtx, cancel := r.fallbackContext()
+		fbCtx, cancel := r.fallbackContext(ctx)
 		defer cancel()
 		if r.head != nil {
 			// HEAD may have moved while the resume failed. the fallback session starts at the
@@ -289,9 +289,10 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 			r.startHead = r.head()
 		}
 		fb := r.runNew(fbCtx, prompt)
-		// tell the retry policy that this result ran under its own timeout, not the one it set up
+		// tell the retry policy that this result ran under its own timeout, not the one it set up.
+		// only the fallback's own deadline is a timeout: a break or an abort cancels it instead
 		fb.Fallback = true
-		fb.FallbackTimedOut = fbCtx.Err() != nil && r.parent.Err() == nil
+		fb.FallbackTimedOut = errors.Is(fbCtx.Err(), context.DeadlineExceeded) && r.parent.Err() == nil
 		return fb
 	}
 	if result.SessionID != "" {
@@ -398,12 +399,28 @@ func (r *sessionRound) shouldFallBack(ctx context.Context, result executor.Resul
 
 // fallbackContext returns the context for the fallback session. it derives from the phase
 // context, so a user abort still cancels it, and carries a new full session timeout instead of
-// what is left of the failed resume.
-func (r *sessionRound) fallbackContext() (context.Context, context.CancelFunc) {
+// what is left of the failed resume. callCtx is the context of the Run call that started the
+// fallback: a cancel of callCtx (a Ctrl+\ break cancels the iteration context, not the phase
+// context) also stops the fallback. an expired callCtx does not: that is the deadline of the
+// earlier session, which the fresh fallback timeout deliberately replaces. the returned cancel
+// function releases both the timer and the watcher of callCtx.
+func (r *sessionRound) fallbackContext(callCtx context.Context) (context.Context, context.CancelFunc) {
+	var fbCtx context.Context
+	var cancel context.CancelFunc
 	if r.sessionTimeout <= 0 {
-		return context.WithCancel(r.parent)
+		fbCtx, cancel = context.WithCancel(r.parent)
+	} else {
+		fbCtx, cancel = context.WithTimeout(r.parent, r.sessionTimeout)
 	}
-	return context.WithTimeout(r.parent, r.sessionTimeout)
+	stop := context.AfterFunc(callCtx, func() {
+		if errors.Is(callCtx.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	return fbCtx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // Done tells the round that its step finished: the record is deleted and the round forgets its

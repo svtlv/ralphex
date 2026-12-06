@@ -64,10 +64,36 @@ func NewTaskPhase(opts TaskPhaseOpts) *TaskPhase {
 	}
 }
 
+// taskGuard is the state a task round was created for. a kept round runs again only while the plan
+// and the branch still read the same, so an in-process retry follows the same rules as the restart
+// match of the session record (plan hash, branch and HEAD).
+type taskGuard struct {
+	position int    // 1-indexed task position, 0 when the round has no known task
+	planHash string // taskPlanHash: the checkbox state does not count
+	branch   string // empty when no branch reader is wired
+}
+
+// taskStep returns the step key of the session record of a task.
+func taskStep(position int) string {
+	return fmt.Sprintf("task-%d", position)
+}
+
 // Run executes one plan task per iteration until all task checkboxes are complete.
+// each iteration runs through a sessionRound: a task starts a new session, and only the same task that
+// was interrupted resumes its own session. interrupts that keep the session record are a Ctrl+\ pause,
+// a user abort, a canceled context, an executor or pattern error, a timeout, an interrupted sleep, a
+// FAILED signal that is retried, and an exhausted iteration budget. the record is deleted (Done) at a normal
+// iteration end, a completion signal, a FAILED signal after the retries, and a round that is dropped
+// because the task position, the plan, the branch or HEAD changed. every Done is followed by dropping
+// the round, because Done does nothing for a round that does not persist, which would keep its
+// in-memory session id and resume a finished session.
 func (p *TaskPhase) Run(ctx context.Context) error {
 	prompt := p.prompts.TaskPrompt()
 	retryCount := 0
+	execName := p.cfg.executorName()
+
+	var round *sessionRound
+	var guard taskGuard
 
 	for i := 1; i <= p.cfg.MaxIterations; i++ {
 		select {
@@ -76,16 +102,26 @@ func (p *TaskPhase) Run(ctx context.Context) error {
 		default:
 		}
 
+		position := p.NextPlanTaskPosition()
 		taskNum := i
-		if pos := p.NextPlanTaskPosition(); pos > 0 {
-			taskNum = pos
+		if position > 0 {
+			taskNum = position
 		}
 		p.log.PrintSection(status.NewTaskIterationSection(taskNum))
 
+		// a kept round (FAILED retry, timeout retry, next iteration) resumes only the task it started for,
+		// and only while the plan, the branch and HEAD read the same. otherwise its session is finished.
+		if round != nil && !p.roundStillValid(round, guard, position) {
+			round.Done()
+			round = nil
+		}
+		if round == nil {
+			round, guard = p.newRound(ctx, position)
+		}
+
 		loopCtx, loopCancel := p.breaks.context(ctx)
 
-		execName := p.cfg.executorName()
-		execResult := p.policy.Run(loopCtx, p.exec.Run, prompt, execName)
+		execResult := p.policy.Run(loopCtx, round.Run, prompt, execName)
 		result := execResult.Result
 
 		manualBreak := p.breaks.isBreak(loopCtx, ctx)
@@ -93,6 +129,10 @@ func (p *TaskPhase) Run(ctx context.Context) error {
 
 		if manualBreak {
 			p.log.Print("session interrupted by break signal")
+			// the round is dropped without Done: the record stays, and the round of the next iteration
+			// restores it with the full match, so a pause with an unchanged plan resumes the session and a
+			// pause with an edited plan starts a new one
+			round = nil
 			p.breaks.drain()
 			if p.deps.PauseHandler == nil || !p.deps.PauseHandler(ctx) {
 				return ErrUserAborted
@@ -107,7 +147,16 @@ func (p *TaskPhase) Run(ctx context.Context) error {
 			return err
 		}
 
+		// a wrapper can exit 0 with an empty result after a SIGTERM, so a canceled phase context is not an
+		// ended round: Done would delete the record that the restart needs
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("task phase: %w", err)
+		}
+
 		if execResult.TimedOut {
+			// a rate-limit wait retry can replace the session inside the policy call after HEAD moved, so
+			// compare against the HEAD the final session started at, not the one the round began with
+			round = p.afterTimeout(round, round.startHead)
 			p.log.Print("%s session timed out, retrying task iteration after %s...", execName, retryBackoff)
 			if err := p.policy.Sleep(ctx, retryBackoff); err != nil {
 				return fmt.Errorf("interrupted: %w", err)
@@ -116,6 +165,8 @@ func (p *TaskPhase) Run(ctx context.Context) error {
 		}
 
 		if result.Signal == SignalCompleted {
+			round.Done()
+			round = nil
 			if p.HasUncompletedTasks() {
 				p.log.Print("warning: completion signal received but plan still has [ ] items, continuing...")
 				continue
@@ -133,16 +184,77 @@ func (p *TaskPhase) Run(ctx context.Context) error {
 				}
 				continue
 			}
+			round.Done()
 			return errors.New("task execution failed after retry (FAILED signal received)")
 		}
 
 		retryCount = 0
+		round.Done()
+		round = nil
 		if err := p.policy.Sleep(ctx, p.iterationDelay); err != nil {
 			return fmt.Errorf("interrupted: %w", err)
 		}
 	}
 
+	// a round kept by the last iteration (timeout or FAILED retry) keeps its record on purpose: the task is
+	// not finished, and a restart with a new iteration budget can resume it
 	return fmt.Errorf("max iterations (%d) reached without completion", p.cfg.MaxIterations)
+}
+
+// newRound creates the session helper of the task at position. the round persists its session only for
+// a known task (position above 0) whose plan hash and branch can be read, and only when the runner wired
+// a session store and a branch reader. the store option is built here, not in the constructor, because
+// the deps are late bound. the returned guard describes the state the round was created for.
+func (p *TaskPhase) newRound(ctx context.Context, position int) (*sessionRound, taskGuard) {
+	var opts []roundOption
+	var guard taskGuard
+	if position > 0 {
+		if g, ok := p.readGuard(position); ok {
+			guard = g
+			opts = append(opts, withRoundStore(newRoundStore(p.cfg, p.deps, p.locator, taskStep(position), withTaskIdentity())))
+		}
+	}
+	round := newSessionRound(ctx, p.exec, p.sessionTimeout(), resumeTaskPrompt, p.log, status.PhaseTask, opts...)
+	if p.git.hasGit() {
+		round.head = p.headHash
+	}
+	round.startHead = p.headHash()
+	return round, guard
+}
+
+// readGuard reads the plan hash and the branch for the task at position. ok is false when either cannot
+// be read, because two empty values would otherwise look like an unchanged state.
+func (p *TaskPhase) readGuard(position int) (taskGuard, bool) {
+	planPath := ""
+	if p.locator != nil {
+		planPath = p.locator.Path()
+	}
+	hash, err := taskPlanHash(planPath)
+	if err != nil {
+		return taskGuard{}, false
+	}
+	branch := ""
+	if p.deps != nil && p.deps.Branch != nil {
+		if branch, err = p.deps.Branch.CurrentBranch(); err != nil {
+			return taskGuard{}, false
+		}
+	}
+	return taskGuard{position: position, planHash: hash, branch: branch}, true
+}
+
+// roundStillValid reports whether a kept round may run again for the task at position. an unknown task
+// position, another task, a plan or branch that changed or cannot be read, and a HEAD that moved or cannot
+// be read since the session started all end the round, because its session no longer describes the state.
+func (p *TaskPhase) roundStillValid(round *sessionRound, guard taskGuard, position int) bool {
+	if position == 0 || guard.position != position {
+		return false
+	}
+	current, ok := p.readGuard(position)
+	if !ok || current != guard {
+		return false
+	}
+	head := p.headHash()
+	return head != "" && head == round.startHead
 }
 
 // afterTimeout handles the round of a timed-out iteration and returns the round the retry uses. the
