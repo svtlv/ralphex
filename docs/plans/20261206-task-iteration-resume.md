@@ -126,11 +126,11 @@ Settled decisions (this Overview is the record; the design file is not edited by
 **Files:**
 - Modify: `CLAUDE.md`
 
-- [ ] `CLAUDE.md`: add one short task-phase addition to the Review-round session resume pattern bullet (step key `task-<position>`, checkbox-insensitive plan hash, no base ref for tasks, a pause keeps the record); leave the full rewrite to Story 6
-- [ ] `CLAUDE.md`: fix the one manual-break sentence that says a pause always re-runs the task in a fresh session (it resumes when the plan hash, branch and HEAD match)
-- [ ] do not touch the design file, `CHANGELOG`, `README.md` or `llms.txt` (the autopilot flow and Story 6 own them)
-- [ ] if any other real issue was found while working, add one file per issue in `docs/backlog/` and a line in `docs/backlog/README.md`
-- [ ] run project test suite - must pass
+- [x] `CLAUDE.md`: add one short task-phase addition to the Review-round session resume pattern bullet (step key `task-<position>`, checkbox-insensitive plan hash, no base ref for tasks, a pause keeps the record); leave the full rewrite to Story 6 (added at the end of the bullet; the two sentences that limited the record to the review phase now name the review and task phases)
+- [x] `CLAUDE.md`: fix the one manual-break sentence that says a pause always re-runs the task in a fresh session (it resumes when the plan hash, branch and HEAD match)
+- [x] do not touch the design file, `CHANGELOG`, `README.md` or `llms.txt` (the autopilot flow and Story 6 own them)
+- [x] if any other real issue was found while working, add one file per issue in `docs/backlog/` and a line in `docs/backlog/README.md` (no new issue found; the old pause wording in `llms.txt` and `README.md` belongs to Story 6, so it needs no backlog file)
+- [x] run project test suite - must pass (`make test` passes, total coverage 90.3%)
 
 ## Success criteria
 
