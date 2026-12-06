@@ -8,6 +8,7 @@ import (
 
 	"github.com/svtlv/ralphex/pkg/config"
 	"github.com/svtlv/ralphex/pkg/executor"
+	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -25,6 +26,7 @@ const (
 //go:generate moq -out mocks/plan_review_prompts.go -pkg mocks -skip-ensure -fmt goimports . PlanReviewPrompts
 //go:generate moq -out mocks/plan_finder.go -pkg mocks -skip-ensure -fmt goimports . PlanFinder
 //go:generate moq -out mocks/session_executor.go -pkg mocks -skip-ensure -fmt goimports . SessionExecutor
+//go:generate moq -out mocks/session_store.go -pkg mocks -skip-ensure -fmt goimports . SessionStore
 
 // retryBackoff is the pause before re-running an iteration that timed out or hit
 // a transient retry pattern, applied in the task and review retry loops.
@@ -81,6 +83,19 @@ type SessionExecutor interface {
 	NewSessionID() string
 	// RunSession runs the prompt inside the session described by spec.
 	RunSession(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result
+}
+
+// SessionStore keeps the session record that belongs to the current progress file, so a restarted
+// run can resume the session that an earlier run did not finish. it does no locking: the run
+// holds the progress file lock. *session.Store satisfies it.
+type SessionStore interface {
+	// Read returns the stored record. ok is false with a nil error when there is none. a file with
+	// unusable content is deleted and the error wraps session.ErrDiscarded.
+	Read() (rec session.Record, ok bool, err error)
+	// Write replaces the stored record.
+	Write(rec session.Record) error
+	// Clear deletes the stored record. a missing record is not an error.
+	Clear() error
 }
 
 // Logger records plain phase progress messages.

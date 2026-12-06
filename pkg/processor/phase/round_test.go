@@ -1,6 +1,7 @@
 package phase
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -16,12 +17,15 @@ import (
 
 	"github.com/svtlv/ralphex/pkg/executor"
 	"github.com/svtlv/ralphex/pkg/processor/phase/mocks"
+	"github.com/svtlv/ralphex/pkg/session"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 // sessionCall records one RunSession call made by the round under test.
 type sessionCall struct {
 	prompt      string
-	spec        executor.SessionSpec
+	spec        executor.SessionSpec // OnStart is always nil here: hasOnStart tells whether the round set one
+	hasOnStart  bool
 	ctxErr      error
 	hasDeadline bool
 	deadline    time.Time
@@ -29,6 +33,8 @@ type sessionCall struct {
 
 // scriptedSessions builds a SessionExecutorMock that returns the given results in order and
 // records every call. newIDs are handed out by NewSessionID in order ("" once exhausted).
+// like the real executors it reports the session id through spec.OnStart: claude reports spec.ID,
+// codex (no spec.ID) reports the id of the result.
 func scriptedSessions(t *testing.T, canResume bool, newIDs []string, results ...executor.Result) (*mocks.SessionExecutorMock, *[]sessionCall) {
 	t.Helper()
 	var calls []sessionCall
@@ -44,12 +50,17 @@ func scriptedSessions(t *testing.T, canResume bool, newIDs []string, results ...
 		},
 		RunSessionFunc: func(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result {
 			deadline, hasDeadline := ctx.Deadline()
-			calls = append(calls, sessionCall{prompt: prompt, spec: spec, ctxErr: ctx.Err(),
+			onStart := spec.OnStart
+			spec.OnStart = nil
+			calls = append(calls, sessionCall{prompt: prompt, spec: spec, hasOnStart: onStart != nil, ctxErr: ctx.Err(),
 				hasDeadline: hasDeadline, deadline: deadline})
 			require.LessOrEqual(t, len(calls), len(results), "unexpected extra RunSession call")
 			res := results[len(calls)-1]
 			if res.SessionID == "" && spec.ID != "" {
 				res.SessionID = spec.ID
+			}
+			if onStart != nil && res.SessionID != "" {
+				onStart(res.SessionID)
 			}
 			return res
 		},
@@ -68,7 +79,7 @@ func TestSessionRound_PassthroughWithoutSessions(t *testing.T) {
 			prompts = append(prompts, prompt)
 			return executor.Result{Output: "ok"}
 		}}
-		round := newSessionRound(t.Context(), exec, 0, resumeReviewPrompt)
+		round := newSessionRound(t.Context(), exec, 0, resumeReviewPrompt, nil, status.PhaseReview)
 		round.Run(t.Context(), "full")
 		round.Run(t.Context(), "full")
 		round.noteTimedOut()
@@ -83,7 +94,7 @@ func TestSessionRound_PassthroughWithoutSessions(t *testing.T) {
 			prompts = append(prompts, prompt)
 			return executor.Result{}
 		}
-		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 		round.Run(t.Context(), "full")
 		round.Run(t.Context(), "full")
 		assert.Equal(t, []string{"full", "full"}, prompts)
@@ -122,7 +133,7 @@ func TestSessionRound_FirstAndResumeCalls(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock, calls := scriptedSessions(t, true, tt.newIDs, tt.firstRes, executor.Result{})
-			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 
 			round.Run(t.Context(), "full prompt")
 			round.Run(t.Context(), "full prompt")
@@ -148,7 +159,7 @@ func TestSessionRound_ResumeAdoptsNewSessionID(t *testing.T) {
 		executor.Result{SessionID: "thread-b"},
 		executor.Result{},
 	)
-	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 
 	for range 3 {
 		round.Run(t.Context(), "full")
@@ -195,7 +206,7 @@ func TestSessionRound_CodexWrapperResume(t *testing.T) {
 				"echo 'session id: " + sessionID + "' >&2\necho done\n"
 			require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700)) //nolint:gosec // test script must be executable
 
-			round := newSessionRound(t.Context(), &executor.CodexExecutor{Command: wrapper}, 0, resumeReviewPrompt)
+			round := newSessionRound(t.Context(), &executor.CodexExecutor{Command: wrapper}, 0, resumeReviewPrompt, nil, status.PhaseReview)
 			require.NoError(t, round.Run(t.Context(), "full").Error)
 			require.NoError(t, round.Run(t.Context(), "full").Error)
 
@@ -225,7 +236,7 @@ func TestSessionRound_ResumeKeepsResultAndErrors(t *testing.T) {
 		executor.Result{Output: "second", Signal: "REVIEW_DONE"},
 		executor.Result{Error: patternErr},
 	)
-	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 
 	first := round.Run(t.Context(), "full")
 	require.Error(t, first.Error)
@@ -253,7 +264,7 @@ func TestSessionRound_FallbackOnMissingSession(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"},
 				executor.Result{}, tt.result, executor.Result{Output: "fresh", Signal: "REVIEW_DONE"})
-			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 
 			round.Run(t.Context(), "full prompt")
 			got := round.Run(t.Context(), "full prompt")
@@ -286,7 +297,7 @@ func TestSessionRound_FallbackUpdatesStartHead(t *testing.T) {
 				executor.Result{},
 				executor.Result{DiagnosticText: "No conversation found with session ID: id-1", Error: errors.New("exit status 1")},
 				executor.Result{Output: "fresh"})
-			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 			round.head = tt.head
 			round.startHead = "old"
 
@@ -307,7 +318,7 @@ func TestSessionRound_NewSessionAfterLimitWithoutIDUpdatesStartHead(t *testing.T
 		executor.Result{Error: &executor.LimitPatternError{Pattern: "limit"}},
 		executor.Result{Output: "second"})
 	head := "old"
-	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 	round.head = func() string { return head }
 	round.startHead = head
 
@@ -329,7 +340,7 @@ func TestSessionRound_NewSessionAfterLimitWithoutIDRefreshesStaleStartHead(t *te
 		executor.Result{Error: &executor.LimitPatternError{Pattern: "limit"}},
 		executor.Result{Output: "second"})
 	head := "old"
-	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 	round.head = func() string { return head }
 	round.startHead = head
 
@@ -379,7 +390,7 @@ func TestSessionRound_NoFallback(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, tt.result)
-			round := newSessionRound(tt.parent, mock, 0, resumeReviewPrompt)
+			round := newSessionRound(tt.parent, mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 
 			round.Run(context.Background(), "full")
 			got := round.Run(context.Background(), "full")
@@ -400,7 +411,7 @@ func TestSessionRound_NoFallbackWhenAttemptContextExpired(t *testing.T) {
 	mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"},
 		executor.Result{},
 		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")})
-	round := newSessionRound(t.Context(), mock, time.Minute, resumeReviewPrompt)
+	round := newSessionRound(t.Context(), mock, time.Minute, resumeReviewPrompt, nil, status.PhaseReview)
 
 	round.Run(t.Context(), "full")
 	got := round.Run(expired, "full")
@@ -417,7 +428,7 @@ func TestSessionRound_FallbackRunsUnderFreshTimeout(t *testing.T) {
 			executor.Result{},
 			executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 			executor.Result{Output: "fresh"})
-		round := newSessionRound(t.Context(), mock, time.Hour, resumeReviewPrompt)
+		round := newSessionRound(t.Context(), mock, time.Hour, resumeReviewPrompt, nil, status.PhaseReview)
 
 		round.Run(t.Context(), "full")
 		attempt, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the policy deadline of this attempt
@@ -439,7 +450,7 @@ func TestSessionRound_FallbackRunsUnderFreshTimeout(t *testing.T) {
 			executor.Result{},
 			executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 			executor.Result{})
-		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 
 		round.Run(t.Context(), "full")
 		got := round.Run(t.Context(), "full")
@@ -459,7 +470,7 @@ func TestSessionRound_FallbackTimeoutVerdict(t *testing.T) {
 			executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 			executor.Result{Error: errors.New("signal: killed")})
 		mock.RunSessionFunc = wrapRunSession(mock.RunSessionFunc, 2, func(ctx context.Context) { <-ctx.Done() })
-		round := newSessionRound(t.Context(), mock, 20*time.Millisecond, resumeReviewPrompt)
+		round := newSessionRound(t.Context(), mock, 20*time.Millisecond, resumeReviewPrompt, nil, status.PhaseReview)
 
 		round.Run(t.Context(), "full")
 		got := round.Run(t.Context(), "full")
@@ -478,7 +489,7 @@ func TestSessionRound_FallbackTimeoutVerdict(t *testing.T) {
 			cancel()
 			<-ctx.Done()
 		})
-		round := newSessionRound(parent, mock, time.Hour, resumeReviewPrompt)
+		round := newSessionRound(parent, mock, time.Hour, resumeReviewPrompt, nil, status.PhaseReview)
 
 		round.Run(parent, "full")
 		got := round.Run(parent, "full")
@@ -507,7 +518,7 @@ func TestSessionRound_FallbackFollowedByResume(t *testing.T) {
 		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 		executor.Result{},
 		executor.Result{})
-	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 
 	round.Run(t.Context(), "full")
 	round.Run(t.Context(), "full") // resume fails, fallback starts id-2
@@ -524,7 +535,7 @@ func TestSessionRound_FallbackSessionTimesOutThenResumes(t *testing.T) {
 		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 		executor.Result{Error: errors.New("signal: killed")}, // fallback session id-2 times out
 		executor.Result{})
-	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 
 	round.Run(t.Context(), "full")
 	round.Run(t.Context(), "full") // resume fails, fallback starts id-2 and times out
@@ -540,7 +551,7 @@ func TestSessionRound_FallbackSessionTimesOutThenResumes(t *testing.T) {
 func TestSessionRound_NoteTimedOut(t *testing.T) {
 	mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2", "id-3"},
 		executor.Result{}, executor.Result{}, executor.Result{}, executor.Result{}, executor.Result{})
-	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 
 	round.Run(t.Context(), "full") // new session id-1
 	round.noteTimedOut()           // first timeout keeps the session
@@ -571,11 +582,11 @@ func TestSessionRound_NoteTimedOut(t *testing.T) {
 func TestSessionRound_NoteTimedOutWithoutSession(t *testing.T) {
 	round := newSessionRound(t.Context(), &fakeExecutor{run: func(context.Context, string) executor.Result {
 		return executor.Result{}
-	}}, 0, resumeReviewPrompt)
+	}}, 0, resumeReviewPrompt, nil, status.PhaseReview)
 	assert.NotPanics(t, round.noteTimedOut)
 
 	mock, calls := scriptedSessions(t, true, []string{"id-1"}, executor.Result{})
-	fresh := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+	fresh := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 	fresh.noteTimedOut() // nothing has run yet
 	fresh.Run(t.Context(), "full")
 	assert.Equal(t, executor.SessionSpec{ID: "id-1"}, (*calls)[0].spec)
@@ -615,7 +626,7 @@ func TestSessionRound_HeadCheckAfterRateLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, tt.first, executor.Result{})
-			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
 			idx := 0
 			round.head = func() string {
 				require.Less(t, idx, len(tt.heads), "unexpected extra head read")
@@ -635,6 +646,608 @@ func TestSessionRound_HeadCheckAfterRateLimit(t *testing.T) {
 				assert.Equal(t, "full", (*calls)[1].prompt)
 			}
 			assert.Equal(t, len(tt.heads), idx)
+		})
+	}
+}
+
+// session ids in UUID form: the record store refuses any other form.
+const (
+	idA = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	idB = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
+	idC = "cccccccc-cccc-4ccc-8ccc-cccccccccccc"
+)
+
+// roundWorld is the state around a round that a restarted process finds again: the record file, the
+// plan, the branch and HEAD. a test builds one round for each simulated process on the same world.
+type roundWorld struct {
+	store  *session.Store
+	plan   string // plan hash that the fingerprint returns
+	branch string
+	head   string
+	fpErr  error // when set, the fingerprint fails
+}
+
+func newRoundWorld(t *testing.T) *roundWorld {
+	t.Helper()
+	return &roundWorld{
+		store: session.NewStore(filepath.Join(t.TempDir(), "progress-plan.txt")),
+		plan:  "sha256:plan-1", branch: "feature", head: "head-1",
+	}
+}
+
+// round builds a persistent review round on the world. tweak, when set, changes the round before it runs.
+func (w *roundWorld) round(exec Executor, log Logger, tweak func(*sessionRound)) *sessionRound {
+	rs := &roundStore{
+		store: w.store, step: "first-pass", executor: "claude", command: "claude", planFile: "docs/plans/p.md",
+		fingerprint: func() (string, string, error) {
+			if w.fpErr != nil {
+				return "", "", w.fpErr
+			}
+			return w.plan, w.branch, nil
+		},
+	}
+	round := newSessionRound(context.Background(), exec, 0, resumeReviewPrompt, log, status.PhaseReview, withRoundStore(rs))
+	round.head = func() string { return w.head }
+	if tweak != nil {
+		tweak(round)
+	}
+	return round
+}
+
+// record returns the stored record, failing the test when there is none.
+func (w *roundWorld) record(t *testing.T) session.Record {
+	t.Helper()
+	rec, ok, err := w.store.Read()
+	require.NoError(t, err)
+	require.True(t, ok, "no session record")
+	return rec
+}
+
+func (w *roundWorld) noRecord(t *testing.T) {
+	t.Helper()
+	_, ok, err := w.store.Read()
+	require.NoError(t, err)
+	assert.False(t, ok, "session record must not exist")
+}
+
+// interrupted runs a first round that dies with an error and leaves its record behind (claude style id idA).
+func (w *roundWorld) interrupted(t *testing.T) {
+	t.Helper()
+	mock, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: errors.New("signal: killed")})
+	w.round(mock, newMockLogger(""), nil).Run(t.Context(), "full")
+	require.Equal(t, idA, w.record(t).SessionID)
+}
+
+// logLines returns the formatted progress lines of a mock logger.
+func logLines(log *mockLogger) []string {
+	calls := log.PrintCalls()
+	lines := make([]string, 0, len(calls))
+	for _, c := range calls {
+		lines = append(lines, fmt.Sprintf(c.Format, c.Args...))
+	}
+	return lines
+}
+
+// assertNoSessionID checks that no progress line holds a session id.
+func assertNoSessionID(t *testing.T, log *mockLogger, ids ...string) {
+	t.Helper()
+	for _, line := range logLines(log) {
+		for _, id := range ids {
+			assert.NotContains(t, line, id)
+		}
+	}
+}
+
+func TestSessionRound_PersistWritesRecordOnStart(t *testing.T) {
+	tests := []struct {
+		name   string
+		newIDs []string
+		result executor.Result
+	}{
+		{name: "claude style id from NewSessionID", newIDs: []string{idA}},
+		{name: "codex style id from the start report", result: executor.Result{SessionID: idA}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newRoundWorld(t)
+			mock, calls := scriptedSessions(t, true, tt.newIDs, tt.result)
+			before := time.Now()
+
+			w.round(mock, newMockLogger(""), nil).Run(t.Context(), "full")
+
+			require.Len(t, *calls, 1)
+			assert.True(t, (*calls)[0].hasOnStart)
+			rec := w.record(t)
+			assert.Equal(t, session.Version, rec.Version)
+			assert.Equal(t, status.PhaseReview, rec.Phase)
+			assert.Equal(t, "first-pass", rec.Step)
+			assert.Equal(t, "claude", rec.Executor)
+			assert.Equal(t, "claude", rec.Command)
+			assert.Equal(t, idA, rec.SessionID)
+			assert.Equal(t, "docs/plans/p.md", rec.PlanFile)
+			assert.Equal(t, "sha256:plan-1", rec.PlanHash)
+			assert.Equal(t, "feature", rec.Branch)
+			assert.Equal(t, "head-1", rec.Head)
+			assert.False(t, rec.TimedOut)
+			assert.False(t, rec.Started.Before(before.Truncate(time.Second)), "started is the time of the session start")
+		})
+	}
+}
+
+// the resume and fallback sessions of a round report their start too.
+func TestSessionRound_EverySessionCallReportsStart(t *testing.T) {
+	w := newRoundWorld(t)
+	mock, calls := scriptedSessions(t, true, []string{idA, idB},
+		executor.Result{},
+		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
+		executor.Result{})
+
+	round := w.round(mock, newMockLogger(""), nil)
+	round.Run(t.Context(), "full") // new session
+	round.Run(t.Context(), "full") // resume that fails, then the fallback session
+	require.Len(t, *calls, 3)
+	for i, call := range *calls {
+		assert.True(t, call.hasOnStart, "call %d", i)
+	}
+}
+
+func TestSessionRound_RestartResumesRecordedSession(t *testing.T) {
+	w := newRoundWorld(t)
+	w.interrupted(t)
+
+	mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Output: "done"})
+	log := newMockLogger("")
+	got := w.round(mock, log, nil).Run(t.Context(), "full")
+
+	require.Len(t, *calls, 1)
+	assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls)[0].spec)
+	assert.Equal(t, resumeReviewPrompt, (*calls)[0].prompt)
+	assert.Empty(t, mock.NewSessionIDCalls(), "a resumed round starts no new session")
+	assert.Equal(t, "done", got.Output)
+	assert.Equal(t, []string{"resuming the interrupted review session of the previous run"}, logLines(log))
+	assert.Equal(t, idA, w.record(t).SessionID)
+}
+
+// a restart finds no record: the round starts fresh and logs nothing.
+func TestSessionRound_RestartWithoutRecordStartsFresh(t *testing.T) {
+	w := newRoundWorld(t)
+	mock, calls := scriptedSessions(t, true, []string{idA}, executor.Result{})
+	log := newMockLogger("")
+
+	w.round(mock, log, nil).Run(t.Context(), "full")
+
+	require.Len(t, *calls, 1)
+	assert.Equal(t, executor.SessionSpec{ID: idA}, (*calls)[0].spec)
+	assert.Equal(t, "full", (*calls)[0].prompt)
+	assert.Empty(t, logLines(log))
+}
+
+func TestSessionRound_MismatchDeletesRecordAndStartsFresh(t *testing.T) {
+	tests := []struct {
+		name     string
+		world    func(w *roundWorld)
+		tweak    func(r *sessionRound)
+		logPhase string // phase named in the log line, "review" when empty
+		reason   string
+	}{
+		{name: "phase", tweak: func(r *sessionRound) { r.phaseName = status.PhaseTask }, logPhase: "task", reason: "phase changed"},
+		{name: "step", tweak: func(r *sessionRound) { r.rs.step = "loop" }, reason: "step changed"},
+		{name: "executor", tweak: func(r *sessionRound) { r.rs.executor = "codex" }, reason: "executor changed"},
+		{name: "command", tweak: func(r *sessionRound) { r.rs.command = "agrouter" }, reason: "command changed"},
+		{name: "plan hash", world: func(w *roundWorld) { w.plan = "sha256:plan-2" }, reason: "plan changed"},
+		{name: "branch", world: func(w *roundWorld) { w.branch = "other" }, reason: "branch changed"},
+		{name: "HEAD", world: func(w *roundWorld) { w.head = "head-2" }, reason: "HEAD changed"},
+		{name: "unknown HEAD", world: func(w *roundWorld) { w.head = "" }, reason: "HEAD unknown"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newRoundWorld(t)
+			w.interrupted(t)
+			if tt.world != nil {
+				tt.world(w)
+			}
+
+			mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{})
+			log := newMockLogger("")
+			w.round(mock, log, tt.tweak).Run(t.Context(), "full")
+
+			require.Len(t, *calls, 1)
+			assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[0].spec, "a new session starts")
+			assert.Equal(t, "full", (*calls)[0].prompt)
+			logPhase := cmp.Or(tt.logPhase, "review")
+			assert.Equal(t, []string{"previous " + logPhase + " session not resumed: " + tt.reason}, logLines(log))
+			assertNoSessionID(t, log, idA, idB)
+			assert.Equal(t, idB, w.record(t).SessionID, "the old record is replaced by the new session")
+		})
+	}
+}
+
+func TestSessionRound_CorruptRecordIsDiscarded(t *testing.T) {
+	w := newRoundWorld(t)
+	require.NoError(t, os.WriteFile(w.store.Path(), []byte("{not json"), 0o600))
+	mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{})
+	log := newMockLogger("")
+
+	w.round(mock, log, nil).Run(t.Context(), "full")
+
+	require.Len(t, *calls, 1)
+	assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[0].spec)
+	assert.Equal(t, []string{"previous review session not resumed: unusable record"}, logLines(log))
+	assert.Equal(t, idB, w.record(t).SessionID)
+}
+
+// a refused resume after a restart falls back once and persists the new id.
+func TestSessionRound_RefusedResumeAfterRestartFallsBackOnce(t *testing.T) {
+	w := newRoundWorld(t)
+	w.interrupted(t)
+
+	mock, calls := scriptedSessions(t, true, []string{idB},
+		executor.Result{DiagnosticText: "No conversation found with session ID: " + idA, Error: errors.New("exit status 1")},
+		executor.Result{Output: "fresh"})
+	log := newMockLogger("")
+	got := w.round(mock, log, nil).Run(t.Context(), "full")
+
+	require.Len(t, *calls, 2)
+	assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls)[0].spec)
+	assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[1].spec)
+	assert.Equal(t, "full", (*calls)[1].prompt)
+	assert.Equal(t, "fresh", got.Output)
+	assert.Equal(t, []string{
+		"resuming the interrupted review session of the previous run",
+		"previous review session no longer exists, starting a new session",
+	}, logLines(log))
+	assertNoSessionID(t, log, idA, idB)
+	assert.Equal(t, idB, w.record(t).SessionID)
+}
+
+// the third log line also covers the in-process fallback, with or without a record store.
+func TestSessionRound_FallbackLogsWithoutStore(t *testing.T) {
+	mock, calls := scriptedSessions(t, true, []string{idA, idB},
+		executor.Result{},
+		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
+		executor.Result{})
+	log := newMockLogger("")
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, log, status.PhaseReview)
+
+	round.Run(t.Context(), "full")
+	round.Run(t.Context(), "full")
+
+	require.Len(t, *calls, 3)
+	assert.Equal(t, []string{"previous review session no longer exists, starting a new session"}, logLines(log))
+	for _, call := range *calls {
+		assert.False(t, call.hasOnStart, "no store, no start report")
+	}
+}
+
+// a codex fallback session that reports no banner id never calls OnStart, so the round itself must
+// delete the record of the refused session.
+func TestSessionRound_FallbackWithoutStartReportLeavesNoRecord(t *testing.T) {
+	w := newRoundWorld(t)
+	w.interrupted(t)
+
+	mock, calls := scriptedSessions(t, true, []string{idB},
+		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
+		executor.Result{})
+	inner := mock.RunSessionFunc
+	n := 0
+	mock.RunSessionFunc = func(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+		n++
+		if n == 2 { // the fallback session
+			spec.OnStart = nil
+		}
+		return inner(ctx, prompt, spec)
+	}
+
+	w.round(mock, newMockLogger(""), nil).Run(t.Context(), "full")
+
+	require.Len(t, *calls, 2)
+	assert.False(t, (*calls)[1].hasOnStart)
+	w.noRecord(t)
+}
+
+func TestSessionRound_TimedOutFlagSurvivesRestart(t *testing.T) {
+	w := newRoundWorld(t)
+	mock1, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: errors.New("signal: killed")})
+	round1 := w.round(mock1, newMockLogger(""), nil)
+	round1.Run(t.Context(), "full")
+	assert.False(t, w.record(t).TimedOut)
+	round1.noteTimedOut()
+	assert.True(t, w.record(t).TimedOut, "the first timeout is written to the record")
+
+	// the restart resumes once and keeps the flag
+	mock2, calls2 := scriptedSessions(t, true, []string{idB}, executor.Result{Error: errors.New("signal: killed")}, executor.Result{})
+	round2 := w.round(mock2, newMockLogger(""), nil)
+	round2.Run(t.Context(), "full")
+	require.Len(t, *calls2, 1)
+	assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls2)[0].spec)
+	assert.True(t, w.record(t).TimedOut, "the resume keeps the flag")
+
+	// a second timeout drops the session and clears the record
+	round2.noteTimedOut()
+	w.noRecord(t)
+
+	// the replacement session gets its own allowance
+	round2.Run(t.Context(), "full")
+	require.Len(t, *calls2, 2)
+	assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls2)[1].spec)
+	rec := w.record(t)
+	assert.Equal(t, idB, rec.SessionID)
+	assert.False(t, rec.TimedOut)
+}
+
+func TestSessionRound_DoneClearsRecordAndForgetsSession(t *testing.T) {
+	w := newRoundWorld(t)
+	mock, calls := scriptedSessions(t, true, []string{idA, idB}, executor.Result{}, executor.Result{})
+	round := w.round(mock, newMockLogger(""), nil)
+
+	round.Run(t.Context(), "full")
+	require.Equal(t, idA, w.record(t).SessionID)
+	round.Done()
+	w.noRecord(t)
+
+	round.Run(t.Context(), "full")
+	require.Len(t, *calls, 2)
+	assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[1].spec, "the finished step is not resumed")
+	assert.Equal(t, "full", (*calls)[1].prompt)
+}
+
+func TestSessionRound_DoneWithoutPersistenceDoesNothing(t *testing.T) {
+	t.Run("no store", func(t *testing.T) {
+		mock, calls := scriptedSessions(t, true, []string{idA}, executor.Result{}, executor.Result{})
+		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview)
+		round.Run(t.Context(), "full")
+		round.Done()
+		round.Run(t.Context(), "full")
+		require.Len(t, *calls, 2)
+		assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls)[1].spec)
+	})
+
+	t.Run("executor that cannot resume", func(t *testing.T) {
+		store := &mocks.SessionStoreMock{}
+		mock, _ := scriptedSessions(t, false, nil)
+		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview,
+			withRoundStore(&roundStore{store: store}))
+		round.head = func() string { return "head" }
+		assert.NotPanics(t, round.Done)
+		assert.Empty(t, store.ClearCalls())
+	})
+}
+
+// the record needs a store, an executor that can resume and a HEAD reader.
+func TestSessionRound_PersistenceIsOffWithoutItsParts(t *testing.T) {
+	tests := []struct {
+		name      string
+		canResume bool
+		head      func() string
+	}{
+		{name: "executor cannot resume", canResume: false, head: func() string { return "head" }},
+		{name: "no HEAD reader", canResume: true, head: nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			store := &mocks.SessionStoreMock{}
+			mock, calls := scriptedSessions(t, tt.canResume, []string{idA}, executor.Result{})
+			mock.RunFunc = func(context.Context, string) executor.Result { return executor.Result{} }
+			rs := &roundStore{store: store, step: "first-pass", executor: "claude", command: "claude",
+				fingerprint: func() (string, string, error) { return "hash", "branch", nil }}
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, nil, status.PhaseReview, withRoundStore(rs))
+			round.head = tt.head
+
+			round.Run(t.Context(), "full")
+			round.noteTimedOut()
+			round.Done()
+
+			assert.Empty(t, store.ReadCalls())
+			assert.Empty(t, store.WriteCalls())
+			assert.Empty(t, store.ClearCalls())
+			for _, call := range *calls {
+				assert.False(t, call.hasOnStart)
+			}
+		})
+	}
+}
+
+// a limit retry, a fallback and a drop after a second timeout each start a replacement session. the
+// plan hash and branch are read again for it, so a change since the first session is recorded.
+func TestSessionRound_ReplacementSessionReadsFingerprintAgain(t *testing.T) {
+	limited := executor.Result{Error: &executor.LimitPatternError{Pattern: "limit"}}
+	tests := []struct {
+		name    string
+		results []executor.Result
+		// steps runs between the first and the last Run
+		steps func(round *sessionRound)
+	}{
+		{name: "limit retry that starts a new session after HEAD moved", results: []executor.Result{limited, {}},
+			steps: func(*sessionRound) {}},
+		{name: "missing-session fallback", results: []executor.Result{{},
+			{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")}, {}},
+			steps: func(*sessionRound) {}},
+		{name: "drop after a second timeout", results: []executor.Result{{}, {}, {}},
+			steps: func(round *sessionRound) {
+				round.noteTimedOut()
+				round.Run(t.Context(), "full") // resume
+				round.noteTimedOut()           // dropped
+			}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newRoundWorld(t)
+			mock, _ := scriptedSessions(t, true, []string{idA, idB, idC}, tt.results...)
+			round := w.round(mock, newMockLogger(""), nil)
+
+			round.Run(t.Context(), "full")
+			// the plan, the branch and HEAD change before the replacement session starts
+			w.plan, w.branch, w.head = "sha256:plan-2", "other", "head-2"
+			tt.steps(round)
+			round.Run(t.Context(), "full")
+
+			rec := w.record(t)
+			assert.Equal(t, "sha256:plan-2", rec.PlanHash)
+			assert.Equal(t, "other", rec.Branch)
+			assert.False(t, rec.TimedOut)
+		})
+	}
+}
+
+func TestSessionRound_UnreadablePlanOrBranchBlocksResume(t *testing.T) {
+	t.Run("first call clears the record and starts fresh", func(t *testing.T) {
+		w := newRoundWorld(t)
+		w.interrupted(t)
+		w.fpErr = errors.New("cannot read plan")
+
+		mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{})
+		log := newMockLogger("")
+		w.round(mock, log, nil).Run(t.Context(), "full")
+
+		require.Len(t, *calls, 1)
+		assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[0].spec)
+		assert.False(t, (*calls)[0].hasOnStart, "no record is written without a fingerprint")
+		assert.Contains(t, logLines(log), "previous review session not resumed: plan or branch unreadable")
+		w.noRecord(t)
+	})
+
+	t.Run("replacement session runs without persistence and clears the record", func(t *testing.T) {
+		w := newRoundWorld(t)
+		mock, calls := scriptedSessions(t, true, []string{idA, idB},
+			executor.Result{Error: &executor.LimitPatternError{Pattern: "limit"}}, executor.Result{})
+		log := newMockLogger("")
+		round := w.round(mock, log, nil)
+
+		round.Run(t.Context(), "full")
+		require.Equal(t, idA, w.record(t).SessionID)
+		w.head = "head-2" // HEAD moved during the wait, so the retry starts a new session
+		w.fpErr = errors.New("cannot read branch")
+		round.Run(t.Context(), "full")
+
+		require.Len(t, *calls, 2)
+		assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[1].spec)
+		assert.False(t, (*calls)[1].hasOnStart)
+		assert.Contains(t, logLines(log), "warning: review session not saved: plan or branch unreadable")
+		w.noRecord(t)
+	})
+}
+
+// the codex start report runs on the stderr reader goroutine. it must use only values captured
+// before the session started, so the round can change its own fields at the same time (checked by -race).
+func TestSessionRound_StartReportDoesNotReadRoundFields(t *testing.T) {
+	w := newRoundWorld(t)
+	mock, _ := scriptedSessions(t, true, nil, executor.Result{SessionID: idA})
+	var round *sessionRound
+	inner := mock.RunSessionFunc
+	mock.RunSessionFunc = func(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+		onStart := spec.OnStart
+		spec.OnStart = nil
+		done := make(chan struct{})
+		go func() {
+			defer close(done)
+			onStart(idA)
+		}()
+		round.startHead = "changed" // the caller goroutine keeps working while the report runs
+		round.timedOut = true
+		round.id = "changed"
+		<-done
+		return inner(ctx, prompt, spec)
+	}
+	round = w.round(mock, newMockLogger(""), nil)
+
+	round.Run(t.Context(), "full")
+
+	rec := w.record(t)
+	assert.Equal(t, "head-1", rec.Head)
+	assert.False(t, rec.TimedOut)
+}
+
+func TestSessionRound_StoreFailuresOnlyWarn(t *testing.T) {
+	errDisk := errors.New("disk failure")
+	tests := []struct {
+		name      string
+		store     func() *mocks.SessionStoreMock
+		run       func(round *sessionRound)
+		wantLines []string
+	}{
+		{
+			name: "read failure starts a fresh session",
+			store: func() *mocks.SessionStoreMock {
+				return &mocks.SessionStoreMock{
+					ReadFunc:  func() (session.Record, bool, error) { return session.Record{}, false, errDisk },
+					WriteFunc: func(session.Record) error { return nil },
+				}
+			},
+			run:       func(round *sessionRound) { round.Run(context.Background(), "full") },
+			wantLines: []string{"previous review session not resumed: unreadable record"},
+		},
+		{
+			name: "discarded record starts a fresh session",
+			store: func() *mocks.SessionStoreMock {
+				return &mocks.SessionStoreMock{
+					ReadFunc: func() (session.Record, bool, error) {
+						return session.Record{}, false, fmt.Errorf("%w: bad", session.ErrDiscarded)
+					},
+					WriteFunc: func(session.Record) error { return nil },
+				}
+			},
+			run:       func(round *sessionRound) { round.Run(context.Background(), "full") },
+			wantLines: []string{"previous review session not resumed: unusable record"},
+		},
+		{
+			name: "write failure warns once and the run continues",
+			store: func() *mocks.SessionStoreMock {
+				return &mocks.SessionStoreMock{
+					ReadFunc:  func() (session.Record, bool, error) { return session.Record{}, false, nil },
+					WriteFunc: func(session.Record) error { return errDisk },
+				}
+			},
+			run:       func(round *sessionRound) { round.Run(context.Background(), "full") },
+			wantLines: []string{"warning: could not save the review session record: disk failure"},
+		},
+		{
+			name: "clear failure after a mismatch warns and the run continues",
+			store: func() *mocks.SessionStoreMock {
+				return &mocks.SessionStoreMock{
+					ReadFunc: func() (session.Record, bool, error) {
+						return session.Record{Version: session.Version, SessionID: idA, Phase: status.PhaseTask}, true, nil
+					},
+					WriteFunc: func(session.Record) error { return nil },
+					ClearFunc: func() error { return errDisk },
+				}
+			},
+			run: func(round *sessionRound) { round.Run(context.Background(), "full") },
+			wantLines: []string{
+				"warning: could not delete the review session record: disk failure",
+				"previous review session not resumed: phase changed",
+			},
+		},
+		{
+			name: "clear failure in Done warns",
+			store: func() *mocks.SessionStoreMock {
+				return &mocks.SessionStoreMock{
+					ReadFunc:  func() (session.Record, bool, error) { return session.Record{}, false, nil },
+					WriteFunc: func(session.Record) error { return nil },
+					ClearFunc: func() error { return errDisk },
+				}
+			},
+			run: func(round *sessionRound) {
+				round.Run(context.Background(), "full")
+				round.Done()
+			},
+			wantLines: []string{"warning: could not delete the review session record: disk failure"},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Output: "done"})
+			log := newMockLogger("")
+			rs := &roundStore{store: tt.store(), step: "first-pass", executor: "claude", command: "claude",
+				fingerprint: func() (string, string, error) { return "hash", "branch", nil }}
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt, log, status.PhaseReview, withRoundStore(rs))
+			round.head = func() string { return "head" }
+
+			tt.run(round)
+
+			require.Len(t, *calls, 1, "the run goes on after a store failure")
+			assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[0].spec)
+			assert.Equal(t, tt.wantLines, logLines(log))
+			assertNoSessionID(t, log, idA, idB)
 		})
 	}
 }

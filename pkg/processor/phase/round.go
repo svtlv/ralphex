@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"github.com/svtlv/ralphex/pkg/executor"
+	"github.com/svtlv/ralphex/pkg/session"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 // resumeReviewPrompt is sent instead of the full review prompt when a retried review round resumes
@@ -23,16 +25,47 @@ emit a signal only where those instructions require one, and otherwise end as th
 // "no rollout found for thread id ..." on stderr (the codex executor reports only that CLI error line).
 var missingSessionMarkers = []string{"no conversation found", "no rollout found for thread id"}
 
+// roundStore tells a sessionRound how to keep its session record. a nil *roundStore means no
+// persistence: the round then keeps the session id in memory only.
+type roundStore struct {
+	store    SessionStore
+	step     string // step key of the record, for example "first-pass"
+	executor string // executor kind, "claude" or "codex"
+	command  string // command identity, see session.CommandName
+	planFile string // plan file path, stored for diagnosis and never matched
+
+	// fingerprint returns the plan hash and the current branch. it returns an error when either one
+	// cannot be read: Record.Mismatch treats two empty values as a match, so an unreadable value must
+	// never reach the record or a comparison.
+	fingerprint func() (planHash, branch string, err error)
+}
+
+// roundOption changes an optional part of a sessionRound.
+type roundOption func(*sessionRound)
+
+// withRoundStore makes the round keep its session record in rs. nil keeps persistence off.
+func withRoundStore(rs *roundStore) roundOption {
+	return func(r *sessionRound) { r.rs = rs }
+}
+
 // sessionRound owns the session of one phase step (one round of work done by one session at a
 // time). the first Run starts a session with the full prompt, later Runs resume it with the
-// phase's resume prompt, so a retry does not repeat the research. the id lives in memory only,
-// nothing is written to the progress log.
+// phase's resume prompt, so a retry does not repeat the research. the session id lives in memory.
+// with a roundStore the round also keeps it in the session record, so a restarted ralphex can
+// resume the session (see restore). the progress log never holds an id.
 type sessionRound struct {
 	parent         context.Context
 	exec           Executor
 	sess           SessionExecutor // nil when the executor cannot resume
 	sessionTimeout time.Duration
 	resumePrompt   string // sent instead of the full prompt when a session is resumed
+	logger         Logger // nil logs nothing
+	phaseName      status.Phase
+
+	// rs holds the session record settings, nil when the round does not persist.
+	// the round persists only when it also has a resumable executor and a HEAD reader (see persistent)
+	rs       *roundStore
+	restored bool // the record was read, which happens once per round
 
 	// head reads the current HEAD ("" when unknown); nil disables the commit check below
 	head func() string
@@ -43,6 +76,7 @@ type sessionRound struct {
 	// HEAD when the current session started ("" when unknown). the phase sets it when it creates the
 	// round, and a replacement session started after a moved HEAD updates it, so the phase judges
 	// "did this round commit" against the session it actually ran, not the one it replaced.
+	// it is also the head of the session record.
 	startHead string
 
 	// HEAD recorded when a Run ended on a rate limit. the policy then waits and calls Run again inside
@@ -52,15 +86,23 @@ type sessionRound struct {
 }
 
 // newSessionRound creates the helper for one phase step. parent is the phase context,
-// sessionTimeout is the configured per-session timeout (0 = none) and resumePrompt is the short
-// prompt a resumed session receives. an executor that is not a SessionExecutor, or whose CanResume
-// is false, gets the current behavior: every Run is a plain exec.Run with the full prompt.
+// sessionTimeout is the configured per-session timeout (0 = none), resumePrompt is the short
+// prompt a resumed session receives, and log and phaseName name the phase in progress lines.
+// an executor that is not a SessionExecutor, or whose CanResume is false, gets the current
+// behavior: every Run is a plain exec.Run with the full prompt, and nothing is persisted.
 //
-//nolint:unparam // only the review phase calls this today, the other phases pass their own resume prompt in later stories
-func newSessionRound(parent context.Context, exec Executor, sessionTimeout time.Duration, resumePrompt string) *sessionRound {
-	r := &sessionRound{parent: parent, exec: exec, sessionTimeout: sessionTimeout, resumePrompt: resumePrompt}
+//nolint:unparam // only the review phase calls this today, the other phases pass their own values in later stories
+func newSessionRound(parent context.Context, exec Executor, sessionTimeout time.Duration, resumePrompt string,
+	log Logger, phaseName status.Phase, opts ...roundOption) *sessionRound {
+	r := &sessionRound{
+		parent: parent, exec: exec, sessionTimeout: sessionTimeout, resumePrompt: resumePrompt,
+		logger: log, phaseName: phaseName,
+	}
 	if se, ok := exec.(SessionExecutor); ok && se.CanResume() {
 		r.sess = se
+	}
+	for _, opt := range opts {
+		opt(r)
 	}
 	return r
 }
@@ -70,6 +112,7 @@ func (r *sessionRound) Run(ctx context.Context, prompt string) executor.Result {
 	if r.sess == nil {
 		return r.exec.Run(ctx, prompt)
 	}
+	r.restore()
 	result := r.run(ctx, prompt)
 	r.noteLimit(result)
 	return result
@@ -94,8 +137,13 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 		return r.runNew(ctx, prompt)
 	}
 
-	result := r.sess.RunSession(ctx, r.resumePrompt, executor.SessionSpec{ID: r.id, Resume: true})
+	result := r.sess.RunSession(ctx, r.resumePrompt, executor.SessionSpec{ID: r.id, Resume: true, OnStart: r.onStart()})
 	if r.shouldFallBack(ctx, result) {
+		// the CLI refused the resume, so the record of the refused session must go before the new one
+		// is written: a codex fallback that reports no banner id never calls OnStart, and the refused
+		// id would stay on disk. the same line covers a restart resume and an in-process resume.
+		r.clearRecord()
+		r.logf("previous %s session no longer exists, starting a new session", r.phaseName)
 		fbCtx, cancel := r.fallbackContext()
 		defer cancel()
 		if r.head != nil {
@@ -154,16 +202,23 @@ func (r *sessionRound) noteTimedOut() {
 	if r.timedOut {
 		r.id = ""
 		r.timedOut = false
+		r.clearRecord()
 		return
 	}
 	r.timedOut = true
+	// keep the flag in the record: a restart then resumes this session once, not once more per restart
+	if rec, ok := r.recordTemplate(); ok {
+		saveRecord(r.rs.store, r.logger, r.phaseName, rec, r.id)
+	}
 }
 
 // runNew starts a new session with the full prompt and remembers its id.
 func (r *sessionRound) runNew(ctx context.Context, prompt string) executor.Result {
-	id := r.sess.NewSessionID()
-	result := r.sess.RunSession(ctx, prompt, executor.SessionSpec{ID: id})
+	// the flag is reset before the record template is built, so a replacement session writes
+	// timed_out=false and gets its own timeout allowance
 	r.timedOut = false
+	id := r.sess.NewSessionID()
+	result := r.sess.RunSession(ctx, prompt, executor.SessionSpec{ID: id, OnStart: r.onStart()})
 	r.id = id
 	if result.SessionID != "" {
 		r.id = result.SessionID
@@ -212,4 +267,128 @@ func (r *sessionRound) fallbackContext() (context.Context, context.CancelFunc) {
 		return context.WithCancel(r.parent)
 	}
 	return context.WithTimeout(r.parent, r.sessionTimeout)
+}
+
+// Done tells the round that its step finished: the record is deleted and the round forgets its
+// session, so the next Run starts a new session. only the phase knows that a result is a signal
+// it acts on, so the phase calls this, never the round itself. it does nothing when the round
+// does not persist. a failed delete only warns.
+func (r *sessionRound) Done() {
+	if !r.persistent() {
+		return
+	}
+	r.id = ""
+	r.timedOut = false
+	r.clearRecord()
+}
+
+// persistent reports whether the round keeps a session record: it needs a record store, an
+// executor that can resume, and a HEAD reader (without HEAD no record could ever match).
+func (r *sessionRound) persistent() bool {
+	return r.rs != nil && r.sess != nil && r.head != nil
+}
+
+// restore runs once, before the first session of the round: it reads the record that an earlier
+// run left and, when the record matches the current state, adopts its session so the existing resume
+// branch continues it. a record that does not match is deleted and the round starts a new session.
+// the progress log gets one line for each outcome and never an id.
+func (r *sessionRound) restore() {
+	if r.restored || !r.persistent() {
+		return
+	}
+	r.restored = true
+	if r.startHead == "" {
+		r.startHead = r.head()
+	}
+
+	rec, ok, err := r.rs.store.Read()
+	switch {
+	case errors.Is(err, session.ErrDiscarded):
+		r.logNotResumed("unusable record")
+		return
+	case err != nil:
+		r.logNotResumed("unreadable record")
+		return
+	case !ok:
+		return
+	}
+
+	reason := "plan or branch unreadable"
+	if planHash, branch, fpErr := r.rs.fingerprint(); fpErr == nil {
+		reason = rec.Mismatch(session.State{
+			Phase: r.phaseName, Step: r.rs.step, Executor: r.rs.executor, Command: r.rs.command,
+			PlanHash: planHash, Branch: branch, Head: r.startHead,
+		})
+	}
+	if reason != "" {
+		r.clearRecord()
+		r.logNotResumed(reason)
+		return
+	}
+
+	r.logf("resuming the interrupted %s session of the previous run", r.phaseName)
+	r.id = rec.SessionID
+	r.timedOut = rec.TimedOut
+}
+
+// onStart returns the start report for the next RunSession call, nil when the round does not
+// persist. the record template is built here, on the caller goroutine, because the codex executor
+// calls the report from its stderr reader goroutine, where the callback must not read round fields.
+func (r *sessionRound) onStart() func(id string) {
+	rec, ok := r.recordTemplate()
+	if !ok {
+		return nil
+	}
+	store, log, phaseName := r.rs.store, r.logger, r.phaseName
+	return func(id string) { saveRecord(store, log, phaseName, rec, id) }
+}
+
+// recordTemplate builds the record of the current session without its id. the plan hash and the
+// branch are read again each time, because a limit retry or a fallback can start after the plan or
+// the branch changed, and a stale value would let a later restart match the wrong state. when
+// either cannot be read the old record is deleted and no template is returned, so that session runs
+// without persistence.
+func (r *sessionRound) recordTemplate() (session.Record, bool) {
+	if !r.persistent() {
+		return session.Record{}, false
+	}
+	planHash, branch, err := r.rs.fingerprint()
+	if err != nil {
+		r.clearRecord()
+		r.logf("warning: %s session not saved: plan or branch unreadable", r.phaseName)
+		return session.Record{}, false
+	}
+	return session.Record{
+		Phase: r.phaseName, Step: r.rs.step, Executor: r.rs.executor, Command: r.rs.command,
+		Started: time.Now(), PlanFile: r.rs.planFile, PlanHash: planHash, Branch: branch,
+		Head: r.startHead, TimedOut: r.timedOut,
+	}, true
+}
+
+// clearRecord deletes the record. persistence is best effort, so a failure only warns.
+func (r *sessionRound) clearRecord() {
+	if !r.persistent() {
+		return
+	}
+	if err := r.rs.store.Clear(); err != nil {
+		r.logf("warning: could not delete the %s session record: %v", r.phaseName, err)
+	}
+}
+
+// saveRecord writes rec for the session id. a failure only warns and never carries the id.
+func saveRecord(store SessionStore, log Logger, phaseName status.Phase, rec session.Record, id string) {
+	rec.SessionID = id
+	if err := store.Write(rec); err != nil && log != nil {
+		log.Print("warning: could not save the %s session record: %v", phaseName, err)
+	}
+}
+
+func (r *sessionRound) logNotResumed(reason string) {
+	r.logf("previous %s session not resumed: %s", r.phaseName, reason)
+}
+
+func (r *sessionRound) logf(format string, args ...any) {
+	if r.logger != nil {
+		r.logger.Print(format, args...)
+	}
 }

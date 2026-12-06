@@ -136,7 +136,7 @@ func (p *ReviewPhase) Loop(ctx context.Context, prefix string) error {
 
 // newRound creates the session helper of one review round, wired to the phase's HEAD reader.
 func (p *ReviewPhase) newRound(ctx context.Context) *sessionRound {
-	round := newSessionRound(ctx, p.exec, p.sessionTimeout(), resumeReviewPrompt)
+	round := newSessionRound(ctx, p.exec, p.sessionTimeout(), resumeReviewPrompt, p.log, status.PhaseReview)
 	if p.git.hasGit() {
 		round.head = p.headHash
 	}
