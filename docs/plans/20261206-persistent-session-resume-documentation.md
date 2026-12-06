@@ -91,8 +91,8 @@ Docs-only story, the last one of the epic in `docs/designs/20261203-persistent-s
 
 ### Task 6: Verify acceptance criteria
 
-- [ ] run `make test` and `make lint`; both must pass
-- [ ] run `git diff --stat epic/persistent-session-resume...HEAD -- '*.go'` (or `windows...HEAD` if the epic branch is not available locally) and confirm it lists no file
-- [ ] confirm CLAUDE.md, llms.txt and README.md each describe the record file, the match rules, the task rule, phase skipping and the codex wrapper contract, and that no text says the session id is kept in memory only (rerun the Task 5 grep)
-- [ ] confirm CLAUDE.md is the only place that holds the internal detail, and README.md and llms.txt carry only the user-facing behavior
-- [ ] confirm every `docs/backlog/README.md` link points to an existing file
+- [x] run `make test` and `make lint`; both must pass
+- [x] run `git diff --stat epic/persistent-session-resume...HEAD -- '*.go'` (or `windows...HEAD` if the epic branch is not available locally) and confirm it lists no file
+- [x] confirm CLAUDE.md, llms.txt and README.md each describe the record file, the match rules, the task rule, phase skipping and the codex wrapper contract, and that no text says the session id is kept in memory only (rerun the Task 5 grep)
+- [x] confirm CLAUDE.md is the only place that holds the internal detail, and README.md and llms.txt carry only the user-facing behavior
+- [x] confirm every `docs/backlog/README.md` link points to an existing file
