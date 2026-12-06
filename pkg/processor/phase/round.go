@@ -120,17 +120,17 @@ type storeOption func(*storeSettings)
 
 // storeSettings holds the values the store options set. the zero value keeps the defaults.
 type storeSettings struct {
-	executor, command string // executor kind and raw command; an empty kind keeps the phase executor
-	description       string // plan description whose hash replaces the plan file hash
-	useDescription    bool
-	noBaseRef         bool // keep no base ref and no base commit
-	originBaseRef     bool // keep origin/<baseRef> in place of a non-empty base ref
+	codex          bool   // keep the codex executor and command in place of the phase executor
+	description    string // plan description whose hash replaces the plan file hash
+	useDescription bool
+	noBaseRef      bool // keep no base ref and no base commit
+	originBaseRef  bool // keep origin/<baseRef> in place of a non-empty base ref
 }
 
-// withStoreExecutor records the executor kind and command of a step that does not run the phase
+// withCodexExecutor records the codex executor and the configured codex command in place of the phase
 // executor: the external codex review runs codex even when the phase executor is claude.
-func withStoreExecutor(kind, command string) storeOption {
-	return func(s *storeSettings) { s.executor, s.command = kind, command }
+func withCodexExecutor() storeOption {
+	return func(s *storeSettings) { s.codex = true }
 }
 
 // withDescriptionHash makes the plan hash the hash of the plan description instead of a plan file.
@@ -186,8 +186,11 @@ func newRoundStore(cfg Config, deps *Deps, locator Locator, step string, opts ..
 			command = cfg.AppConfig.CodexCommand
 		}
 	}
-	if set.executor != "" {
-		execName, command = set.executor, set.command
+	if set.codex {
+		execName, command = "codex", ""
+		if cfg.AppConfig != nil {
+			command = cfg.AppConfig.CodexCommand
+		}
 	}
 	baseRef := cfg.BaseRef
 	switch {

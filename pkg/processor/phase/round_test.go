@@ -1712,14 +1712,15 @@ func TestNewRoundStore_Options(t *testing.T) {
 			wantAsked: []string{"develop"},
 		},
 		{
-			name: "executor and command override", cfg: Config{BaseRef: "develop", AppConfig: appCfg},
-			opts:     []storeOption{withStoreExecutor("codex", appCfg.CodexCommand)},
+			name: "codex executor and command", cfg: Config{BaseRef: "develop", AppConfig: appCfg},
+			opts:     []storeOption{withCodexExecutor()},
 			wantExec: "codex", wantCommand: "codex-agrouter.sh", wantHash: planHash, wantBaseRef: "develop", wantBase: "base-d",
 			wantAsked: []string{"develop"},
 		},
 		{
-			name: "executor override without a command uses the executor name", cfg: Config{BaseRef: "develop", AppConfig: appCfg},
-			opts:     []storeOption{withStoreExecutor("codex", "")},
+			name:     "codex executor without a command uses the executor name",
+			cfg:      Config{BaseRef: "develop", AppConfig: &config.Config{ClaudeCommand: "claude"}},
+			opts:     []storeOption{withCodexExecutor()},
 			wantExec: "codex", wantCommand: "codex", wantHash: planHash, wantBaseRef: "develop", wantBase: "base-d",
 			wantAsked: []string{"develop"},
 		},
@@ -1781,7 +1782,7 @@ func TestNewRoundStore_OptionsDecideRestartMatch(t *testing.T) {
 	described := func(text string) roundSetup {
 		return roundSetup{opts: []storeOption{withDescriptionHash(text), withoutBaseRef()}}
 	}
-	codexStep := roundSetup{cfg: Config{BaseRef: "develop"}, opts: []storeOption{withStoreExecutor("codex", "codex")}}
+	codexStep := roundSetup{cfg: Config{BaseRef: "develop"}, opts: []storeOption{withCodexExecutor()}}
 
 	tests := []struct {
 		name       string

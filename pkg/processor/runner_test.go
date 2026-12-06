@@ -1153,25 +1153,40 @@ func TestRunner_Setters_NilDeps(t *testing.T) {
 	assert.NotNil(t, r.deps.Branch)
 }
 
-// the setters run after NewWithExecutors built the phases, so the review phase must share the
-// runner's Deps pointer and get the plan locator. the phase fields are unexported, so the test
-// reads them through reflection (Value.Pointer and IsNil work on unexported fields).
-func TestNewWithExecutors_PassesDepsAndLocatorToReviewPhase(t *testing.T) {
+// the setters run after NewWithExecutors built the phases, so each phase that keeps a session record
+// must share the runner's Deps pointer and get the plan locator. the phase fields are unexported, so
+// the test reads them through reflection (Value.Pointer and IsNil work on unexported fields).
+func TestNewWithExecutors_PassesDepsAndLocatorToPhases(t *testing.T) {
 	cfg := Config{Mode: ModeReview, PlanFile: "docs/plans/p.md", MaxIterations: 5, AppConfig: testAppConfig(t)}
 	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
 
-	review, ok := r.phases.review.(*phase.ReviewPhase)
-	require.True(t, ok, "review phase is %T", r.phases.review)
-	fields := reflect.ValueOf(review).Elem()
+	tests := []struct {
+		name  string
+		phase any
+	}{
+		{name: "review", phase: r.phases.review},
+		{name: "external review", phase: r.phases.external},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			value := reflect.ValueOf(tc.phase)
+			require.Equal(t, reflect.Pointer, value.Kind(), "%s phase is %T", tc.name, tc.phase)
+			fields := value.Elem()
 
-	depsField := fields.FieldByName("deps")
-	require.True(t, depsField.IsValid())
-	assert.Equal(t, reflect.ValueOf(r.deps).Pointer(), depsField.Pointer(), "review phase must share the runner deps")
+			depsField := fields.FieldByName("deps")
+			require.True(t, depsField.IsValid())
+			assert.Equal(t, reflect.ValueOf(r.deps).Pointer(), depsField.Pointer(), "the phase must share the runner deps")
 
-	locatorField := fields.FieldByName("locator")
-	require.True(t, locatorField.IsValid())
-	require.False(t, locatorField.IsNil(), "review phase must get the plan locator")
-	assert.Equal(t, reflect.TypeOf(newPlanLocator(cfg)), locatorField.Elem().Type())
+			locatorField := fields.FieldByName("locator")
+			require.True(t, locatorField.IsValid())
+			require.False(t, locatorField.IsNil(), "the phase must get the plan locator")
+			assert.Equal(t, reflect.TypeOf(newPlanLocator(cfg)), locatorField.Elem().Type())
+		})
+	}
+	_, ok := r.phases.review.(*phase.ReviewPhase)
+	assert.True(t, ok)
+	_, ok = r.phases.external.(*phase.ExternalReviewPhase)
+	assert.True(t, ok)
 }
 
 func TestToPhaseConfig_PassesBaseRef(t *testing.T) {
