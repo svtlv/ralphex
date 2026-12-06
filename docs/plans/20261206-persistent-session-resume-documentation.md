@@ -83,11 +83,11 @@ Docs-only story, the last one of the epic in `docs/designs/20261203-persistent-s
 **Files:**
 - Modify: `CLAUDE.md`, `llms.txt`, `README.md`, `docs/*.md` as the sweep finds
 
-- [ ] grep CLAUDE.md, llms.txt, README.md, docs/ (except docs/plans/completed and docs/designs) and site/docs/ for: `memory only`, `in memory`, `only in the running process`, `restarted ralphex starts`, `start fresh`, `starts fresh`, `fresh session`, `new session`, `session id`, `resume`, `interrupted`, `repeat`
-- [ ] fix every statement that says or implies the session id is kept in memory only, that plan creation, task or finalize never resume, or that a restart always repeats a phase. Leave true statements (for example "each task starts a new session", the `*-as-claude` wrappers, the missing-session fallback)
-- [ ] re-read the CLAUDE.md Configuration bullet for `session_timeout` and the README.md and llms.txt `session_timeout` text together, so all say the same about which phases resume a timed-out session
-- [ ] check site/docs/index.html: the "fresh session" task wording stays true, so change it only if the grep finds a false statement, and then change only that sentence
-- [ ] confirm CHANGELOG.md, docs/plans/completed/ and docs/designs/ are unchanged with `git status`
+- [x] grep CLAUDE.md, llms.txt, README.md, docs/ (except docs/plans/completed and docs/designs) and site/docs/ for: `memory only`, `in memory`, `only in the running process`, `restarted ralphex starts`, `start fresh`, `starts fresh`, `fresh session`, `new session`, `session id`, `resume`, `interrupted`, `repeat`
+- [x] fix every statement that says or implies the session id is kept in memory only, that plan creation, task or finalize never resume, or that a restart always repeats a phase. Leave true statements (for example "each task starts a new session", the `*-as-claude` wrappers, the missing-session fallback) (none found - sweep needed no edits)
+- [x] re-read the CLAUDE.md Configuration bullet for `session_timeout` and the README.md and llms.txt `session_timeout` text together, so all say the same about which phases resume a timed-out session
+- [x] check site/docs/index.html: the "fresh session" task wording stays true, so change it only if the grep finds a false statement, and then change only that sentence
+- [x] confirm CHANGELOG.md, docs/plans/completed/ and docs/designs/ are unchanged with `git status`
 
 ### Task 6: Verify acceptance criteria
 
