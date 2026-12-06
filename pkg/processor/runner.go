@@ -7,10 +7,11 @@ import (
 	"fmt"
 	"time"
 
-	"github.com/umputun/ralphex/pkg/config"
-	"github.com/umputun/ralphex/pkg/executor"
-	"github.com/umputun/ralphex/pkg/processor/phase"
-	"github.com/umputun/ralphex/pkg/status"
+	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/executor"
+	"github.com/svtlv/ralphex/pkg/plan"
+	"github.com/svtlv/ralphex/pkg/processor/phase"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 // DefaultIterationDelay is the pause between iterations to allow system to settle.
@@ -20,11 +21,12 @@ const DefaultIterationDelay = 2 * time.Second
 type Mode string
 
 const (
-	ModeFull      Mode = "full"       // full execution: tasks + reviews + codex
-	ModeReview    Mode = "review"     // skip tasks, run full review pipeline
-	ModeCodexOnly Mode = "codex-only" // skip tasks and first review, run only codex loop
-	ModeTasksOnly Mode = "tasks-only" // run only task phase, skip all reviews
-	ModePlan      Mode = "plan"       // interactive plan creation mode
+	ModeFull       Mode = "full"        // full execution: tasks + reviews + codex
+	ModeReview     Mode = "review"      // skip tasks, run full review pipeline
+	ModeCodexOnly  Mode = "codex-only"  // skip tasks and first review, run only codex loop
+	ModeTasksOnly  Mode = "tasks-only"  // run only task phase, skip all reviews
+	ModePlan       Mode = "plan"        // interactive plan creation mode
+	ModePlanReview Mode = "plan-review" // review an existing plan file (standalone --plan-review)
 )
 
 // Config holds runner configuration.
@@ -56,6 +58,15 @@ func (c Config) isCodexExecutor() bool {
 	return c.AppConfig != nil && c.AppConfig.Executor == config.ExecutorCodex
 }
 
+// baseRef returns the review base of the diff: DefaultBranch, or "master" when it is empty.
+// the prompts and the session resume check both read it, so they always see the same range.
+func (c Config) baseRef() string {
+	if c.DefaultBranch == "" {
+		return "master"
+	}
+	return c.DefaultBranch
+}
+
 func toPhaseConfig(c Config) phase.Config {
 	return phase.Config{
 		PlanDescription:       c.PlanDescription,
@@ -65,6 +76,7 @@ func toPhaseConfig(c Config) phase.Config {
 		CodexEnabled:          c.CodexEnabled,
 		ExternalReviewToolSet: c.ExternalReviewToolSet,
 		FinalizeEnabled:       c.FinalizeEnabled,
+		BaseRef:               c.baseRef(),
 		AppConfig:             c.AppConfig,
 	}
 }
@@ -121,6 +133,7 @@ type Runner struct {
 	phaseHolder *status.PhaseHolder
 	deps        *phase.Deps
 	phases      runnerPhases
+	finished    *phase.FinishedPhases // skips the phases that a previous run finished, records the ones this run finishes
 }
 
 type taskPhaseRunner interface {
@@ -132,7 +145,7 @@ type taskPlanValidator interface {
 }
 
 type reviewPhaseRunner interface {
-	First(ctx context.Context) error
+	FirstOutcome(ctx context.Context) (completed bool, err error)
 	Loop(ctx context.Context, prefix string) error
 }
 
@@ -142,11 +155,15 @@ type externalReviewPhaseRunner interface {
 }
 
 type finalizePhaseRunner interface {
-	Run(ctx context.Context) error
+	RunOutcome(ctx context.Context) (phase.FinalizeOutcome, error)
 }
 
 type planCreationPhaseRunner interface {
 	Run(ctx context.Context) error
+}
+
+type planReviewPhaseRunner interface {
+	Run(ctx context.Context, req phase.PlanReviewRequest) error
 }
 
 type runnerPhases struct {
@@ -156,6 +173,7 @@ type runnerPhases struct {
 	external      externalReviewPhaseRunner
 	finalize      finalizePhaseRunner
 	planCreation  planCreationPhaseRunner
+	planReview    planReviewPhaseRunner
 }
 
 // New creates a new Runner with the given configuration and shared phase holder.
@@ -208,27 +226,38 @@ func NewWithExecutors(cfg Config, log Logger, execs Executors, holder *status.Ph
 	git := phase.NewGitState(deps, log)
 	taskPhase := phase.NewTaskPhase(phase.TaskPhaseOpts{
 		Cfg: phaseCfg, Log: log, Exec: execs.Task, Policy: policy, Prompts: prompts,
-		Locator: locator, Deps: deps, Breaks: breaks, IterationDelay: iterDelay, RetryCount: retryCount,
+		Locator: locator, Deps: deps, Breaks: breaks, Git: git, IterationDelay: iterDelay, RetryCount: retryCount,
 	})
 	reviewPhase := phase.NewReviewPhase(phase.ReviewPhaseOpts{
 		Cfg: phaseCfg, Log: log, Exec: review, Policy: policy, Prompts: prompts,
-		Git: git, PhaseHolder: holder, IterationDelay: iterDelay,
+		Git: git, PhaseHolder: holder, IterationDelay: iterDelay, Deps: deps, Locator: locator,
 	})
 	externalPhase := phase.NewExternalReviewPhase(phase.ExternalReviewPhaseOpts{
 		Cfg: phaseCfg, Log: log, External: execs.External, Custom: execs.Custom, Review: review,
 		Policy: policy, Prompts: prompts, Breaks: breaks, Git: git, PhaseHolder: holder, IterationDelay: iterDelay,
+		Deps: deps, Locator: locator,
 	})
 	finalizePhase := phase.NewFinalizePhase(phase.FinalizePhaseOpts{
 		Cfg: phaseCfg, Log: log, Exec: review, Policy: policy, Prompts: prompts, PhaseHolder: holder,
+		Git: git, Deps: deps, Locator: locator,
 	})
 	planCreationPhase := phase.NewPlanCreationPhase(phase.PlanCreationPhaseOpts{
 		Cfg: phaseCfg, Log: log, Exec: execs.Task, Policy: policy, Prompts: prompts,
 		Deps: deps, PhaseHolder: holder, IterationDelay: iterDelay,
 	})
+	planReviewPhase := phase.NewPlanReviewPhase(phase.PlanReviewPhaseOpts{
+		Cfg: phaseCfg, Log: log, Planner: execs.Task, External: execs.External, Custom: execs.Custom,
+		Policy: policy, Prompts: prompts, Deps: deps, PhaseHolder: holder,
+	})
 	phases := runnerPhases{
 		task: taskPhase, taskValidator: taskPhase, review: reviewPhase,
 		external: externalPhase, finalize: finalizePhase, planCreation: planCreationPhase,
+		planReview: planReviewPhase,
 	}
+
+	finished := phase.NewFinishedPhases(phase.FinishedPhasesOpts{
+		Cfg: phaseCfg, Mode: string(cfg.Mode), Log: log, Deps: deps, Locator: locator,
+	})
 
 	return &Runner{
 		cfg:         cfg,
@@ -236,6 +265,7 @@ func NewWithExecutors(cfg Config, log Logger, execs Executors, holder *status.Ph
 		phaseHolder: holder,
 		deps:        deps,
 		phases:      phases,
+		finished:    finished,
 	}
 }
 
@@ -253,6 +283,48 @@ func (r *Runner) SetGitChecker(g GitChecker) {
 		r.deps = &phase.Deps{}
 	}
 	r.deps.Git = g
+}
+
+// SetPlanFinder sets the finder used to locate the plan file written during plan creation.
+func (r *Runner) SetPlanFinder(f phase.PlanFinder) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.PlanFinder = f
+}
+
+// SetSessionStore sets the store that keeps the session record beside the progress file,
+// so a restarted run can resume an interrupted session.
+func (r *Runner) SetSessionStore(s phase.SessionStore) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.Sessions = s
+}
+
+// SetPhasesStore sets the store that keeps the phases file beside the progress file, so a restarted
+// run can skip the phases that this run finished.
+func (r *Runner) SetPhasesStore(s phase.PhasesStore) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.Phases = s
+}
+
+// SetBranchReader sets the reader of the current branch, which a session record is matched against.
+func (r *Runner) SetBranchReader(b phase.BranchReader) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.Branch = b
+}
+
+// SetRepoState sets the repository state reader used by the plan review read-only guard.
+func (r *Runner) SetRepoState(s phase.RepoStateReader) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.RepoState = s
 }
 
 // SetBreakCh sets the break channel for manual termination of review and task loops.
@@ -286,16 +358,58 @@ func (r *Runner) Run(ctx context.Context) error {
 	case ModeTasksOnly:
 		return r.runTasksOnly(ctx)
 	case ModePlan:
-		if err := r.phases.planCreation.Run(ctx); err != nil {
-			if errors.Is(err, ErrUserRejectedPlan) {
-				return ErrUserRejectedPlan
-			}
-			return fmt.Errorf("plan creation phase: %w", err)
-		}
-		return nil
+		return r.runPlan(ctx)
+	case ModePlanReview:
+		return r.runPlanReview(ctx)
 	default:
 		return fmt.Errorf("unknown mode: %s", r.cfg.Mode)
 	}
+}
+
+// runPlan creates a plan interactively, then offers the plan review on the file the planner wrote.
+func (r *Runner) runPlan(ctx context.Context) error {
+	startTime := time.Now()
+	if err := r.phases.planCreation.Run(ctx); err != nil {
+		if errors.Is(err, ErrUserRejectedPlan) {
+			return ErrUserRejectedPlan
+		}
+		return fmt.Errorf("plan creation phase: %w", err)
+	}
+
+	// the planner writes the plan file itself, so find it the same way the caller does
+	if r.deps == nil || r.deps.PlanFinder == nil {
+		r.log.Print("plan file finder not configured, skipping plan review")
+		return nil
+	}
+	planFile := r.deps.PlanFinder.FindRecent(startTime)
+	if planFile == "" {
+		r.log.Print("plan file not found, skipping plan review")
+		return nil
+	}
+
+	req := phase.PlanReviewRequest{PlanFile: planFile, Description: r.cfg.PlanDescription}
+	if err := r.phases.planReview.Run(ctx, req); err != nil {
+		return fmt.Errorf("plan review phase: %w", err)
+	}
+	return nil
+}
+
+// runPlanReview reviews an existing plan file without planner questions or drafts.
+func (r *Runner) runPlanReview(ctx context.Context) error {
+	if r.cfg.PlanFile == "" {
+		return errors.New("plan file required for plan-review mode")
+	}
+	description, err := plan.ExtractOverview(r.cfg.PlanFile)
+	if err != nil {
+		return fmt.Errorf("read plan overview: %w", err)
+	}
+
+	r.phaseHolder.Set(status.PhasePlan)
+	req := phase.PlanReviewRequest{PlanFile: r.cfg.PlanFile, Description: description}
+	if err := r.phases.planReview.Run(ctx, req); err != nil {
+		return fmt.Errorf("plan review phase: %w", err)
+	}
+	return nil
 }
 
 // runFull executes the complete pipeline: tasks → review → codex → review.
@@ -308,25 +422,13 @@ func (r *Runner) runFull(ctx context.Context) error {
 	}
 
 	// phase 1: task execution
-	r.phaseHolder.Set(status.PhaseTask)
-	r.log.PrintRaw("starting task execution phase\n")
-
-	if err := r.phases.task.Run(ctx); err != nil {
-		if errors.Is(err, ErrUserAborted) {
-			r.log.Print("task phase aborted by user")
-			return ErrUserAborted
-		}
-		return fmt.Errorf("task phase: %w", err)
+	if err := r.runTask(ctx); err != nil {
+		return err
 	}
 
-	// phase 2: first review pass - address ALL findings
-	if err := r.phases.review.First(ctx); err != nil {
-		return fmt.Errorf("first review: %w", err)
-	}
-
-	// phase 2.1: review loop (critical/major) before external review
-	if err := r.phases.review.Loop(ctx, ""); err != nil {
-		return fmt.Errorf("pre-external review loop: %w", err)
+	// phase 2 and 2.1: first review pass, then the review loop before external review
+	if err := r.runInternalReview(ctx); err != nil {
+		return err
 	}
 
 	// phase 2.5+3: external review → post-external review → finalize
@@ -340,14 +442,9 @@ func (r *Runner) runFull(ctx context.Context) error {
 
 // runReviewOnly executes only the review pipeline: review → external review → review.
 func (r *Runner) runReviewOnly(ctx context.Context) error {
-	// phase 1: first review
-	if err := r.phases.review.First(ctx); err != nil {
-		return fmt.Errorf("first review: %w", err)
-	}
-
-	// phase 1.1: review loop (critical/major) before external review
-	if err := r.phases.review.Loop(ctx, ""); err != nil {
-		return fmt.Errorf("pre-external review loop: %w", err)
+	// phase 1 and 1.1: first review, then the review loop before external review
+	if err := r.runInternalReview(ctx); err != nil {
+		return err
 	}
 
 	// phase 2+3: external review → post-external review → finalize
@@ -375,43 +472,37 @@ func (r *Runner) runExternalAndPostReview(ctx context.Context) error {
 	tool := r.phases.external.Tool()
 	if tool == "none" {
 		r.log.Print("external review disabled, skipping...")
-		if err := r.phases.finalize.Run(ctx); err != nil {
-			return fmt.Errorf("finalize phase: %w", err)
-		}
-		return nil
+		return r.runFinalize(ctx)
 	}
 
-	r.phaseHolder.Set(status.PhaseCodex)
-	r.log.PrintSection(status.NewGenericSection(tool + " external review"))
-
-	outcome, err := r.phases.external.Run(ctx)
+	hadFindings, err := r.runExternalReview(ctx, tool)
 	if err != nil {
-		return fmt.Errorf("%s loop: %w", tool, err)
+		return err
 	}
 
-	if !outcome.HadFindings {
+	if !hadFindings {
 		r.log.Print("external review found no issues, skipping post-%s claude review", tool)
-		if err := r.phases.finalize.Run(ctx); err != nil {
-			return fmt.Errorf("finalize phase: %w", err)
+		return r.runFinalize(ctx)
+	}
+
+	err = r.runFinishable(ctx, phase.FinishedPostExternalReview, func() (bool, error) {
+		r.phaseHolder.Set(status.PhaseReview)
+
+		commitPrefix := "IMPORTANT: Before starting the review, run `git status`. " +
+			"If there are uncommitted changes from previous review phases, " +
+			"stage and commit them with message: " +
+			"`fix: address code review findings`\n" +
+			"Then continue with the sequence below.\n\n"
+		if loopErr := r.phases.review.Loop(ctx, commitPrefix); loopErr != nil {
+			return false, fmt.Errorf("post-external review loop: %w", loopErr)
 		}
-		return nil
+		return true, nil
+	})
+	if err != nil {
+		return err
 	}
 
-	r.phaseHolder.Set(status.PhaseReview)
-
-	commitPrefix := "IMPORTANT: Before starting the review, run `git status`. " +
-		"If there are uncommitted changes from previous review phases, " +
-		"stage and commit them with message: " +
-		"`fix: address code review findings`\n" +
-		"Then continue with the sequence below.\n\n"
-	if err := r.phases.review.Loop(ctx, commitPrefix); err != nil {
-		return fmt.Errorf("post-external review loop: %w", err)
-	}
-
-	if err := r.phases.finalize.Run(ctx); err != nil {
-		return fmt.Errorf("finalize phase: %w", err)
-	}
-	return nil
+	return r.runFinalize(ctx)
 }
 
 // runTasksOnly executes only task phase, skipping all reviews.
@@ -423,19 +514,135 @@ func (r *Runner) runTasksOnly(ctx context.Context) error {
 		return fmt.Errorf("validate task plan: %w", err)
 	}
 
-	r.phaseHolder.Set(status.PhaseTask)
-	r.log.PrintRaw("starting task execution phase\n")
-
-	if err := r.phases.task.Run(ctx); err != nil {
-		if errors.Is(err, ErrUserAborted) {
-			r.log.Print("task phase aborted by user")
-			return ErrUserAborted
-		}
-		return fmt.Errorf("task phase: %w", err)
+	if err := r.runTask(ctx); err != nil {
+		return err
 	}
 
 	r.log.Print("task execution completed successfully")
 	return nil
+}
+
+// runTask runs the task phase unless the previous run finished it.
+func (r *Runner) runTask(ctx context.Context) error {
+	return r.runFinishable(ctx, phase.FinishedTask, func() (bool, error) {
+		r.phaseHolder.Set(status.PhaseTask)
+		r.log.PrintRaw("starting task execution phase\n")
+
+		if err := r.phases.task.Run(ctx); err != nil {
+			if errors.Is(err, ErrUserAborted) {
+				r.log.Print("task phase aborted by user")
+				return false, ErrUserAborted
+			}
+			return false, fmt.Errorf("task phase: %w", err)
+		}
+		return true, nil
+	})
+}
+
+// runInternalReview runs the first review pass and the review loop before external review, each
+// unless the previous run finished it.
+func (r *Runner) runInternalReview(ctx context.Context) error {
+	err := r.runFinishable(ctx, phase.FinishedFirstReview, func() (bool, error) {
+		completed, err := r.phases.review.FirstOutcome(ctx)
+		if err != nil {
+			return false, fmt.Errorf("first review: %w", err)
+		}
+		return completed, nil
+	})
+	if err != nil {
+		return err
+	}
+
+	return r.runFinishable(ctx, phase.FinishedReviewLoop, func() (bool, error) {
+		if err := r.phases.review.Loop(ctx, ""); err != nil {
+			return false, fmt.Errorf("pre-external review loop: %w", err)
+		}
+		return true, nil
+	})
+}
+
+// runExternalReview runs the external review unless the previous run finished it and reports whether
+// the review found issues. a skipped review takes the answer from the entry that the previous run recorded.
+// it is recorded only when the loop ended normally: a manual break returns no error but is unfinished.
+func (r *Runner) runExternalReview(ctx context.Context, tool string) (hadFindings bool, err error) {
+	entry, skipped, err := r.finished.Skip(phase.FinishedExternalReview, phase.WithTool(tool))
+	if err != nil {
+		return false, fmt.Errorf("finished phases: %w", err)
+	}
+	if skipped {
+		return entry.HadFindings, nil
+	}
+
+	r.phaseHolder.Set(status.PhaseCodex)
+	r.log.PrintSection(status.NewGenericSection(tool + " external review"))
+
+	outcome, err := r.phases.external.Run(ctx)
+	if err != nil {
+		return false, fmt.Errorf("%s loop: %w", tool, err)
+	}
+	if outcome.Completed {
+		r.recordFinished(ctx, phase.FinishedExternalReview, phase.WithTool(tool), phase.WithFindings(outcome.HadFindings))
+	} else {
+		r.finished.Unfinished()
+	}
+	return outcome.HadFindings, nil
+}
+
+// runFinalize runs the finalize step unless the previous run finished it. finalize is best effort,
+// so a disabled, failed or FAILED step returns no error but is not recorded.
+func (r *Runner) runFinalize(ctx context.Context) error {
+	_, skipped, err := r.finished.Skip(phase.FinishedFinalize)
+	if err != nil {
+		return fmt.Errorf("finished phases: %w", err)
+	}
+	if skipped {
+		return nil
+	}
+
+	outcome, err := r.phases.finalize.RunOutcome(ctx)
+	if err != nil {
+		return fmt.Errorf("finalize phase: %w", err)
+	}
+	if outcome.Completed {
+		r.recordFinished(ctx, phase.FinishedFinalize)
+	} else {
+		r.finished.Unfinished()
+	}
+	return nil
+}
+
+// runFinishable runs a phase that reports no outcome beyond completed: a nil error with completed true
+// means it finished, and a nil error with completed false (a soft skip such as a timed-out first review)
+// leaves it unrecorded. a phase that the previous run finished is skipped. a failed cut of the stale
+// entries stops the run before the phase, because an old entry left on disk could skip a phase that must run.
+func (r *Runner) runFinishable(ctx context.Context, name string, run func() (completed bool, err error)) error {
+	_, skipped, err := r.finished.Skip(name)
+	if err != nil {
+		return fmt.Errorf("finished phases: %w", err)
+	}
+	if skipped {
+		return nil
+	}
+	completed, err := run()
+	if err != nil {
+		return err
+	}
+	if completed {
+		r.recordFinished(ctx, name)
+	} else {
+		r.finished.Unfinished()
+	}
+	return nil
+}
+
+// recordFinished records a phase that ended cleanly. a canceled context records nothing: a child
+// that a signal killed can exit with no error, and that is not a finished phase.
+func (r *Runner) recordFinished(ctx context.Context, name string, opts ...phase.FinishedOption) {
+	if ctx.Err() != nil {
+		r.finished.Unfinished()
+		return
+	}
+	r.finished.Done(name, opts...)
 }
 
 // ErrUserAborted is a sentinel error returned when the user aborts or declines to resume after a break

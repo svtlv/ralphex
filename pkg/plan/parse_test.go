@@ -9,7 +9,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/umputun/ralphex/pkg/plan"
+	"github.com/svtlv/ralphex/pkg/plan"
 )
 
 func TestParsePlan(t *testing.T) {
@@ -798,4 +798,142 @@ func TestTaskStatus_Constants(t *testing.T) {
 	assert.Equal(t, plan.TaskStatusActive, plan.TaskStatus("active"))
 	assert.Equal(t, plan.TaskStatusDone, plan.TaskStatus("done"))
 	assert.Equal(t, plan.TaskStatusFailed, plan.TaskStatus("failed"))
+}
+
+func TestExtractOverview(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    string
+	}{
+		{
+			name:    "overview section with following section",
+			content: "# Title\n\n## Overview\nFirst line.\nSecond line.\n\n## Context\nother\n",
+			want:    "First line.\nSecond line.",
+		},
+		{
+			name:    "overview keeps sub-headings",
+			content: "# Title\n\n## Overview\nIntro\n### Detail\nmore\n\n## Context\nother\n",
+			want:    "Intro\n### Detail\nmore",
+		},
+		{
+			name:    "overview is last section",
+			content: "# Title\n\n## Overview\nonly text\n",
+			want:    "only text",
+		},
+		{
+			name:    "single hash plan",
+			content: "# Title\n\n# Overview\nsingle hash text\n## sub\nsub text\n\n# Context\nother\n",
+			want:    "single hash text\n## sub\nsub text",
+		},
+		{
+			name:    "case insensitive heading and crlf",
+			content: "# Title\r\n\r\n## OVERVIEW\r\nwindows text\r\n\r\n## Context\r\n",
+			want:    "windows text",
+		},
+		{
+			name:    "heading inside code fence is ignored",
+			content: "# Title\n\n## Overview\nbefore\n```\n## Context\n```\nafter\n\n## Context\nother\n",
+			want:    "before\n```\n## Context\n```\nafter",
+		},
+		{
+			name:    "missing overview falls back to first heading",
+			content: "# My Plan Title\n\n## Context\nother\n",
+			want:    "My Plan Title",
+		},
+		{
+			name:    "no headings",
+			content: "just text\n",
+			want:    "",
+		},
+		{
+			name:    "empty overview section",
+			content: "# Title\n\n## Overview\n\n## Context\n",
+			want:    "",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "plan.md")
+			require.NoError(t, os.WriteFile(path, []byte(tc.content), 0o600))
+			got, err := plan.ExtractOverview(path)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("returns error for missing file", func(t *testing.T) {
+		_, err := plan.ExtractOverview(filepath.Join(t.TempDir(), "missing.md"))
+		require.Error(t, err)
+	})
+}
+
+func TestNormalizeCheckboxes(t *testing.T) {
+	tests := []struct {
+		name  string
+		input string
+		want  string
+	}{
+		{name: "checked box reads as unchecked", input: "- [x] done\n", want: "- [ ] done\n"},
+		{name: "uppercase X", input: "- [X] done\n", want: "- [ ] done\n"},
+		{name: "unchecked box is unchanged", input: "- [ ] open\n", want: "- [ ] open\n"},
+		{name: "indented boxes", input: "  - [x] a\n\t- [X] b\n    - [ ] c\n", want: "  - [ ] a\n\t- [ ] b\n    - [ ] c\n"},
+		{name: "more than one space after the dash", input: "-   [x] a\n", want: "-   [ ] a\n"},
+		{name: "box text is kept", input: "- [x] manual test (skipped - not automatable)\n", want: "- [ ] manual test (skipped - not automatable)\n"},
+		{name: "text right after the box", input: "- [x]tight\n", want: "- [ ]tight\n"},
+		{name: "box at the end of the file", input: "- [x]", want: "- [ ]"},
+		{name: "crlf line endings", input: "- [x] a\r\n- [X] b\r\n", want: "- [ ] a\r\n- [ ] b\r\n"},
+		{name: "a bracket in the middle of a line is not a checkbox", input: "see - [x] here\n", want: "see - [x] here\n"},
+		{name: "a bullet with a word in brackets", input: "- [xy] a\n- [] b\n- x [x]\n", want: "- [xy] a\n- [] b\n- x [x]\n"},
+		{name: "a box needs a list dash", input: "* [x] star\n[x] bare\n", want: "* [x] star\n[x] bare\n"},
+		{name: "a line break is not whitespace between dash and box", input: "-\n[x] a\n", want: "-\n[x] a\n"},
+		{name: "blank lines before a box are kept", input: "\n\n  \n- [x] a\n", want: "\n\n  \n- [ ] a\n"},
+		{name: "a box inside a fence is rewritten too", input: "```\n- [x] example\n```\n", want: "```\n- [ ] example\n```\n"},
+		{name: "empty input", input: "", want: ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, string(plan.NormalizeCheckboxes([]byte(tc.input))))
+		})
+	}
+
+	t.Run("tick state changes give the same output", func(t *testing.T) {
+		open := "# p\n\n### Task 1: a\n\n- [ ] one\n- [ ] two\n\n### Task 2: b\n\n- [ ] three\n"
+		partial := "# p\n\n### Task 1: a\n\n- [x] one\n- [ ] two\n\n### Task 2: b\n\n- [ ] three\n"
+		done := "# p\n\n### Task 1: a\n\n- [x] one\n- [X] two\n\n### Task 2: b\n\n- [x] three\n"
+		want := plan.NormalizeCheckboxes([]byte(open))
+		assert.Equal(t, want, plan.NormalizeCheckboxes([]byte(partial)))
+		assert.Equal(t, want, plan.NormalizeCheckboxes([]byte(done)))
+	})
+
+	t.Run("a text edit gives different output", func(t *testing.T) {
+		before := plan.NormalizeCheckboxes([]byte("### Task 1: a\n\n- [x] one\n"))
+		assert.NotEqual(t, before, plan.NormalizeCheckboxes([]byte("### Task 1: a\n\n- [x] one more\n")))
+		assert.NotEqual(t, before, plan.NormalizeCheckboxes([]byte("### Task 1: a\n\n- [x] one\n- [ ] new box\n")))
+		assert.NotEqual(t, before, plan.NormalizeCheckboxes([]byte("### Task 1: b\n\n- [x] one\n")))
+	})
+
+	t.Run("the input is not modified", func(t *testing.T) {
+		input := []byte("- [x] a\n")
+		_ = plan.NormalizeCheckboxes(input)
+		assert.Equal(t, "- [x] a\n", string(input))
+	})
+
+	t.Run("agrees with the parser on which lines are checkboxes", func(t *testing.T) {
+		content := "### Task 1: a\n\n- [x] one\n  - [X] two\n- [ ] three\n- [xy] four\n"
+		parsed, err := plan.ParsePlan(content)
+		require.NoError(t, err)
+		require.Len(t, parsed.Tasks, 1)
+		require.Len(t, parsed.Tasks[0].Checkboxes, 3)
+
+		normalized, err := plan.ParsePlan(string(plan.NormalizeCheckboxes([]byte(content))))
+		require.NoError(t, err)
+		require.Len(t, normalized.Tasks, 1)
+		boxes := normalized.Tasks[0].Checkboxes
+		require.Len(t, boxes, 3, "normalizing must not add or drop a checkbox")
+		for _, box := range boxes {
+			assert.False(t, box.Checked)
+		}
+		assert.Equal(t, parsed.Tasks[0].Checkboxes[0].Text, boxes[0].Text)
+	})
 }

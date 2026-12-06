@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/umputun/ralphex/pkg/plan"
+	"github.com/svtlv/ralphex/pkg/plan"
 )
 
 //go:generate moq -out mocks/logger.go -pkg mocks -skip-ensure -fmt goimports . Logger
@@ -24,6 +24,8 @@ type Logger interface {
 type backend interface {
 	root() string
 	headHash() (string, error)
+	mergeBase(ref string) (string, error)
+	statusPorcelainZ() (string, error)
 	hasCommits() (bool, error)
 	currentBranch() (string, error)
 	getDefaultBranch() string
@@ -100,6 +102,19 @@ func (s *Service) Root() string {
 // HeadHash returns the current HEAD commit hash as a hex string.
 func (s *Service) HeadHash() (string, error) {
 	return s.repo.headHash()
+}
+
+// MergeBase returns the commit where HEAD and ref (a branch name as given to --base-ref or detected
+// as the default branch) diverge, which is the start of the `git diff <ref>...HEAD` review range.
+// it returns an error when ref does not resolve or the two have no common commit.
+func (s *Service) MergeBase(ref string) (string, error) {
+	return s.repo.mergeBase(ref)
+}
+
+// StatusPorcelain returns `status --porcelain -uall -z` output: NUL-separated entries listing
+// individual files (untracked directories are expanded), with exact unquoted paths relative to the repo root.
+func (s *Service) StatusPorcelain() (string, error) {
+	return s.repo.statusPorcelainZ()
 }
 
 // DiffFingerprint returns a hash of the current working tree state (tracked diffs + untracked file content).

@@ -3,13 +3,19 @@ package phase
 import (
 	"context"
 	"errors"
+	"fmt"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/umputun/ralphex/pkg/executor"
-	"github.com/umputun/ralphex/pkg/status"
+	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/executor"
+	"github.com/svtlv/ralphex/pkg/progress"
+	"github.com/svtlv/ralphex/pkg/session"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 type planCreationPhaseTestOpts struct {
@@ -478,4 +484,364 @@ func TestPlanCreationPhase_Run_TimeoutPreservesRevisionFeedback(t *testing.T) {
 	assert.Contains(t, exec.RunCalls()[1].Prompt, "please add error handling task")
 	assert.Contains(t, exec.RunCalls()[2].Prompt, "please add error handling task")
 	assert.Contains(t, exec.RunCalls()[2].Prompt, "PREVIOUS DRAFT FEEDBACK")
+}
+
+// planWorld is the state a restarted plan creation finds again: the record file, the branch and HEAD.
+// a test builds one plan creation phase for each simulated process on the same world, and the phases
+// share nothing else.
+type planWorld struct {
+	*roundWorld
+	appCfg      *config.Config
+	description string
+	noStore     bool // the phases get no session store
+}
+
+func newPlanWorld(t *testing.T) *planWorld {
+	t.Helper()
+	return &planWorld{roundWorld: newRoundWorld(t), appCfg: testAppConfig(t), description: "add caching layer"}
+}
+
+// planBranches is the BranchReader of a planWorld. plan creation keeps no base ref, so it must never
+// ask for a merge base.
+type planBranches struct {
+	t *testing.T
+	w *planWorld
+}
+
+func (b planBranches) CurrentBranch() (string, error) { return b.w.branch, nil }
+
+func (b planBranches) MergeBase(string) (string, error) {
+	b.t.Error("plan creation must not read a merge base")
+	return "", errors.New("unexpected merge base read")
+}
+
+// phase builds the plan creation phase of one simulated process. its policy runs the executor and
+// returns the executor result, a test sets phase.policy to script the timeout verdicts.
+func (w *planWorld) phase(t *testing.T, exec Executor, log PlanCreationLogger, collector InputCollector) *PlanCreationPhase {
+	t.Helper()
+	deps := &Deps{
+		Branch: planBranches{t: t, w: w}, InputCollector: collector,
+		Git: &gitCheckerMock{HeadHashFunc: func() (string, error) { return w.head, nil }},
+	}
+	if !w.noStore {
+		deps.Sessions = w.store
+	}
+	return NewPlanCreationPhase(PlanCreationPhaseOpts{
+		// the base ref is set on purpose: plan creation must keep none in its record
+		Cfg: Config{PlanDescription: w.description, MaxIterations: 50, BaseRef: "main", AppConfig: w.appCfg},
+		Log: log, Exec: exec, Policy: newScriptedTestPolicy(log), Prompts: testPrompts{}, Deps: deps,
+		PhaseHolder: &status.PhaseHolder{},
+	})
+}
+
+// interrupted runs a plan iteration whose session dies with an error. the record stays (id idA).
+func (w *planWorld) interrupted(t *testing.T) {
+	t.Helper()
+	sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: errors.New("signal: killed")})
+	err := w.phase(t, sessions, newMockLogger(""), newPlanInputCollector(nil)).Run(t.Context())
+	require.ErrorContains(t, err, "claude execution")
+	rec := w.record(t)
+	require.Equal(t, idA, rec.SessionID)
+	require.Equal(t, stepPlanIteration, rec.Step)
+}
+
+const planQuestionSignal = "<<<RALPHEX:QUESTION>>>\n" +
+	`{"question": "Which cache backend?", "options": ["Redis", "In-memory"]}` + "\n<<<RALPHEX:END>>>"
+
+const planDraftSignal = "<<<RALPHEX:PLAN_DRAFT>>>\n# Cache plan\n## Tasks\n- [ ] Task 1\n<<<RALPHEX:END>>>"
+
+func assertResumedPlanSession(t *testing.T, call sessionCall, id string) {
+	t.Helper()
+	assert.Equal(t, executor.SessionSpec{ID: id, Resume: true}, call.spec)
+	assert.Equal(t, resumePlanPrompt, call.prompt)
+}
+
+func TestPlanCreationPhase_RecordIdentity(t *testing.T) {
+	w := newPlanWorld(t)
+	w.interrupted(t)
+
+	rec := w.record(t)
+	assert.Equal(t, status.PhasePlan, rec.Phase)
+	assert.Equal(t, stepPlanIteration, rec.Step)
+	assert.Equal(t, "claude", rec.Executor)
+	assert.Equal(t, session.CommandName(w.appCfg.ClaudeCommand, "claude"), rec.Command)
+	assert.Equal(t, textHash([]byte(w.description)), rec.PlanHash, "the plan hash is the hash of the description")
+	assert.Empty(t, rec.PlanFile, "plan creation has no plan file yet")
+	assert.Equal(t, "feature", rec.Branch)
+	assert.Empty(t, rec.BaseRef, "plan creation has no review range")
+	assert.Empty(t, rec.BaseCommit)
+	assert.Equal(t, "head-1", rec.Head)
+	assert.False(t, rec.TimedOut)
+}
+
+func TestPlanCreationPhase_RestartResumesInterruptedSession(t *testing.T) {
+	w := newPlanWorld(t)
+	w.interrupted(t)
+
+	log := newMockLogger("")
+	sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Output: "plan written", Signal: status.PlanReady})
+	require.NoError(t, w.phase(t, sessions, log, newPlanInputCollector(nil)).Run(t.Context()))
+
+	require.Len(t, *calls, 1)
+	assertResumedPlanSession(t, (*calls)[0], idA)
+	assertLine(t, log, "resuming the interrupted plan session of the previous run")
+	assertNoLineWith(t, log, "not resumed")
+	assertNoSessionID(t, log, idA, idB)
+	w.noRecord(t) // PLAN_READY deletes the record
+}
+
+func TestPlanCreationPhase_RestartMismatchStartsFresh(t *testing.T) {
+	changes := []struct {
+		name   string
+		change func(w *planWorld)
+		reason string
+	}{
+		{name: "description changed", change: func(w *planWorld) { w.description = "add caching layer with redis" }, reason: "plan changed"},
+		{name: "branch changed", change: func(w *planWorld) { w.branch = "other-branch" }, reason: "branch changed"},
+		{name: "HEAD changed", change: func(w *planWorld) { w.head = "head-2" }, reason: "HEAD changed"},
+	}
+	for _, tc := range changes {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t)
+			w.interrupted(t)
+			tc.change(w)
+
+			log := newMockLogger("")
+			sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Signal: status.PlanReady})
+			require.NoError(t, w.phase(t, sessions, log, newPlanInputCollector(nil)).Run(t.Context()))
+
+			require.Len(t, *calls, 1)
+			assertNewSession(t, (*calls)[0], idB, "plan prompt")
+			assertLine(t, log, "previous plan session not resumed: "+tc.reason)
+			assertNoLineWith(t, log, "resuming")
+			assertNoSessionID(t, log, idA, idB)
+			w.noRecord(t)
+		})
+	}
+}
+
+// every normal end of an iteration deletes the record as soon as the executor returns, before a
+// question or a draft goes to the user. the next iteration then starts a new session.
+func TestPlanCreationPhase_IterationEndsClearTheRecord(t *testing.T) {
+	tests := []struct {
+		name      string
+		results   []executor.Result
+		wantAsked bool
+		wantErr   string
+	}{
+		{name: "question", results: []executor.Result{{Output: planQuestionSignal}, {Signal: status.PlanReady}}, wantAsked: true},
+		{name: "plan draft", results: []executor.Result{{Output: planDraftSignal}, {Signal: status.PlanReady}}, wantAsked: true},
+		{name: "no signal", results: []executor.Result{{Output: "still exploring"}, {Signal: status.PlanReady}}},
+		{name: "plan ready", results: []executor.Result{{Output: "plan written", Signal: status.PlanReady}}},
+		{name: "FAILED signal", results: []executor.Result{{Signal: status.Failed}}, wantErr: "FAILED signal"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t)
+			asked := false
+			collector := &inputCollectorMock{
+				AskQuestionFunc: func(context.Context, string, []string) (string, error) {
+					w.noRecord(t)
+					asked = true
+					return "Redis", nil
+				},
+				AskDraftReviewFunc: func(context.Context, string, string) (string, string, error) {
+					w.noRecord(t)
+					asked = true
+					return "accept", "", nil
+				},
+			}
+			sessions, calls := scriptedSessions(t, true, []string{idA, idB}, tc.results...)
+			inner := sessions.RunSessionFunc
+			sessions.RunSessionFunc = func(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+				res := inner(ctx, prompt, spec)
+				assert.Equal(t, res.SessionID, w.record(t).SessionID, "the session writes its record while it runs")
+				return res
+			}
+
+			err := w.phase(t, sessions, newMockLogger(""), collector).Run(t.Context())
+
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+			} else {
+				require.NoError(t, err)
+			}
+			assert.Equal(t, tc.wantAsked, asked)
+			require.Len(t, *calls, len(tc.results))
+			assertNewSession(t, (*calls)[0], idA, "plan prompt")
+			if len(*calls) > 1 {
+				assertNewSession(t, (*calls)[1], idB, "plan prompt")
+			}
+			w.noRecord(t)
+		})
+	}
+}
+
+// open question 7: the process dies after the user answered a QUESTION and before the next iteration.
+// the record was deleted before the user was asked, so the restart starts a fresh session, and the
+// answer is in the progress file that the fresh session reads.
+func TestPlanCreationPhase_DeathAfterAnswerStartsFresh(t *testing.T) {
+	t.Chdir(t.TempDir())
+	w := newPlanWorld(t)
+	newLog := func() *progress.Logger {
+		log, err := progress.NewLogger(progress.Config{PlanDescription: w.description, Mode: "plan", Branch: w.branch, NoColor: true},
+			progress.NewColors(w.appCfg.Colors), &status.PhaseHolder{})
+		require.NoError(t, err)
+		return log
+	}
+
+	// first process: the user answers, and the process stops before the next executor call
+	log1 := newLog()
+	w.store = session.NewStore(log1.Path())
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	collector := &inputCollectorMock{AskQuestionFunc: func(context.Context, string, []string) (string, error) {
+		cancel()
+		return "Redis", nil
+	}}
+	sessions1, calls1 := scriptedSessions(t, true, []string{idA}, executor.Result{Output: planQuestionSignal})
+	err := w.phase(t, sessions1, log1, collector).Run(ctx)
+	require.ErrorIs(t, err, context.Canceled)
+	require.Len(t, *calls1, 1)
+	log1.SetFailed(err)
+	require.NoError(t, log1.Close())
+	w.noRecord(t)
+
+	// second process on the same progress file and store
+	log2 := newLog()
+	require.Equal(t, log1.Path(), log2.Path())
+	sessions2, calls2 := scriptedSessions(t, true, []string{idB}, executor.Result{Signal: status.PlanReady})
+	require.NoError(t, w.phase(t, sessions2, log2, newPlanInputCollector(nil)).Run(t.Context()))
+	require.NoError(t, log2.Close())
+
+	require.Len(t, *calls2, 1)
+	assertNewSession(t, (*calls2)[0], idB, "plan prompt")
+	data, readErr := os.ReadFile(log2.Path())
+	require.NoError(t, readErr)
+	assert.Contains(t, string(data), "ANSWER: Redis", "the fresh session reads the answer from the progress file")
+	assert.NotContains(t, string(data), "resuming the interrupted")
+	assert.NotContains(t, string(data), idA)
+	assert.NotContains(t, string(data), idB)
+	w.noRecord(t)
+}
+
+// a wrapper can exit 0 with a result after the phase context was canceled (SIGTERM). that is not an
+// ended iteration: the record stays for the restart, and the output goes to no user question.
+func TestPlanCreationPhase_CanceledContextKeepsRecord(t *testing.T) {
+	w := newPlanWorld(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Output: planQuestionSignal})
+	inner := sessions.RunSessionFunc
+	sessions.RunSessionFunc = func(c context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+		res := inner(c, prompt, spec)
+		cancel() // the user aborted while the session ran, the wrapper still exits 0
+		return res
+	}
+	collector := newPlanInputCollector(nil)
+
+	err := w.phase(t, sessions, newMockLogger(""), collector).Run(ctx)
+
+	require.ErrorIs(t, err, context.Canceled)
+	assert.Empty(t, collector.AskQuestionCalls(), "a canceled iteration asks no question")
+	assert.Equal(t, idA, w.record(t).SessionID, "the record stays for the restart")
+}
+
+func TestPlanCreationPhase_TimeoutRetryResumesSession(t *testing.T) {
+	for _, noStore := range []bool{false, true} {
+		t.Run(fmt.Sprintf("no store %v", noStore), func(t *testing.T) {
+			w := newPlanWorld(t)
+			w.noStore = noStore
+			log := newMockLogger("")
+			sessions, calls := scriptedSessions(t, true, []string{idA, idB}, executor.Result{}, executor.Result{Signal: status.PlanReady})
+			phase := w.phase(t, sessions, log, newPlanInputCollector(nil))
+			phase.policy = newScriptedTestPolicy(log, ExecutionResult{TimedOut: true})
+
+			require.NoError(t, phase.Run(t.Context()))
+
+			require.Len(t, *calls, 2)
+			assertNewSession(t, (*calls)[0], idA, "plan prompt")
+			assertResumedPlanSession(t, (*calls)[1], idA)
+			assertLine(t, log, "plan creation session timed out, retrying iteration...")
+			w.noRecord(t)
+		})
+	}
+}
+
+// a timed-out session is resumed once, also across a restart: the record keeps timed_out=true, so a
+// second timeout drops the session and the retry starts a new one with the full prompt.
+func TestPlanCreationPhase_TimeoutThenRestartResumesOnce(t *testing.T) {
+	w := newPlanWorld(t)
+
+	// first process: the session times out, and the user aborts during the sleep before the retry
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	log1 := newMockLogger("")
+	sessions1, _ := scriptedSessions(t, true, []string{idA}, executor.Result{})
+	phase1 := w.phase(t, sessions1, log1, newPlanInputCollector(nil))
+	phase1.policy = &abortingSleepPolicy{testPolicy: newScriptedTestPolicy(log1, ExecutionResult{TimedOut: true}), cancel: cancel}
+	require.ErrorContains(t, phase1.Run(ctx), "interrupted")
+	rec := w.record(t)
+	require.Equal(t, idA, rec.SessionID)
+	require.True(t, rec.TimedOut)
+
+	// second process: the resumed session times out again, so the retry starts a new session
+	log2 := newMockLogger("")
+	sessions2, calls := scriptedSessions(t, true, []string{idB}, executor.Result{}, executor.Result{Signal: status.PlanReady})
+	phase2 := w.phase(t, sessions2, log2, newPlanInputCollector(nil))
+	phase2.policy = newScriptedTestPolicy(log2, ExecutionResult{TimedOut: true})
+	require.NoError(t, phase2.Run(t.Context()))
+
+	require.Len(t, *calls, 2)
+	assertResumedPlanSession(t, (*calls)[0], idA)
+	assertNewSession(t, (*calls)[1], idB, "plan prompt")
+	assertLine(t, log2, "resuming the interrupted plan session of the previous run")
+	assertNoSessionID(t, log2, idA, idB)
+	w.noRecord(t)
+}
+
+// the replacement session after a refused resume runs under its own deadline from session_timeout
+func TestPlanCreationPhase_RefusedResumeRunsUnderSessionTimeout(t *testing.T) {
+	w := newPlanWorld(t)
+	w.appCfg.SessionTimeout = 3 * time.Minute
+	w.interrupted(t)
+
+	log := newMockLogger("")
+	sessions, calls := scriptedSessions(t, true, []string{idB},
+		executor.Result{Error: errors.New("exit status 1"), DiagnosticText: "No conversation found with session ID"},
+		executor.Result{Signal: status.PlanReady})
+	before := time.Now()
+	require.NoError(t, w.phase(t, sessions, log, newPlanInputCollector(nil)).Run(t.Context()))
+
+	require.Len(t, *calls, 2)
+	assertResumedPlanSession(t, (*calls)[0], idA)
+	assertNewSession(t, (*calls)[1], idB, "plan prompt")
+	require.True(t, (*calls)[1].hasDeadline, "the replacement session must run under session_timeout")
+	assert.WithinDuration(t, before.Add(3*time.Minute), (*calls)[1].deadline, time.Minute)
+	assertLine(t, log, "previous plan session no longer exists, starting a new session")
+	assertNoSessionID(t, log, idA, idB)
+	w.noRecord(t)
+}
+
+// the last iteration timed out and kept its round: running out of iterations must not leave its record
+func TestPlanCreationPhase_MaxIterationsAfterTimeoutClearsRecord(t *testing.T) {
+	w := newPlanWorld(t)
+	log := newMockLogger("")
+	// 5 iterations: a new session times out, its resume times out (dropped), and so on
+	sessions, calls := scriptedSessions(t, true, []string{idA, idB, idC},
+		executor.Result{}, executor.Result{}, executor.Result{}, executor.Result{}, executor.Result{})
+	phase := w.phase(t, sessions, log, newPlanInputCollector(nil))
+	phase.cfg.MaxIterations = 10
+	timedOut := ExecutionResult{TimedOut: true}
+	phase.policy = newScriptedTestPolicy(log, timedOut, timedOut, timedOut, timedOut, timedOut)
+
+	require.ErrorContains(t, phase.Run(t.Context()), "max plan iterations (5)")
+
+	require.Len(t, *calls, 5)
+	assertNewSession(t, (*calls)[0], idA, "plan prompt")
+	assertResumedPlanSession(t, (*calls)[1], idA)
+	assertNewSession(t, (*calls)[2], idB, "plan prompt")
+	assertResumedPlanSession(t, (*calls)[3], idB)
+	assertNewSession(t, (*calls)[4], idC, "plan prompt")
+	w.noRecord(t)
 }

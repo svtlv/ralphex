@@ -11,12 +11,14 @@ import (
 	"testing"
 	"time"
 
+	"github.com/fsnotify/fsnotify"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/tmaxmax/go-sse"
 
-	"github.com/umputun/ralphex/pkg/progress"
-	"github.com/umputun/ralphex/pkg/status"
+	"github.com/svtlv/ralphex/pkg/progress"
+	sessionrec "github.com/svtlv/ralphex/pkg/session"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 // resolveSymlinks resolves symlinks in the given path for test comparison.
@@ -26,6 +28,28 @@ func resolveSymlinks(t *testing.T, path string) string {
 	resolved, err := filepath.EvalSymlinks(path)
 	require.NoError(t, err, "failed to resolve symlinks for %s", path)
 	return resolved
+}
+
+// startWatcherForTest launches w.Start in a goroutine and registers cleanup
+// that cancels the context, waits for the watcher to fully exit, then closes
+// the session manager so tailers release file handles before t.TempDir cleanup
+// runs. on Windows, lingering tailer file handles prevent t.TempDir from
+// deleting progress files (unlinkat: file in use). cleanup is registered after
+// t.TempDir so it runs first (LIFO). returns the context for tests that need it.
+func startWatcherForTest(t *testing.T, w *Watcher, sm *SessionManager) context.Context {
+	t.Helper()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = w.Start(ctx)
+	}()
+	t.Cleanup(func() {
+		cancel()
+		<-done
+		sm.Close()
+	})
+	return ctx
 }
 
 func TestIsProgressFile(t *testing.T) {
@@ -42,6 +66,13 @@ func TestIsProgressFile(t *testing.T) {
 		{"progress-test.log", false},
 		{"my-progress-test.txt", false},
 		{".progress-test.txt", false},
+		{"session-test.json", false},
+		{"session.json", false},
+		{"/some/project/.ralphex/progress/session-test.json", false},
+		{"phases-test.json", false},
+		{"phases.json", false},
+		{"phases-test.tmp", false},
+		{"/some/project/.ralphex/progress/phases-test.json", false},
 		{"", false},
 	}
 
@@ -195,12 +226,7 @@ func TestWatcher_DetectsNewProgressFile(t *testing.T) {
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-
-	// start watcher in background
-	go func() {
-		_ = w.Start(ctx)
-	}()
+	startWatcherForTest(t, w, sm)
 
 	// give watcher time to start
 	time.Sleep(100 * time.Millisecond)
@@ -234,12 +260,7 @@ func TestWatcher_IgnoresNonProgressFiles(t *testing.T) {
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-
-	// start watcher in background
-	go func() {
-		_ = w.Start(ctx)
-	}()
+	startWatcherForTest(t, w, sm)
 
 	// give watcher time to start
 	time.Sleep(100 * time.Millisecond)
@@ -256,6 +277,103 @@ func TestWatcher_IgnoresNonProgressFiles(t *testing.T) {
 	assert.Empty(t, sessions)
 }
 
+func TestWatcher_HandleEventIgnoresSessionRecord(t *testing.T) {
+	tests := []struct {
+		name string
+		op   fsnotify.Op
+	}{
+		{name: "create", op: fsnotify.Create},
+		{name: "write", op: fsnotify.Write},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			// a progress file in the same directory: an event treated as a progress
+			// event would run discovery on the directory and add its session
+			progressPath := filepath.Join(dir, "progress-test.txt")
+			createProgressFile(t, progressPath, "plan.md", "main", "full")
+			recordPath := writeSessionRecord(t, progressPath)
+
+			sm := NewSessionManager()
+			t.Cleanup(sm.Close)
+			w, err := NewWatcher([]string{dir}, sm)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, w.Close()) })
+
+			w.handleEvent(fsnotify.Event{Name: recordPath, Op: tc.op})
+
+			assert.Empty(t, sm.All())
+
+			// control: the same event for the progress file does add a session
+			w.handleEvent(fsnotify.Event{Name: progressPath, Op: tc.op})
+			assert.Len(t, sm.All(), 1)
+		})
+	}
+}
+
+func TestWatcher_HandleEventIgnoresPhasesFile(t *testing.T) {
+	tests := []struct {
+		name string
+		op   fsnotify.Op
+	}{
+		{name: "create", op: fsnotify.Create},
+		{name: "write", op: fsnotify.Write},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			// a progress file in the same directory: an event treated as a progress
+			// event would run discovery on the directory and add its session
+			progressPath := filepath.Join(dir, "progress-test.txt")
+			createProgressFile(t, progressPath, "plan.md", "main", "full")
+			phasesStore := sessionrec.NewPhasesStore(progressPath)
+			require.NoError(t, phasesStore.Write(sessionrec.Phases{
+				Mode:     "full",
+				Executor: "claude",
+				Entries:  []sessionrec.PhaseEntry{{Name: "task", Head: "0123456789abcdef0123456789abcdef01234567"}},
+			}))
+			require.FileExists(t, phasesStore.Path())
+
+			sm := NewSessionManager()
+			t.Cleanup(sm.Close)
+			w, err := NewWatcher([]string{dir}, sm)
+			require.NoError(t, err)
+			t.Cleanup(func() { require.NoError(t, w.Close()) })
+
+			w.handleEvent(fsnotify.Event{Name: phasesStore.Path(), Op: tc.op})
+
+			assert.Empty(t, sm.All())
+
+			// control: the same event for the progress file does add a session
+			w.handleEvent(fsnotify.Event{Name: progressPath, Op: tc.op})
+			assert.Len(t, sm.All(), 1)
+		})
+	}
+}
+
+func TestSessionManager_DiscoverIgnoresPhasesFile(t *testing.T) {
+	root := t.TempDir()
+	progressDir := filepath.Join(root, ".ralphex", "progress")
+	require.NoError(t, os.MkdirAll(progressDir, 0o750))
+	progressPath := filepath.Join(progressDir, "progress-test.txt")
+	createProgressFile(t, progressPath, "plan.md", "main", "full")
+	// phases-test.json and the bare phases.json name of a plan-less progress.txt
+	for _, name := range []string{"phases-test.json", "phases.json"} {
+		require.NoError(t, os.WriteFile(filepath.Join(progressDir, name), []byte("{}"), 0o600))
+	}
+
+	m := NewSessionManager()
+	t.Cleanup(m.Close)
+
+	ids, err := m.DiscoverRecursive(root)
+
+	require.NoError(t, err)
+	assert.Equal(t, []string{sessionIDFromPath(progressPath)}, ids)
+	assert.Len(t, m.All(), 1)
+}
+
 func TestWatcher_WatchesSubdirectories(t *testing.T) {
 	tmpDir := t.TempDir()
 	subDir := filepath.Join(tmpDir, "subproject")
@@ -267,12 +385,7 @@ func TestWatcher_WatchesSubdirectories(t *testing.T) {
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-
-	// start watcher in background
-	go func() {
-		_ = w.Start(ctx)
-	}()
+	startWatcherForTest(t, w, sm)
 
 	// give watcher time to start
 	time.Sleep(100 * time.Millisecond)
@@ -319,12 +432,7 @@ Started: 2026-01-22 10:00:00
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-
-	// start watcher in background
-	go func() {
-		_ = w.Start(ctx)
-	}()
+	startWatcherForTest(t, w, sm)
 
 	// give watcher time to start and discover
 	time.Sleep(200 * time.Millisecond)
@@ -369,12 +477,7 @@ func TestWatcher_SkipsKnownDirectories(t *testing.T) {
 			w, err := NewWatcher([]string{tmpDir}, sm)
 			require.NoError(t, err)
 
-			ctx := t.Context()
-
-			// start watcher in background
-			go func() {
-				_ = w.Start(ctx)
-			}()
+			startWatcherForTest(t, w, sm)
 
 			// give watcher time to start
 			time.Sleep(100 * time.Millisecond)
@@ -412,12 +515,7 @@ func TestWatcher_WatchesUnknownHiddenDirectories(t *testing.T) {
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-
-	// start watcher in background
-	go func() {
-		_ = w.Start(ctx)
-	}()
+	startWatcherForTest(t, w, sm)
 
 	// give watcher time to start
 	time.Sleep(100 * time.Millisecond)
@@ -451,12 +549,7 @@ func TestWatcher_StartTwiceIsIdempotent(t *testing.T) {
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-
-	// start watcher in background
-	go func() {
-		_ = w.Start(ctx)
-	}()
+	ctx := startWatcherForTest(t, w, sm)
 
 	// give it time to start
 	time.Sleep(50 * time.Millisecond)
@@ -474,12 +567,7 @@ func TestWatcher_WatchesNewlyCreatedDirectories(t *testing.T) {
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-
-	// start watcher in background
-	go func() {
-		_ = w.Start(ctx)
-	}()
+	startWatcherForTest(t, w, sm)
 
 	// give watcher time to start
 	time.Sleep(100 * time.Millisecond)
@@ -536,8 +624,7 @@ Started: 2026-01-22 10:00:00
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-	go func() { _ = w.Start(ctx) }()
+	startWatcherForTest(t, w, sm)
 
 	// wait for initial discovery
 	sessionID := sessionIDFromPath(progressFile)
@@ -656,8 +743,7 @@ Started: 2026-01-22 10:00:00
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-	go func() { _ = w.Start(ctx) }()
+	startWatcherForTest(t, w, sm)
 
 	sessionID := sessionIDFromPath(progressFile)
 	require.Eventually(t, func() bool {
@@ -752,8 +838,7 @@ Started: 2026-01-22 10:00:00
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-	go func() { _ = w.Start(ctx) }()
+	startWatcherForTest(t, w, sm)
 
 	// allow initial startup; with the flock held, DiscoverRecursive's
 	// updateSession sees IsActive=true and leaves the active+tailing session
@@ -823,8 +908,7 @@ Started: 2026-01-22 10:00:00
 	w, err := NewWatcher([]string{tmpDir}, sm)
 	require.NoError(t, err)
 
-	ctx := t.Context()
-	go func() { _ = w.Start(ctx) }()
+	startWatcherForTest(t, w, sm)
 
 	idA := sessionIDFromPath(fileA)
 	idB := sessionIDFromPath(fileB)
@@ -913,6 +997,7 @@ func TestWatcher_StartTailingIfNeededReactivatesWithStoredOffset(t *testing.T) {
 
 	sm := NewSessionManager()
 	sm.Register(session)
+	t.Cleanup(sm.Close)
 
 	w, err := NewWatcher([]string{dir}, sm)
 	require.NoError(t, err)

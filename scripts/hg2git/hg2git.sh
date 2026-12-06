@@ -51,18 +51,24 @@ rev-parse)
     ;;
 
 symbolic-ref)
-    if [[ "${1:-}" == "--short" && "${2:-}" == "HEAD" ]]; then
+    if [[ "${1:-}" == "HEAD" || ( "${1:-}" == "--short" && "${2:-}" == "HEAD" ) ]]; then
         phase=$(hg log -r . --template '{phase}')
         if [[ "$phase" == "public" ]]; then
-            echo "master"
+            name="master"
         else
             # draft phase: return active bookmark or "draft"
             bookmark=$(hg log -r . --template '{activebookmark}')
             if [[ -n "$bookmark" ]]; then
-                echo "$bookmark"
+                name="$bookmark"
             else
-                echo "draft"
+                name="draft"
             fi
+        fi
+        # the full form is a ref, the short form is the bare name
+        if [[ "${1:-}" == "HEAD" ]]; then
+            echo "refs/heads/$name"
+        else
+            echo "$name"
         fi
     elif [[ "${1:-}" == "refs/remotes/origin/HEAD" ]]; then
         # no remote refs concept in hg
@@ -211,6 +217,20 @@ commit)
             hg amend
         fi
     fi
+    ;;
+
+# ---------------------------------------------------------------------------
+# merge-base command
+# ---------------------------------------------------------------------------
+
+merge-base)
+    # parse: merge-base <base> HEAD
+    # prints the same ancestor the diff command below uses for <base>...HEAD
+    if [[ $# -ne 2 || "$2" != "HEAD" || -z "$1" || "$1" == -* ]]; then
+        echo "hg2git: merge-base: unsupported arguments" >&2
+        exit 1
+    fi
+    hg log -r "ancestor(., $1)" --template '{node}\n' 2>/dev/null || exit 1
     ;;
 
 # ---------------------------------------------------------------------------

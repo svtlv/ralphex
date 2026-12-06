@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,8 +18,9 @@ import (
 	"github.com/fatih/color"
 	"golang.org/x/term"
 
-	"github.com/umputun/ralphex/pkg/config"
-	"github.com/umputun/ralphex/pkg/status"
+	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/session"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 // multiDashRegex collapses multiple consecutive dashes into one.
@@ -165,7 +167,7 @@ type Config struct {
 	PlanFile         string    // plan filename (used to derive progress filename)
 	WorktreePlanFile string    // absolute path of the plan copy the run ticks inside the worktree; empty outside worktree mode
 	PlanDescription  string    // plan description for plan mode (used for filename)
-	Mode             string    // execution mode: full, review, codex-only, plan
+	Mode             string    // execution mode: full, review, codex-only, plan, plan-review
 	Branch           string    // current git branch
 	BranchOverride   string    // explicit branch name override (--branch flag); when set, used as filename stem instead of plan file
 	Params           RunParams // user-set run parameters recorded in the header
@@ -184,7 +186,8 @@ type RunParams struct {
 
 // NewLogger creates a logger writing to both a progress file and stdout.
 // if the progress file already ends with a "Completed:" footer (successful run),
-// it is archived, truncated, and a fresh header is written. if the file ended with
+// it is archived, its session record is deleted, it is truncated, and a fresh header
+// is written. if the file ended with
 // a "Failed:" footer or has no footer (interrupted/failed run), the existing log is
 // preserved and a restart separator is written so history carries across retries
 // (issue #288).
@@ -210,7 +213,9 @@ func NewLogger(cfg Config, colors *Colors, holder *status.PhaseHolder) (*Logger,
 		}
 	}
 
-	f, err := os.OpenFile(progressPath, os.O_APPEND|os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // path derived from plan filename
+	// open without O_APPEND to allow Truncate on Windows (O_APPEND + Truncate = Access Denied).
+	// writes still go to end of file because we seek to end after the truncation check.
+	f, err := os.OpenFile(progressPath, os.O_CREATE|os.O_RDWR, 0o600) //nolint:gosec // path derived from plan filename
 	if err != nil {
 		return nil, fmt.Errorf("open progress file: %w", err)
 	}
@@ -257,6 +262,15 @@ func NewLogger(cfg Config, colors *Colors, holder *status.PhaseHolder) (*Logger,
 			return nil, resetErr
 		}
 		restart, pruneWarn = !freshStart, warn
+	}
+
+	// the fd is opened without O_APPEND so the truncation above can succeed on Windows, so the
+	// offset is still at 0 here and every write would overwrite the preserved transcript. seek
+	// explicitly instead: on a restart this lands past the kept content, and on a fresh or
+	// just-truncated file it lands at 0.
+	if _, seekErr := f.Seek(0, io.SeekEnd); seekErr != nil {
+		cleanup()
+		return nil, fmt.Errorf("seek progress file: %w", seekErr)
 	}
 
 	l := &Logger{
@@ -774,12 +788,16 @@ func progressCompletedAt(f *os.File, size int64) (time.Time, bool) {
 	return completedAt, true
 }
 
-// archiveAndTruncateCompleted archives a completed canonical log, truncates the canonical file,
-// then prunes old archives. pruneWarn reports a retention failure the caller should surface: once
-// the canonical file is truncated the run is committed, so an undeletable old archive must not stop
-// it, and every NewLogger caller treats an error as fatal. pruning runs last so a truncate failure
-// rolls back to exactly the state it started in - pruning first would delete the oldest archive to
-// make room for one the rollback then withdraws.
+// archiveAndTruncateCompleted archives a completed canonical log, deletes the session record and the
+// phases file that belong to it, truncates the canonical file, then prunes old archives. both files are
+// deleted before the truncate: the "Completed:" footer stays until they are gone, so neither a crash nor
+// a delete failure can leave a record that a later run resumes or a phases file that a later run uses
+// to skip phases. a delete failure withdraws the new archive and keeps the log. pruneWarn reports a
+// retention failure the caller should surface: once the canonical file is truncated the run is committed,
+// so an undeletable old archive must not stop it, and every NewLogger caller treats an error as fatal.
+// pruning runs last so a truncate failure keeps the log and the older archives as they were - pruning
+// first would delete the oldest archive to make room for one the rollback then withdraws. the session
+// record and the phases file stay deleted in that case.
 func archiveAndTruncateCompleted(f *os.File, size int64) (freshStart bool, pruneWarn, err error) {
 	completedAt, completed := progressCompletedAt(f, size)
 	if !completed {
@@ -790,6 +808,9 @@ func archiveAndTruncateCompleted(f *os.File, size int64) (freshStart bool, prune
 	if err != nil {
 		return false, nil, fmt.Errorf("archive completed progress file: %w", err)
 	}
+	if cErr := clearCompletedRunFiles(f.Name()); cErr != nil {
+		return false, nil, rollbackProgressArchive(archivePath, cErr)
+	}
 	if tErr := truncateProgressFile(f.Name()); tErr != nil {
 		return false, nil, rollbackProgressArchive(archivePath, fmt.Errorf("truncate completed progress file: %w", tErr))
 	}
@@ -797,6 +818,19 @@ func archiveAndTruncateCompleted(f *os.File, size int64) (freshStart bool, prune
 		pruneWarn = fmt.Errorf("prune progress archives: %w", pErr)
 	}
 	return true, pruneWarn, nil
+}
+
+// clearCompletedRunFiles deletes the session record and the phases file beside a completed progress file.
+// both deletes are tried, so one failure does not leave the other file for a later run to read.
+func clearCompletedRunFiles(progressPath string) error {
+	var sessionErr, phasesErr error
+	if err := session.NewStore(progressPath).Clear(); err != nil {
+		sessionErr = fmt.Errorf("clear completed run's session: %w", err)
+	}
+	if err := session.NewPhasesStore(progressPath).Clear(); err != nil {
+		phasesErr = fmt.Errorf("clear completed run's phases: %w", err)
+	}
+	return errors.Join(sessionErr, phasesErr)
 }
 
 func rollbackProgressArchive(archivePath string, cause error) error {
@@ -814,6 +848,23 @@ func rollbackProgressArchive(archivePath string, cause error) error {
 // The archive basename carries no "progress-" prefix on purpose: the web dashboard discovers
 // sessions by walking for progress-*.txt (pkg/web/watcher.go isProgressFile) and skips neither
 // .ralphex nor history, so a prefixed archive would be listed and replayed as a session of its own.
+// sanitizeHistoryStem makes a history directory name usable on the running platform. Windows
+// strips trailing dots and spaces from every path component, so MkdirAll on "progress-.." creates
+// "progress-" while opening a file through "progress-.." fails with "cannot find the path" - the
+// archive would be unreachable and NewLogger, whose callers treat its error as fatal, would abort
+// the run. Trimming keeps the name inside the history directory, matching what Windows would have
+// created anyway. On other platforms the stem is left exactly as it is.
+func sanitizeHistoryStem(stem string) string {
+	if runtime.GOOS != "windows" {
+		return stem
+	}
+	trimmed := strings.TrimRight(stem, ". ")
+	if trimmed == "" {
+		return "progress"
+	}
+	return trimmed
+}
+
 func archiveCompletedProgress(f *os.File, size int64, completedAt time.Time) (archivePath string, err error) {
 	base := filepath.Base(f.Name())
 	stem := strings.TrimPrefix(strings.TrimSuffix(base, ".txt"), "progress-")
@@ -821,6 +872,7 @@ func archiveCompletedProgress(f *os.File, size int64, completedAt time.Time) (ar
 	if historyStem == "" || historyStem == "." || historyStem == ".." {
 		historyStem = "progress-" + historyStem
 	}
+	historyStem = sanitizeHistoryStem(historyStem)
 	historyDir := filepath.Join(filepath.Dir(f.Name()), "history", historyStem)
 	if mkErr := os.MkdirAll(historyDir, 0o750); mkErr != nil {
 		return "", fmt.Errorf("create history dir: %w", mkErr)
@@ -927,6 +979,8 @@ func modeSuffix(mode string) string {
 		return "-codex"
 	case "review":
 		return "-review"
+	case "plan-review":
+		return "-plan-review"
 	default:
 		return ""
 	}
