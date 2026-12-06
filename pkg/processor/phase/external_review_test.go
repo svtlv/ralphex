@@ -748,7 +748,8 @@ func TestExternalReviewPhase_RestartMismatchStartsFresh(t *testing.T) {
 		outcome, err := w.externalPhase(codex, review, log).Run(t.Context())
 
 		require.NoError(t, err)
-		assert.False(t, outcome.HadFindings, "a mismatched record is not a pending evaluation")
+		assert.True(t, outcome.HadFindings,
+			"an evaluation record shows earlier findings, also when it no longer matches: its session may have committed fixes")
 		require.Len(t, *codexCalls, 1)
 		require.Len(t, *reviewCalls, 1)
 		assertNewSession(t, (*reviewCalls)[0], idC, "codex eval: found issue")
@@ -834,6 +835,120 @@ func TestExternalReviewPhase_BreakDuringPendingEvaluationKeepsFindings(t *testin
 	assert.Empty(t, *codexCalls)
 	assertLogContains(t, log, "manual break requested")
 	w.noRecord(t)
+}
+
+// an evaluation record of another tool is not a pending evaluation of this tool, and it does not count
+// as findings: the step key separates the tools
+func TestExternalReviewPhase_ForeignEvaluationRecordIsNoFindings(t *testing.T) {
+	w := newExternalWorld(t)
+	w.interruptedEval(t) // codex tool, step claude-eval
+	w.useCustom(customOutputs(t, new(int), nil, "NO ISSUES FOUND"))
+
+	review, reviewCalls := scriptedSessions(t, true, []string{idC}, executor.Result{Signal: status.CodexDone})
+	outcome, err := w.externalPhase(nil, review, newMockLogger("")).Run(t.Context())
+
+	require.NoError(t, err)
+	assert.False(t, outcome.HadFindings)
+	require.Len(t, *reviewCalls, 1)
+	assertNewSession(t, (*reviewCalls)[0], idC, "custom eval: NO ISSUES FOUND\n")
+}
+
+// the codex step ends its round also when it returns no output: no later run may resume a finished session
+func TestExternalReviewPhase_EmptyCodexOutputClearsRecord(t *testing.T) {
+	w := newExternalWorld(t)
+	log := newMockLogger("")
+	codex, codexCalls := scriptedSessions(t, true, nil, executor.Result{SessionID: idA})
+	review, reviewCalls := scriptedSessions(t, true, []string{idB})
+
+	outcome, err := w.externalPhase(codex, review, log).Run(t.Context())
+
+	require.NoError(t, err)
+	assert.False(t, outcome.HadFindings)
+	require.Len(t, *codexCalls, 1)
+	assert.Empty(t, *reviewCalls, "no output starts no evaluation")
+	assertLine(t, log, "codex review returned no output, skipping...")
+	w.noRecord(t)
+}
+
+// a manual break that arrives while the codex call returns output with no error ends the external review
+// before the evaluation, and no later run may resume the codex session
+func TestExternalReviewPhase_BreakAfterCodexOutputClearsRecord(t *testing.T) {
+	w := newExternalWorld(t)
+	breakCh := make(chan struct{}, 1)
+	codex, _ := scriptedSessions(t, true, nil, executor.Result{SessionID: idA, Output: "partial"})
+	inner := codex.RunSessionFunc
+	codex.RunSessionFunc = func(c context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+		breakCh <- struct{}{}
+		<-c.Done()
+		return inner(c, prompt, spec)
+	}
+	review, reviewCalls := scriptedSessions(t, true, []string{idB})
+	log := newMockLogger("")
+	phase := w.externalPhase(codex, review, log)
+	phase.breaks.deps.BreakCh = breakCh
+
+	outcome, err := phase.Run(t.Context())
+
+	require.NoError(t, err)
+	assert.False(t, outcome.HadFindings)
+	assert.Empty(t, *reviewCalls, "the evaluation must not start after a break")
+	assertLogContains(t, log, "manual break requested")
+	w.noRecord(t)
+}
+
+func TestExternalReviewPhase_PendingEvaluationTimeoutAndError(t *testing.T) {
+	t.Run("timeout ends the round and the codex step runs next", func(t *testing.T) {
+		w := newExternalWorld(t)
+		w.interruptedEval(t)
+
+		log := newMockLogger("")
+		codex, codexCalls := scriptedSessions(t, true, nil, executor.Result{SessionID: idA, Output: "found issue"})
+		review, reviewCalls := scriptedSessions(t, true, []string{idC},
+			executor.Result{Output: "partial"}, executor.Result{Signal: status.CodexDone})
+		phase := w.externalPhase(codex, review, log)
+		phase.policy = &timeoutFirstPolicy{testPolicy: newScriptedTestPolicy(log)}
+
+		outcome, err := phase.Run(t.Context())
+
+		require.NoError(t, err)
+		assert.True(t, outcome.HadFindings)
+		require.Len(t, *reviewCalls, 2)
+		assertResumedCall(t, (*reviewCalls)[0], idB, resumeEvalPrompt)
+		assertNewSession(t, (*reviewCalls)[1], idC, "codex eval: found issue")
+		require.Len(t, *codexCalls, 1, "the retry iteration runs the codex step")
+		assertLine(t, log, "claude eval session timed out, retrying codex iteration...")
+		w.noRecord(t)
+	})
+
+	t.Run("executor error keeps the record and the findings", func(t *testing.T) {
+		w := newExternalWorld(t)
+		w.interruptedEval(t)
+
+		codex, codexCalls := scriptedSessions(t, true, nil)
+		review, reviewCalls := scriptedSessions(t, true, nil, executor.Result{Error: errors.New("exit status 1")})
+
+		outcome, err := w.externalPhase(codex, review, newMockLogger("")).Run(t.Context())
+
+		require.ErrorContains(t, err, "claude execution")
+		assert.True(t, outcome.HadFindings)
+		assert.Empty(t, *codexCalls)
+		require.Len(t, *reviewCalls, 1)
+		assertResumedCall(t, (*reviewCalls)[0], idB, resumeEvalPrompt)
+		rec := w.record(t)
+		assert.Equal(t, idB, rec.SessionID)
+		assert.Equal(t, stepClaudeEval, rec.Step)
+	})
+}
+
+// timeoutFirstPolicy runs every call and reports the first one as timed out.
+type timeoutFirstPolicy struct {
+	*testPolicy
+	calls int
+}
+
+func (p *timeoutFirstPolicy) Run(ctx context.Context, run func(context.Context, string) executor.Result, prompt, _ string) ExecutionResult {
+	p.calls++
+	return ExecutionResult{Result: run(ctx, prompt), TimedOut: p.calls == 1}
 }
 
 // a manual break ends the external review on purpose: no later run may resume the broken session

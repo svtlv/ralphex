@@ -237,8 +237,11 @@ func (p *ExternalReviewPhase) runIteration(ctx context.Context, opts externalRev
 
 	pending := false
 	if opts.iteration == 1 {
-		if round := p.pendingEvaluation(ctx, opts.tool); round != nil {
-			pending = true
+		var round *sessionRound
+		// a record of the evaluation step shows that an earlier run had findings, also when the record
+		// no longer matches: its session may have committed fixes, which moves HEAD
+		round, pending = p.pendingEvaluation(ctx, opts.tool)
+		if round != nil {
 			// no full prompt: the round only resumes, and the input of the evaluation died with the old process
 			result, err := p.evaluate(ctx, opts, round, "")
 			if !errors.Is(err, errSessionLost) {
@@ -351,15 +354,20 @@ func (p *ExternalReviewPhase) evaluate(ctx context.Context, opts externalReviewI
 }
 
 // pendingEvaluation returns a resume-only round that holds the session of an evaluation an earlier run
-// left unfinished, nil when there is none. it must run before the external review step: that step would
-// find the evaluation record and delete it as the record of another step. the external review output is
-// lost with the old process, so the round can only resume and never start a new evaluation.
-func (p *ExternalReviewPhase) pendingEvaluation(ctx context.Context, tool string) *sessionRound {
-	round := p.newEvalRound(ctx, tool, withResumeOnly())
-	if !round.Pending() {
-		return nil
+// left unfinished, nil when there is none. found reports whether a record of the evaluation step
+// existed, also one that no longer matches and that the round deleted. it must run before the external
+// review step: that step would find the evaluation record and delete it as the record of another step.
+// the external review output is lost with the old process, so the round can only resume and never
+// start a new evaluation.
+func (p *ExternalReviewPhase) pendingEvaluation(ctx context.Context, tool string) (round *sessionRound, found bool) {
+	round = p.newEvalRound(ctx, tool, withResumeOnly())
+	if !round.persistent() || !round.rs.holdsStep() {
+		return nil, false
 	}
-	return round
+	if !round.Pending() {
+		return nil, true
+	}
+	return round, true
 }
 
 // newCodexRound creates the session helper of one external codex review call. the record keeps the

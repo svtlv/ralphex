@@ -3,6 +3,7 @@ package phase
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -360,6 +361,25 @@ func TestFinalizePhase_CanceledContextKeepsRecord(t *testing.T) {
 			require.ErrorIs(t, err, context.Canceled)
 			assert.Equal(t, idA, w.record(t).SessionID)
 			assertNoLineWith(t, log, "finalize step completed")
+		})
+	}
+}
+
+// an error that wraps a cancel or a deadline keeps the record also while the phase context is live:
+// the kill may have come from outside the phase, and the next run can resume
+func TestFinalizePhase_CanceledErrorWithLiveContextKeepsRecord(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			w := newFinalizeWorld(t)
+			log := newMockLogger("")
+			sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Error: fmt.Errorf("claude: %w", cause)})
+
+			err := w.phase(sessions, log).Run(t.Context())
+
+			require.ErrorIs(t, err, cause)
+			require.NoError(t, t.Context().Err())
+			assert.Equal(t, idA, w.record(t).SessionID)
+			assertNoLineWith(t, log, "finalize step failed")
 		})
 	}
 }

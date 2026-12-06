@@ -120,11 +120,10 @@ type storeOption func(*storeSettings)
 
 // storeSettings holds the values the store options set. the zero value keeps the defaults.
 type storeSettings struct {
-	codex          bool   // keep the codex executor and command in place of the phase executor
-	description    string // plan description whose hash replaces the plan file hash
-	useDescription bool
-	noBaseRef      bool // keep no base ref and no base commit
-	originBaseRef  bool // keep origin/<baseRef> in place of a non-empty base ref
+	codex         bool   // keep the codex executor and command in place of the phase executor
+	planHash      string // hash of the plan description, set in place of the plan file hash
+	noBaseRef     bool   // keep no base ref and no base commit
+	originBaseRef bool   // keep origin/<baseRef> in place of a non-empty base ref
 }
 
 // withCodexExecutor records the codex executor and the configured codex command in place of the phase
@@ -136,7 +135,7 @@ func withCodexExecutor() storeOption {
 // withDescriptionHash makes the plan hash the hash of the plan description instead of a plan file.
 // plan creation uses it, because it has no plan file yet.
 func withDescriptionHash(description string) storeOption {
-	return func(s *storeSettings) { s.description, s.useDescription = description, true }
+	return func(s *storeSettings) { s.planHash = textHash([]byte(description)) }
 }
 
 // withoutBaseRef keeps no base ref and no base commit, for a step that has no review range. without
@@ -173,22 +172,15 @@ func newRoundStore(cfg Config, deps *Deps, locator Locator, step string, opts ..
 		}
 		return locator.Path()
 	}
-	descriptionHash := ""
-	if set.useDescription {
-		descriptionHash = textHash([]byte(set.description))
-	}
 	branches := deps.Branch
 	execName := cfg.executorName()
+	if set.codex {
+		execName = "codex"
+	}
 	command := ""
 	if cfg.AppConfig != nil {
 		command = cfg.AppConfig.ClaudeCommand
-		if cfg.isCodexExecutor() {
-			command = cfg.AppConfig.CodexCommand
-		}
-	}
-	if set.codex {
-		execName, command = "codex", ""
-		if cfg.AppConfig != nil {
+		if execName == "codex" {
 			command = cfg.AppConfig.CodexCommand
 		}
 	}
@@ -197,7 +189,8 @@ func newRoundStore(cfg Config, deps *Deps, locator Locator, step string, opts ..
 	case set.noBaseRef:
 		baseRef = ""
 	case set.originBaseRef && baseRef != "":
-		baseRef = "origin/" + baseRef
+		// a detected default branch can already be origin/<name> (no local branch of that name)
+		baseRef = "origin/" + strings.TrimPrefix(baseRef, "origin/")
 	}
 	return &roundStore{
 		store: deps.Sessions, step: step, executor: execName,
@@ -215,8 +208,8 @@ func newRoundStore(cfg Config, deps *Deps, locator Locator, step string, opts ..
 			return base
 		},
 		fingerprint: func() (string, string, error) {
-			hash := descriptionHash
-			if !set.useDescription {
+			hash := set.planHash
+			if hash == "" {
 				var err error
 				if hash, err = planFileHash(planPath()); err != nil {
 					return "", "", err

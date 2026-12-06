@@ -1742,6 +1742,12 @@ func TestNewRoundStore_Options(t *testing.T) {
 			wantAsked: []string{"origin/develop"},
 		},
 		{
+			name: "origin base ref keeps one prefix for a detected origin/<ref>", cfg: Config{BaseRef: "origin/develop", AppConfig: appCfg},
+			opts:     []storeOption{withOriginBaseRef()},
+			wantExec: "claude", wantCommand: "claude", wantHash: planHash, wantBaseRef: "origin/develop", wantBase: "base-od",
+			wantAsked: []string{"origin/develop"},
+		},
+		{
 			name: "origin base ref without a base ref", cfg: Config{AppConfig: appCfg},
 			opts:     []storeOption{withOriginBaseRef()},
 			wantExec: "claude", wantCommand: "claude", wantHash: planHash, wantBaseRef: "", wantBase: "",
