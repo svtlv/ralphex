@@ -3,6 +3,7 @@ package processor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/processor/mocks"
 	"github.com/svtlv/ralphex/pkg/processor/phase"
 	phasemocks "github.com/svtlv/ralphex/pkg/processor/phase/mocks"
+	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -1172,6 +1174,140 @@ func TestNewWithExecutors_PassesDepsAndLocatorToReviewPhase(t *testing.T) {
 	require.True(t, locatorField.IsValid())
 	require.False(t, locatorField.IsNil(), "review phase must get the plan locator")
 	assert.Equal(t, reflect.TypeOf(newPlanLocator(cfg)), locatorField.Elem().Type())
+}
+
+func TestNewWithExecutors_PassesDepsLocatorAndGitToTaskPhase(t *testing.T) {
+	cfg := Config{Mode: ModeTasksOnly, PlanFile: "docs/plans/p.md", MaxIterations: 5, AppConfig: testAppConfig(t)}
+	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
+
+	task, ok := r.phases.task.(*phase.TaskPhase)
+	require.True(t, ok, "task phase is %T", r.phases.task)
+	fields := reflect.ValueOf(task).Elem()
+
+	depsField := fields.FieldByName("deps")
+	require.True(t, depsField.IsValid())
+	assert.Equal(t, reflect.ValueOf(r.deps).Pointer(), depsField.Pointer(), "task phase must share the runner deps")
+
+	locatorField := fields.FieldByName("locator")
+	require.True(t, locatorField.IsValid())
+	require.False(t, locatorField.IsNil(), "task phase must get the plan locator")
+	assert.Equal(t, reflect.TypeOf(newPlanLocator(cfg)), locatorField.Elem().Type())
+
+	gitField := fields.FieldByName("git")
+	require.True(t, gitField.IsValid())
+	require.False(t, gitField.IsNil(), "task phase must get the git state reader")
+
+	// both phases read git through the one state built over the shared deps, so a checker set after
+	// construction (SetGitChecker) reaches the task phase too
+	review, ok := r.phases.review.(*phase.ReviewPhase)
+	require.True(t, ok, "review phase is %T", r.phases.review)
+	reviewGit := reflect.ValueOf(review).Elem().FieldByName("git")
+	require.True(t, reviewGit.IsValid())
+	assert.Equal(t, reviewGit.Pointer(), gitField.Pointer(), "task and review phases share one git state")
+}
+
+// the CLI applies SetGitChecker, SetSessionStore and SetBranchReader after NewWithExecutors built the
+// phases (createRunner in cmd/ralphex.windows/main.go, which cannot be read back from a test), so the task
+// phase must read all three through the shared deps. this test makes the same three calls. a first runner
+// ends with an executor error and leaves a record, and a second runner over the same store resumes the
+// session. leaving out any one setter must leave the task unpersisted, which proves the phase reads it.
+func TestRunner_TaskPhaseReadsLateBoundSessionWiring(t *testing.T) {
+	const sessionID = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+	type sessionCall struct {
+		prompt string
+		spec   executor.SessionSpec
+	}
+
+	tests := []struct {
+		name string
+		skip string // the setter that the test leaves out
+	}{
+		{name: "all three setters"},
+		{name: "no git checker", skip: "git"},
+		{name: "no session store", skip: "store"},
+		{name: "no branch reader", skip: "branch"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			planFile := filepath.Join(t.TempDir(), "plan.md")
+			require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [ ] a\n"), 0o600))
+			store := session.NewStore(filepath.Join(t.TempDir(), "progress-plan.txt"))
+			cfg := Config{Mode: ModeTasksOnly, PlanFile: planFile, MaxIterations: 5, IterationDelayMs: 1, AppConfig: testAppConfig(t)}
+
+			var lines []string
+			log := newRunnerMockLogger("progress.txt")
+			log.PrintFunc = func(format string, args ...any) { lines = append(lines, fmt.Sprintf(format, args...)) }
+
+			var calls []sessionCall
+			sessions := func(results ...executor.Result) *phasemocks.SessionExecutorMock {
+				var seen int
+				return &phasemocks.SessionExecutorMock{
+					CanResumeFunc:    func() bool { return true },
+					NewSessionIDFunc: func() string { return sessionID },
+					RunSessionFunc: func(_ context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+						onStart := spec.OnStart
+						spec.OnStart = nil // a function value cannot be compared
+						calls = append(calls, sessionCall{prompt: prompt, spec: spec})
+						if onStart != nil {
+							onStart(spec.ID) // the claude executor reports the id of its session at the start
+						}
+						seen++
+						return results[seen-1]
+					},
+				}
+			}
+			newRunner := func(exec Executor) *Runner {
+				r := NewWithExecutors(cfg, log, Executors{Task: exec}, &status.PhaseHolder{})
+				// the same three calls as createRunner
+				if tc.skip != "git" {
+					r.SetGitChecker(&mocks.GitCheckerMock{HeadHashFunc: func() (string, error) { return "head-1", nil }})
+				}
+				if tc.skip != "store" {
+					r.SetSessionStore(store)
+				}
+				if tc.skip != "branch" {
+					r.SetBranchReader(branchReaderFunc(func() (string, error) { return "feature", nil }))
+				}
+				return r
+			}
+
+			// process one: the session dies with an error
+			err := newRunner(sessions(executor.Result{Error: errors.New("signal: killed")})).Run(t.Context())
+			require.ErrorContains(t, err, "signal: killed")
+			rec, persisted, readErr := store.Read()
+			require.NoError(t, readErr)
+			assert.Equal(t, tc.skip == "", persisted, "the record exists only when the phase got all three")
+
+			// process two: a new runner over the same store, its session finishes the plan
+			finish := sessions(executor.Result{Output: "done", Signal: status.Completed})
+			finishRun := finish.RunSessionFunc
+			finish.RunSessionFunc = func(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+				require.NoError(t, os.WriteFile(planFile, []byte("# Plan\n### Task 1: first\n- [x] a\n"), 0o600))
+				return finishRun(ctx, prompt, spec)
+			}
+			require.NoError(t, newRunner(finish).Run(t.Context()))
+
+			require.Len(t, calls, 2)
+			assert.Equal(t, executor.SessionSpec{ID: sessionID}, calls[0].spec)
+			if tc.skip != "" {
+				assert.Equal(t, executor.SessionSpec{ID: sessionID}, calls[1].spec, "an unpersisted task starts a new session")
+				assert.Equal(t, calls[0].prompt, calls[1].prompt)
+				assert.NotContains(t, lines, "resuming the interrupted task session of the previous run")
+				return
+			}
+			assert.Equal(t, "task-1", rec.Step)
+			assert.Equal(t, status.PhaseTask, rec.Phase)
+			assert.Equal(t, executor.SessionSpec{ID: sessionID, Resume: true}, calls[1].spec)
+			assert.NotEqual(t, calls[0].prompt, calls[1].prompt, "the resumed session gets the short resume prompt")
+			assert.Contains(t, lines, "resuming the interrupted task session of the previous run")
+			_, left, readErr := store.Read()
+			require.NoError(t, readErr)
+			assert.False(t, left, "the completion signal deletes the record")
+			for _, line := range lines {
+				assert.NotContains(t, line, sessionID, "the progress log never holds a session id")
+			}
+		})
+	}
 }
 
 func TestToPhaseConfig_PassesBaseRef(t *testing.T) {
