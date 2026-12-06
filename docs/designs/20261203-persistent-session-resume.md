@@ -13,7 +13,7 @@
 |---|---|---|---|---|---|---|
 | 1 | Session record store | none | done | `docs/plans/20261203-session-record-store.md` | `feature/persistent-session-resume-1-session-record-store` | [#18](https://github.com/svtlv/ralphex/pull/18) |
 | 2 | Executor session start report | none | done | `docs/plans/20261203-executor-session-start-report.md` | `feature/persistent-session-resume-2-executor-session-start-report` | [#17](https://github.com/svtlv/ralphex/pull/17) |
-| 3 | Shared session round with persistence, review phases | 1, 2 | queued | — | — | — |
+| 3 | Shared session round with persistence, review phases | 1, 2 | done | `docs/plans/20261206-shared-session-round-persistence-review.md` | `feature/persistent-session-resume-3-shared-session-round-with-persistence-re` | [#19](https://github.com/svtlv/ralphex/pull/19) |
 | 4 | Task iteration resume | 3 | queued | — | — | — |
 | 5 | Plan creation, external review and finalize resume | 3 | queued | — | — | — |
 | 6 | Documentation | 4, 5, 7 | queued | — | — | — |
