@@ -11,13 +11,13 @@
 <!-- autopilot:steps -->
 | Story | Title | Depends on | State | Plan | Branch | PR |
 |---|---|---|---|---|---|---|
-| 1 | Session record store | none | queued | — | — | — |
-| 2 | Executor session start report | none | queued | — | — | — |
-| 3 | Shared session round with persistence, review phases | 1, 2 | queued | — | — | — |
-| 4 | Task iteration resume | 3 | queued | — | — | — |
-| 5 | Plan creation, external review and finalize resume | 3 | queued | — | — | — |
-| 6 | Documentation | 4, 5, 7 | queued | — | — | — |
-| 7 | Skip finished phases on restart | 3 | queued | — | — | — |
+| 1 | Session record store | none | running | `docs/plans/20261203-session-record-store.md` | `feature/persistent-session-resume-1-session-record-store` | — |
+| 2 | Executor session start report | none | done | `docs/plans/20261203-executor-session-start-report.md` | `feature/persistent-session-resume-2-executor-session-start-report` | [#17](https://github.com/svtlv/ralphex/pull/17) |
+| 3 | Shared session round with persistence, review phases | 1, 2 | blocked | — | — | — |
+| 4 | Task iteration resume | 3 | blocked | — | — | — |
+| 5 | Plan creation, external review and finalize resume | 3 | blocked | — | — | — |
+| 6 | Documentation | 4, 5, 7 | blocked | — | — | — |
+| 7 | Skip finished phases on restart | 3 | blocked | — | — | — |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
