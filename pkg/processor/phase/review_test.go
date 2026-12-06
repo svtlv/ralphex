@@ -298,7 +298,7 @@ func TestReviewPhase_First_WaitRetryResumesSession(t *testing.T) {
 	require.Len(t, *calls, 2)
 	assert.Equal(t, "first review prompt", (*calls)[0].prompt)
 	assert.Equal(t, executor.SessionSpec{ID: "id-1"}, (*calls)[0].spec)
-	assert.Equal(t, resumeRoundPrompt, (*calls)[1].prompt)
+	assert.Equal(t, resumeReviewPrompt, (*calls)[1].prompt)
 	assert.Equal(t, executor.SessionSpec{ID: "id-1", Resume: true}, (*calls)[1].spec)
 }
 
@@ -336,7 +336,7 @@ func TestReviewPhase_Loop_WaitRetryResumesSession(t *testing.T) {
 	require.Len(t, *calls, 2)
 	assert.Equal(t, "second review prompt", (*calls)[0].prompt)
 	assert.Equal(t, executor.SessionSpec{ID: "id-1"}, (*calls)[0].spec)
-	assert.Equal(t, resumeRoundPrompt, (*calls)[1].prompt)
+	assert.Equal(t, resumeReviewPrompt, (*calls)[1].prompt)
 	assert.Equal(t, executor.SessionSpec{ID: "id-1", Resume: true}, (*calls)[1].spec)
 }
 
@@ -359,7 +359,7 @@ func TestReviewPhase_Loop_WaitRetryReplacementSessionIsResumedAfterTimeout(t *te
 	assert.Equal(t, executor.SessionSpec{ID: "id-1"}, (*calls)[0].spec)
 	assert.Equal(t, executor.SessionSpec{ID: "id-2"}, (*calls)[1].spec, "moved HEAD during the wait starts a new session")
 	assert.Equal(t, executor.SessionSpec{ID: "id-2", Resume: true}, (*calls)[2].spec, "the timed-out replacement session is resumed")
-	assert.Equal(t, resumeRoundPrompt, (*calls)[2].prompt)
+	assert.Equal(t, resumeReviewPrompt, (*calls)[2].prompt)
 }
 
 func TestReviewPhase_Loop_TimeoutResumesOnceThenNewSession(t *testing.T) {
@@ -379,7 +379,7 @@ func TestReviewPhase_Loop_TimeoutResumesOnceThenNewSession(t *testing.T) {
 	assert.Equal(t, executor.SessionSpec{ID: "id-1"}, (*calls)[0].spec, "first try starts a session")
 	assert.Equal(t, "second review prompt", (*calls)[0].prompt)
 	assert.Equal(t, executor.SessionSpec{ID: "id-1", Resume: true}, (*calls)[1].spec, "first timeout is resumed")
-	assert.Equal(t, resumeRoundPrompt, (*calls)[1].prompt)
+	assert.Equal(t, resumeReviewPrompt, (*calls)[1].prompt)
 	assert.Equal(t, executor.SessionSpec{ID: "id-2"}, (*calls)[2].spec, "second timeout in the session starts a new one")
 	assert.Equal(t, "second review prompt", (*calls)[2].prompt)
 	assert.Equal(t, executor.SessionSpec{ID: "id-2", Resume: true}, (*calls)[3].spec)

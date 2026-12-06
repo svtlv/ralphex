@@ -9,11 +9,11 @@ import (
 	"github.com/svtlv/ralphex/pkg/executor"
 )
 
-// resumeRoundPrompt is sent instead of the full review prompt when a retried round resumes its
-// session. it must not demand a signal on its own: the default review prompts end a round that
+// resumeReviewPrompt is sent instead of the full review prompt when a retried review round resumes
+// its session. it must not demand a signal on its own: the default review prompts end a round that
 // fixed issues with a plain-text summary and no signal, so completion rules stay with the
 // original instructions that the resumed session already holds.
-const resumeRoundPrompt = `Your previous session for this review round was interrupted before it finished.
+const resumeReviewPrompt = `Your previous session for this review round was interrupted before it finished.
 Continue where you stopped. Do not repeat research, file reads or agent runs that already finished.
 Finish the review by following the completion rules of the original instructions exactly:
 emit a signal only where those instructions require one, and otherwise end as they describe.`
@@ -23,14 +23,16 @@ emit a signal only where those instructions require one, and otherwise end as th
 // "no rollout found for thread id ..." on stderr (the codex executor reports only that CLI error line).
 var missingSessionMarkers = []string{"no conversation found", "no rollout found for thread id"}
 
-// reviewRound owns the session of one review round. the first Run starts a session with the
-// full prompt, later Runs resume it with resumeRoundPrompt, so a retry does not repeat the
-// research. the id lives in memory only, nothing is written to the progress log.
-type reviewRound struct {
+// sessionRound owns the session of one phase step (one round of work done by one session at a
+// time). the first Run starts a session with the full prompt, later Runs resume it with the
+// phase's resume prompt, so a retry does not repeat the research. the id lives in memory only,
+// nothing is written to the progress log.
+type sessionRound struct {
 	parent         context.Context
 	exec           Executor
 	sess           SessionExecutor // nil when the executor cannot resume
 	sessionTimeout time.Duration
+	resumePrompt   string // sent instead of the full prompt when a session is resumed
 
 	// head reads the current HEAD ("" when unknown); nil disables the commit check below
 	head func() string
@@ -49,12 +51,14 @@ type reviewRound struct {
 	limitHeadSet bool
 }
 
-// newReviewRound creates the helper for one review round. parent is the phase context and
-// sessionTimeout is the configured per-session timeout (0 = none). an executor that is not a
-// SessionExecutor, or whose CanResume is false, gets the current behavior: every Run is a plain
-// exec.Run with the full prompt.
-func newReviewRound(parent context.Context, exec Executor, sessionTimeout time.Duration) *reviewRound {
-	r := &reviewRound{parent: parent, exec: exec, sessionTimeout: sessionTimeout}
+// newSessionRound creates the helper for one phase step. parent is the phase context,
+// sessionTimeout is the configured per-session timeout (0 = none) and resumePrompt is the short
+// prompt a resumed session receives. an executor that is not a SessionExecutor, or whose CanResume
+// is false, gets the current behavior: every Run is a plain exec.Run with the full prompt.
+//
+//nolint:unparam // only the review phase calls this today, the other phases pass their own resume prompt in later stories
+func newSessionRound(parent context.Context, exec Executor, sessionTimeout time.Duration, resumePrompt string) *sessionRound {
+	r := &sessionRound{parent: parent, exec: exec, sessionTimeout: sessionTimeout, resumePrompt: resumePrompt}
 	if se, ok := exec.(SessionExecutor); ok && se.CanResume() {
 		r.sess = se
 	}
@@ -62,7 +66,7 @@ func newReviewRound(parent context.Context, exec Executor, sessionTimeout time.D
 }
 
 // Run has the signature of Executor.Run, so it can be handed to Policy.Run in place of exec.Run.
-func (r *reviewRound) Run(ctx context.Context, prompt string) executor.Result {
+func (r *sessionRound) Run(ctx context.Context, prompt string) executor.Result {
 	if r.sess == nil {
 		return r.exec.Run(ctx, prompt)
 	}
@@ -71,7 +75,7 @@ func (r *reviewRound) Run(ctx context.Context, prompt string) executor.Result {
 	return result
 }
 
-func (r *reviewRound) run(ctx context.Context, prompt string) executor.Result {
+func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 	if r.id == "" {
 		// no session to resume (the first attempt kept no id, e.g. codex printed none). after a rate
 		// limit the new session starts at the current HEAD whether or not it moved since the limit was
@@ -90,7 +94,7 @@ func (r *reviewRound) run(ctx context.Context, prompt string) executor.Result {
 		return r.runNew(ctx, prompt)
 	}
 
-	result := r.sess.RunSession(ctx, resumeRoundPrompt, executor.SessionSpec{ID: r.id, Resume: true})
+	result := r.sess.RunSession(ctx, r.resumePrompt, executor.SessionSpec{ID: r.id, Resume: true})
 	if r.shouldFallBack(ctx, result) {
 		fbCtx, cancel := r.fallbackContext()
 		defer cancel()
@@ -113,7 +117,7 @@ func (r *reviewRound) run(ctx context.Context, prompt string) executor.Result {
 
 // noteLimit records HEAD when a Run ended on a rate limit, after the failed attempt and before the
 // policy waits, so commits the session made itself are not counted as a change.
-func (r *reviewRound) noteLimit(result executor.Result) {
+func (r *sessionRound) noteLimit(result executor.Result) {
 	r.limitHeadSet = false
 	if r.head == nil {
 		return
@@ -126,7 +130,7 @@ func (r *reviewRound) noteLimit(result executor.Result) {
 
 // headMoved reports whether HEAD differs from the value recorded at the last rate limit. an unreadable
 // HEAD on either side counts as moved, because an unchanged HEAD cannot be proven.
-func (r *reviewRound) headMoved() bool {
+func (r *sessionRound) headMoved() bool {
 	if !r.limitHeadSet || r.head == nil {
 		return false
 	}
@@ -143,7 +147,7 @@ func (r *reviewRound) headMoved() bool {
 // noteTimedOut records that the last Run ended in a timeout. the first timeout keeps the
 // session so the next Run resumes it. a second timeout in the same session drops it, so the
 // next Run starts a new session with the full prompt.
-func (r *reviewRound) noteTimedOut() {
+func (r *sessionRound) noteTimedOut() {
 	if r.sess == nil || r.id == "" {
 		return
 	}
@@ -156,7 +160,7 @@ func (r *reviewRound) noteTimedOut() {
 }
 
 // runNew starts a new session with the full prompt and remembers its id.
-func (r *reviewRound) runNew(ctx context.Context, prompt string) executor.Result {
+func (r *sessionRound) runNew(ctx context.Context, prompt string) executor.Result {
 	id := r.sess.NewSessionID()
 	result := r.sess.RunSession(ctx, prompt, executor.SessionSpec{ID: id})
 	r.timedOut = false
@@ -172,7 +176,7 @@ func (r *reviewRound) runNew(ctx context.Context, prompt string) executor.Result
 // canceled or timed out (ctx is the attempt's own context) never fall back, and empty output is not
 // evidence of a missing session. an attempt that expired while the CLI printed the message may have
 // failed for that reason, so the policy handles it as a timeout and the next call resumes again.
-func (r *reviewRound) shouldFallBack(ctx context.Context, result executor.Result) bool {
+func (r *sessionRound) shouldFallBack(ctx context.Context, result executor.Result) bool {
 	if result.Error == nil || r.parent.Err() != nil || ctx.Err() != nil {
 		return false
 	}
@@ -203,7 +207,7 @@ func (r *reviewRound) shouldFallBack(ctx context.Context, result executor.Result
 // fallbackContext returns the context for the fallback session. it derives from the phase
 // context, so a user abort still cancels it, and carries a new full session timeout instead of
 // what is left of the failed resume.
-func (r *reviewRound) fallbackContext() (context.Context, context.CancelFunc) {
+func (r *sessionRound) fallbackContext() (context.Context, context.CancelFunc) {
 	if r.sessionTimeout <= 0 {
 		return context.WithCancel(r.parent)
 	}

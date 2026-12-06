@@ -62,7 +62,7 @@ func (p *ReviewPhase) Loop(ctx context.Context, prefix string) error {
 
 	// one round per review iteration. a timed-out iteration that did not move HEAD keeps its round,
 	// so the retry iteration resumes the same session instead of repeating the research.
-	var round *reviewRound
+	var round *sessionRound
 	var roundHead string
 	for i := 1; i <= maxReviewIterations; i++ {
 		select {
@@ -135,8 +135,8 @@ func (p *ReviewPhase) Loop(ctx context.Context, prefix string) error {
 }
 
 // newRound creates the session helper of one review round, wired to the phase's HEAD reader.
-func (p *ReviewPhase) newRound(ctx context.Context) *reviewRound {
-	round := newReviewRound(ctx, p.exec, p.sessionTimeout())
+func (p *ReviewPhase) newRound(ctx context.Context) *sessionRound {
+	round := newSessionRound(ctx, p.exec, p.sessionTimeout(), resumeReviewPrompt)
 	if p.git.hasGit() {
 		round.head = p.headHash
 	}

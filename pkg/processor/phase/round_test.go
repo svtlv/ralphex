@@ -61,14 +61,14 @@ func scriptedSessions(t *testing.T, canResume bool, newIDs []string, results ...
 	return mock, &calls
 }
 
-func TestReviewRound_PassthroughWithoutSessions(t *testing.T) {
+func TestSessionRound_PassthroughWithoutSessions(t *testing.T) {
 	t.Run("executor is not a session executor", func(t *testing.T) {
 		var prompts []string
 		exec := &fakeExecutor{run: func(_ context.Context, prompt string) executor.Result {
 			prompts = append(prompts, prompt)
 			return executor.Result{Output: "ok"}
 		}}
-		round := newReviewRound(t.Context(), exec, 0)
+		round := newSessionRound(t.Context(), exec, 0, resumeReviewPrompt)
 		round.Run(t.Context(), "full")
 		round.Run(t.Context(), "full")
 		round.noteTimedOut()
@@ -83,7 +83,7 @@ func TestReviewRound_PassthroughWithoutSessions(t *testing.T) {
 			prompts = append(prompts, prompt)
 			return executor.Result{}
 		}
-		round := newReviewRound(t.Context(), mock, 0)
+		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 		round.Run(t.Context(), "full")
 		round.Run(t.Context(), "full")
 		assert.Equal(t, []string{"full", "full"}, prompts)
@@ -92,7 +92,7 @@ func TestReviewRound_PassthroughWithoutSessions(t *testing.T) {
 	})
 }
 
-func TestReviewRound_FirstAndResumeCalls(t *testing.T) {
+func TestSessionRound_FirstAndResumeCalls(t *testing.T) {
 	tests := []struct {
 		name      string
 		newIDs    []string
@@ -122,7 +122,7 @@ func TestReviewRound_FirstAndResumeCalls(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock, calls := scriptedSessions(t, true, tt.newIDs, tt.firstRes, executor.Result{})
-			round := newReviewRound(t.Context(), mock, 0)
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 
 			round.Run(t.Context(), "full prompt")
 			round.Run(t.Context(), "full prompt")
@@ -132,7 +132,7 @@ func TestReviewRound_FirstAndResumeCalls(t *testing.T) {
 			assert.Equal(t, tt.wantFirst, (*calls)[0].spec)
 			assert.Equal(t, tt.wantNext, (*calls)[1].spec)
 			if tt.wantNext.Resume {
-				assert.Equal(t, resumeRoundPrompt, (*calls)[1].prompt)
+				assert.Equal(t, resumeReviewPrompt, (*calls)[1].prompt)
 			} else {
 				assert.Equal(t, "full prompt", (*calls)[1].prompt)
 			}
@@ -142,13 +142,13 @@ func TestReviewRound_FirstAndResumeCalls(t *testing.T) {
 
 // a resume can answer with another id (codex wrapper that started a new session). the next retry
 // must resume the session that did the latest work.
-func TestReviewRound_ResumeAdoptsNewSessionID(t *testing.T) {
+func TestSessionRound_ResumeAdoptsNewSessionID(t *testing.T) {
 	mock, calls := scriptedSessions(t, true, nil,
 		executor.Result{SessionID: "thread-a"},
 		executor.Result{SessionID: "thread-b"},
 		executor.Result{},
 	)
-	round := newReviewRound(t.Context(), mock, 0)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 
 	for range 3 {
 		round.Run(t.Context(), "full")
@@ -162,7 +162,7 @@ func TestReviewRound_ResumeAdoptsNewSessionID(t *testing.T) {
 // runs a retried round through a real CodexExecutor and a wrapper command, so the resume gate, the
 // banner id, the wrapper arguments, the prompt on stdin and the missing-session fallback are checked
 // together.
-func TestReviewRound_CodexWrapperResume(t *testing.T) {
+func TestSessionRound_CodexWrapperResume(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("the fake wrapper is a shell script")
 	}
@@ -172,11 +172,11 @@ func TestReviewRound_CodexWrapperResume(t *testing.T) {
 		onResume   string   // shell commands the wrapper runs when it gets a resume
 		wantStdins []string // one entry per wrapper run
 	}{
-		{name: "resume succeeds", onResume: ":", wantStdins: []string{"full", resumeRoundPrompt}},
+		{name: "resume succeeds", onResume: ":", wantStdins: []string{"full", resumeReviewPrompt}},
 		{
 			name:       "missing session falls back to a new session",
 			onResume:   "echo 'ERROR: no rollout found for thread id " + sessionID + "' >&2; exit 1",
-			wantStdins: []string{"full", resumeRoundPrompt, "full"},
+			wantStdins: []string{"full", resumeReviewPrompt, "full"},
 		},
 	}
 	for _, tt := range tests {
@@ -195,7 +195,7 @@ func TestReviewRound_CodexWrapperResume(t *testing.T) {
 				"echo 'session id: " + sessionID + "' >&2\necho done\n"
 			require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o700)) //nolint:gosec // test script must be executable
 
-			round := newReviewRound(t.Context(), &executor.CodexExecutor{Command: wrapper}, 0)
+			round := newSessionRound(t.Context(), &executor.CodexExecutor{Command: wrapper}, 0, resumeReviewPrompt)
 			require.NoError(t, round.Run(t.Context(), "full").Error)
 			require.NoError(t, round.Run(t.Context(), "full").Error)
 
@@ -218,14 +218,14 @@ func TestReviewRound_CodexWrapperResume(t *testing.T) {
 	}
 }
 
-func TestReviewRound_ResumeKeepsResultAndErrors(t *testing.T) {
+func TestSessionRound_ResumeKeepsResultAndErrors(t *testing.T) {
 	patternErr := &executor.PatternMatchError{Pattern: "boom", HelpCmd: "claude /usage"}
 	mock, calls := scriptedSessions(t, true, []string{"id-1"},
 		executor.Result{Output: "first", Error: &executor.LimitPatternError{Pattern: "limit"}},
 		executor.Result{Output: "second", Signal: "REVIEW_DONE"},
 		executor.Result{Error: patternErr},
 	)
-	round := newReviewRound(t.Context(), mock, 0)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 
 	first := round.Run(t.Context(), "full")
 	require.Error(t, first.Error)
@@ -237,7 +237,7 @@ func TestReviewRound_ResumeKeepsResultAndErrors(t *testing.T) {
 	assert.Len(t, *calls, 3)
 }
 
-func TestReviewRound_FallbackOnMissingSession(t *testing.T) {
+func TestSessionRound_FallbackOnMissingSession(t *testing.T) {
 	tests := []struct {
 		name   string
 		result executor.Result
@@ -253,7 +253,7 @@ func TestReviewRound_FallbackOnMissingSession(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"},
 				executor.Result{}, tt.result, executor.Result{Output: "fresh", Signal: "REVIEW_DONE"})
-			round := newReviewRound(t.Context(), mock, 0)
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 
 			round.Run(t.Context(), "full prompt")
 			got := round.Run(t.Context(), "full prompt")
@@ -270,7 +270,7 @@ func TestReviewRound_FallbackOnMissingSession(t *testing.T) {
 
 // a fallback session starts at the current HEAD, so startHead must follow it. otherwise a fallback
 // that times out without a commit looks like a round that moved HEAD and gets dropped.
-func TestReviewRound_FallbackUpdatesStartHead(t *testing.T) {
+func TestSessionRound_FallbackUpdatesStartHead(t *testing.T) {
 	tests := []struct {
 		name     string
 		head     func() string // nil leaves the round without a HEAD reader
@@ -286,7 +286,7 @@ func TestReviewRound_FallbackUpdatesStartHead(t *testing.T) {
 				executor.Result{},
 				executor.Result{DiagnosticText: "No conversation found with session ID: id-1", Error: errors.New("exit status 1")},
 				executor.Result{Output: "fresh"})
-			round := newReviewRound(t.Context(), mock, 0)
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 			round.head = tt.head
 			round.startHead = "old"
 
@@ -302,12 +302,12 @@ func TestReviewRound_FallbackUpdatesStartHead(t *testing.T) {
 // a rate-limit retry after a first attempt that kept no session id starts a new session without any
 // HEAD comparison. startHead must still follow the HEAD that session starts at, or a retry that times
 // out without a commit looks like a round that moved HEAD and gets dropped.
-func TestReviewRound_NewSessionAfterLimitWithoutIDUpdatesStartHead(t *testing.T) {
+func TestSessionRound_NewSessionAfterLimitWithoutIDUpdatesStartHead(t *testing.T) {
 	mock, calls := scriptedSessions(t, true, []string{"", ""},
 		executor.Result{Error: &executor.LimitPatternError{Pattern: "limit"}},
 		executor.Result{Output: "second"})
 	head := "old"
-	round := newReviewRound(t.Context(), mock, 0)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 	round.head = func() string { return head }
 	round.startHead = head
 
@@ -324,12 +324,12 @@ func TestReviewRound_NewSessionAfterLimitWithoutIDUpdatesStartHead(t *testing.T)
 // the first attempt can commit before it hits the rate limit, so HEAD is already new when the limit
 // is recorded and the retry sees no further move. the replacement session still starts at that HEAD,
 // so startHead must follow it or a retry that times out without a commit gets dropped.
-func TestReviewRound_NewSessionAfterLimitWithoutIDRefreshesStaleStartHead(t *testing.T) {
+func TestSessionRound_NewSessionAfterLimitWithoutIDRefreshesStaleStartHead(t *testing.T) {
 	mock, calls := scriptedSessions(t, true, []string{"", ""},
 		executor.Result{Error: &executor.LimitPatternError{Pattern: "limit"}},
 		executor.Result{Output: "second"})
 	head := "old"
-	round := newReviewRound(t.Context(), mock, 0)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 	round.head = func() string { return head }
 	round.startHead = head
 
@@ -342,7 +342,7 @@ func TestReviewRound_NewSessionAfterLimitWithoutIDRefreshesStaleStartHead(t *tes
 	assert.Equal(t, "new", round.startHead)
 }
 
-func TestReviewRound_NoFallback(t *testing.T) {
+func TestSessionRound_NoFallback(t *testing.T) {
 	canceled, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -379,7 +379,7 @@ func TestReviewRound_NoFallback(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, executor.Result{}, tt.result)
-			round := newReviewRound(tt.parent, mock, 0)
+			round := newSessionRound(tt.parent, mock, 0, resumeReviewPrompt)
 
 			round.Run(context.Background(), "full")
 			got := round.Run(context.Background(), "full")
@@ -391,7 +391,7 @@ func TestReviewRound_NoFallback(t *testing.T) {
 	}
 }
 
-func TestReviewRound_NoFallbackWhenAttemptContextExpired(t *testing.T) {
+func TestSessionRound_NoFallbackWhenAttemptContextExpired(t *testing.T) {
 	expired, cancel := context.WithTimeout(context.Background(), time.Nanosecond)
 	defer cancel()
 	<-expired.Done()
@@ -400,7 +400,7 @@ func TestReviewRound_NoFallbackWhenAttemptContextExpired(t *testing.T) {
 	mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"},
 		executor.Result{},
 		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")})
-	round := newReviewRound(t.Context(), mock, time.Minute)
+	round := newSessionRound(t.Context(), mock, time.Minute, resumeReviewPrompt)
 
 	round.Run(t.Context(), "full")
 	got := round.Run(expired, "full")
@@ -411,13 +411,13 @@ func TestReviewRound_NoFallbackWhenAttemptContextExpired(t *testing.T) {
 	assert.Len(t, mock.NewSessionIDCalls(), 1)
 }
 
-func TestReviewRound_FallbackRunsUnderFreshTimeout(t *testing.T) {
+func TestSessionRound_FallbackRunsUnderFreshTimeout(t *testing.T) {
 	t.Run("timeout configured", func(t *testing.T) {
 		mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"},
 			executor.Result{},
 			executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 			executor.Result{Output: "fresh"})
-		round := newReviewRound(t.Context(), mock, time.Hour)
+		round := newSessionRound(t.Context(), mock, time.Hour, resumeReviewPrompt)
 
 		round.Run(t.Context(), "full")
 		attempt, cancel := context.WithTimeout(t.Context(), 5*time.Minute) // the policy deadline of this attempt
@@ -439,7 +439,7 @@ func TestReviewRound_FallbackRunsUnderFreshTimeout(t *testing.T) {
 			executor.Result{},
 			executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 			executor.Result{})
-		round := newReviewRound(t.Context(), mock, 0)
+		round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 
 		round.Run(t.Context(), "full")
 		got := round.Run(t.Context(), "full")
@@ -452,14 +452,14 @@ func TestReviewRound_FallbackRunsUnderFreshTimeout(t *testing.T) {
 	})
 }
 
-func TestReviewRound_FallbackTimeoutVerdict(t *testing.T) {
+func TestSessionRound_FallbackTimeoutVerdict(t *testing.T) {
 	t.Run("fallback hits its own timeout", func(t *testing.T) {
 		mock, _ := scriptedSessions(t, true, []string{"id-1", "id-2"},
 			executor.Result{},
 			executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 			executor.Result{Error: errors.New("signal: killed")})
 		mock.RunSessionFunc = wrapRunSession(mock.RunSessionFunc, 2, func(ctx context.Context) { <-ctx.Done() })
-		round := newReviewRound(t.Context(), mock, 20*time.Millisecond)
+		round := newSessionRound(t.Context(), mock, 20*time.Millisecond, resumeReviewPrompt)
 
 		round.Run(t.Context(), "full")
 		got := round.Run(t.Context(), "full")
@@ -478,7 +478,7 @@ func TestReviewRound_FallbackTimeoutVerdict(t *testing.T) {
 			cancel()
 			<-ctx.Done()
 		})
-		round := newReviewRound(parent, mock, time.Hour)
+		round := newSessionRound(parent, mock, time.Hour, resumeReviewPrompt)
 
 		round.Run(parent, "full")
 		got := round.Run(parent, "full")
@@ -501,13 +501,13 @@ func wrapRunSession(inner func(context.Context, string, executor.SessionSpec) ex
 	}
 }
 
-func TestReviewRound_FallbackFollowedByResume(t *testing.T) {
+func TestSessionRound_FallbackFollowedByResume(t *testing.T) {
 	mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"},
 		executor.Result{},
 		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 		executor.Result{},
 		executor.Result{})
-	round := newReviewRound(t.Context(), mock, 0)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 
 	round.Run(t.Context(), "full")
 	round.Run(t.Context(), "full") // resume fails, fallback starts id-2
@@ -515,16 +515,16 @@ func TestReviewRound_FallbackFollowedByResume(t *testing.T) {
 
 	require.Len(t, *calls, 4)
 	assert.Equal(t, executor.SessionSpec{ID: "id-2", Resume: true}, (*calls)[3].spec)
-	assert.Equal(t, resumeRoundPrompt, (*calls)[3].prompt)
+	assert.Equal(t, resumeReviewPrompt, (*calls)[3].prompt)
 }
 
-func TestReviewRound_FallbackSessionTimesOutThenResumes(t *testing.T) {
+func TestSessionRound_FallbackSessionTimesOutThenResumes(t *testing.T) {
 	mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"},
 		executor.Result{},
 		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
 		executor.Result{Error: errors.New("signal: killed")}, // fallback session id-2 times out
 		executor.Result{})
-	round := newReviewRound(t.Context(), mock, 0)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 
 	round.Run(t.Context(), "full")
 	round.Run(t.Context(), "full") // resume fails, fallback starts id-2 and times out
@@ -534,13 +534,13 @@ func TestReviewRound_FallbackSessionTimesOutThenResumes(t *testing.T) {
 	require.Len(t, *calls, 4)
 	assert.Equal(t, executor.SessionSpec{ID: "id-2"}, (*calls)[2].spec)
 	assert.Equal(t, executor.SessionSpec{ID: "id-2", Resume: true}, (*calls)[3].spec)
-	assert.Equal(t, resumeRoundPrompt, (*calls)[3].prompt)
+	assert.Equal(t, resumeReviewPrompt, (*calls)[3].prompt)
 }
 
-func TestReviewRound_NoteTimedOut(t *testing.T) {
+func TestSessionRound_NoteTimedOut(t *testing.T) {
 	mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2", "id-3"},
 		executor.Result{}, executor.Result{}, executor.Result{}, executor.Result{}, executor.Result{})
-	round := newReviewRound(t.Context(), mock, 0)
+	round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 
 	round.Run(t.Context(), "full") // new session id-1
 	round.noteTimedOut()           // first timeout keeps the session
@@ -557,10 +557,10 @@ func TestReviewRound_NoteTimedOut(t *testing.T) {
 		spec   executor.SessionSpec
 	}{
 		{"full", executor.SessionSpec{ID: "id-1"}},
-		{resumeRoundPrompt, executor.SessionSpec{ID: "id-1", Resume: true}},
+		{resumeReviewPrompt, executor.SessionSpec{ID: "id-1", Resume: true}},
 		{"full", executor.SessionSpec{ID: "id-2"}},
-		{resumeRoundPrompt, executor.SessionSpec{ID: "id-2", Resume: true}},
-		{resumeRoundPrompt, executor.SessionSpec{ID: "id-2", Resume: true}},
+		{resumeReviewPrompt, executor.SessionSpec{ID: "id-2", Resume: true}},
+		{resumeReviewPrompt, executor.SessionSpec{ID: "id-2", Resume: true}},
 	}
 	for i, w := range want {
 		assert.Equal(t, w.prompt, (*calls)[i].prompt, "call %d prompt", i)
@@ -568,25 +568,25 @@ func TestReviewRound_NoteTimedOut(t *testing.T) {
 	}
 }
 
-func TestReviewRound_NoteTimedOutWithoutSession(t *testing.T) {
-	round := newReviewRound(t.Context(), &fakeExecutor{run: func(context.Context, string) executor.Result {
+func TestSessionRound_NoteTimedOutWithoutSession(t *testing.T) {
+	round := newSessionRound(t.Context(), &fakeExecutor{run: func(context.Context, string) executor.Result {
 		return executor.Result{}
-	}}, 0)
+	}}, 0, resumeReviewPrompt)
 	assert.NotPanics(t, round.noteTimedOut)
 
 	mock, calls := scriptedSessions(t, true, []string{"id-1"}, executor.Result{})
-	fresh := newReviewRound(t.Context(), mock, 0)
+	fresh := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 	fresh.noteTimedOut() // nothing has run yet
 	fresh.Run(t.Context(), "full")
 	assert.Equal(t, executor.SessionSpec{ID: "id-1"}, (*calls)[0].spec)
 }
 
-func TestResumeRoundPrompt_KeepsOriginalCompletionRules(t *testing.T) {
-	lower := strings.ToLower(resumeRoundPrompt)
+func TestResumeReviewPrompt_KeepsOriginalCompletionRules(t *testing.T) {
+	lower := strings.ToLower(resumeReviewPrompt)
 	assert.Contains(t, lower, "do not repeat")
 	assert.Contains(t, lower, "completion rules of the original instructions")
 	assert.Contains(t, lower, "only where those instructions require one")
-	assert.NotContains(t, resumeRoundPrompt, "<<<RALPHEX:", "the continue prompt must not demand a signal on its own")
+	assert.NotContains(t, resumeReviewPrompt, "<<<RALPHEX:", "the continue prompt must not demand a signal on its own")
 }
 
 // fakeExecutor is a plain Executor without session support.
@@ -598,7 +598,7 @@ func (f *fakeExecutor) Run(ctx context.Context, prompt string) executor.Result {
 	return f.run(ctx, prompt)
 }
 
-func TestReviewRound_HeadCheckAfterRateLimit(t *testing.T) {
+func TestSessionRound_HeadCheckAfterRateLimit(t *testing.T) {
 	limited := executor.Result{Error: &executor.LimitPatternError{Pattern: "limit", HelpCmd: "usage"}}
 	tests := []struct {
 		name       string
@@ -615,7 +615,7 @@ func TestReviewRound_HeadCheckAfterRateLimit(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			mock, calls := scriptedSessions(t, true, []string{"id-1", "id-2"}, tt.first, executor.Result{})
-			round := newReviewRound(t.Context(), mock, 0)
+			round := newSessionRound(t.Context(), mock, 0, resumeReviewPrompt)
 			idx := 0
 			round.head = func() string {
 				require.Less(t, idx, len(tt.heads), "unexpected extra head read")
@@ -629,7 +629,7 @@ func TestReviewRound_HeadCheckAfterRateLimit(t *testing.T) {
 			require.Len(t, *calls, 2)
 			if tt.wantResume {
 				assert.Equal(t, executor.SessionSpec{ID: "id-1", Resume: true}, (*calls)[1].spec)
-				assert.Equal(t, resumeRoundPrompt, (*calls)[1].prompt)
+				assert.Equal(t, resumeReviewPrompt, (*calls)[1].prompt)
 			} else {
 				assert.Equal(t, executor.SessionSpec{ID: "id-2"}, (*calls)[1].spec)
 				assert.Equal(t, "full", (*calls)[1].prompt)
