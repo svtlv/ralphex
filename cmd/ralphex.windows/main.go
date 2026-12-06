@@ -1332,6 +1332,13 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 		Mode:            processor.ModePlan,
 		MaxIterations:   maxIter,
 	}, baseLog, holder, collector, selector)
+	if req.GitSvc != nil {
+		// plan creation resumes the session of an interrupted iteration after a restart. the record
+		// sits beside the progress file, whose lock the run holds. --plan-review keeps no record
+		r.SetGitChecker(req.GitSvc)
+		r.SetSessionStore(session.NewStore(baseLog.Path()))
+		r.SetBranchReader(req.GitSvc)
+	}
 
 	// run the plan creation loop
 	if runErr := r.Run(ctx); runErr != nil {

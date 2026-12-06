@@ -31,6 +31,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/processor"
 	"github.com/svtlv/ralphex/pkg/processor/mocks"
 	"github.com/svtlv/ralphex/pkg/progress"
+	sessionrec "github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 	"github.com/svtlv/ralphex/pkg/web"
 )
@@ -4014,6 +4015,83 @@ func TestRunPlanMode_ExternalReviewerAndContinue(t *testing.T) {
 	data, readErr := os.ReadFile(files[0])
 	require.NoError(t, readErr)
 	assert.Contains(t, string(data), "plan review found no issues")
+}
+
+// a plan run whose session dies keeps the session record beside its progress file, and the next run
+// with the same description resumes that session. the fake is named claude, so the executor can resume.
+func TestRunPlanMode_RestartResumesPlanSession(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupPlanModeFixture(t)
+	stubReviewerAnswer(t, "Skip review")
+	impl := stubContinue(t, false)
+	fx.req.Mode = processor.ModePlan
+
+	// fake claude: every call records its session flags. the first call dies, the second writes a
+	// plan file and reports PLAN_READY
+	newPlan := filepath.Join(fx.dir, "docs", "plans", "created.md")
+	flagsFile := filepath.Join(t.TempDir(), "session-flags")
+	died := filepath.Join(t.TempDir(), "died")
+	const readyEvent = `{"type":"assistant","message":{"content":` +
+		`[{"type":"text","text":"<<<RALPHEX:PLAN_READY>>>"}]}}`
+	fakeClaude := filepath.Join(t.TempDir(), "claude")
+	writeExecutable(t, fakeClaude, "#!/bin/sh\ncat > /dev/null\n"+
+		"while [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) echo \"$1 $2\" >> '"+flagsFile+"';; esac; shift; done\n"+
+		"if [ ! -f '"+died+"' ]; then touch '"+died+"'; exit 1; fi\n"+
+		"printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'\necho '"+readyEvent+"'\n")
+	fx.req.Config.ClaudeCommand = fakeClaude
+	o := opts{PlanDescription: "make a thing", NoColor: true, MaxIterations: 2}
+	selector := plan.NewSelector(fx.req.Config.PlansDir, testColors())
+
+	require.Error(t, runPlanMode(t.Context(), o, fx.req, selector))
+
+	progressFiles, err := filepath.Glob(filepath.Join(fx.dir, ".ralphex", "progress", "progress-plan-*.txt"))
+	require.NoError(t, err)
+	require.Len(t, progressFiles, 1)
+	store := sessionrec.NewStore(progressFiles[0])
+	rec, ok, err := store.Read()
+	require.NoError(t, err)
+	require.True(t, ok, "the interrupted plan session keeps its record")
+	assert.Equal(t, status.PhasePlan, rec.Phase)
+	assert.Equal(t, "iteration", rec.Step)
+
+	require.NoError(t, runPlanMode(t.Context(), o, fx.req, selector))
+
+	assert.Empty(t, *impl, "continue no must not start the implementation")
+	data, err := os.ReadFile(flagsFile) //nolint:gosec // test reads its own temp file
+	require.NoError(t, err)
+	assert.Equal(t, []string{"--session-id " + rec.SessionID, "--resume " + rec.SessionID},
+		strings.Split(strings.TrimSpace(string(data)), "\n"))
+	_, ok, err = store.Read()
+	require.NoError(t, err)
+	assert.False(t, ok, "PLAN_READY deletes the record")
+	logData, err := os.ReadFile(progressFiles[0])
+	require.NoError(t, err)
+	assert.Contains(t, string(logData), "resuming the interrupted plan session of the previous run")
+	assert.NotContains(t, string(logData), rec.SessionID, "the progress log never holds a session id")
+}
+
+// --plan-review keeps no session record, also with a command that can resume
+func TestRunPlanReviewMode_KeepsNoSessionRecord(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupPlanModeFixture(t)
+	stubReviewerAnswer(t, "Same agent")
+	stubContinue(t, false)
+	const noIssues = `{"type":"assistant","message":{"content":[{"type":"text","text":"NO ISSUES FOUND"}]}}`
+	fakeClaude := filepath.Join(t.TempDir(), "claude")
+	writeExecutable(t, fakeClaude, "#!/bin/sh\ncat > /dev/null\necho '"+noIssues+"'\n")
+	fx.req.Config.ClaudeCommand = fakeClaude
+
+	err := runPlanReviewMode(t.Context(), opts{PlanFile: fx.planFile, NoColor: true}, fx.req,
+		plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+	require.NoError(t, err)
+
+	records, globErr := filepath.Glob(filepath.Join(fx.dir, ".ralphex", "progress", "session-*"))
+	require.NoError(t, globErr)
+	assert.Empty(t, records)
 }
 
 func TestRunRoutesPlanReviewMode(t *testing.T) {
