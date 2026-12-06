@@ -27,7 +27,7 @@ chmod +x ~/.config/ralphex/scripts/hg2git.sh
 
 Or use the script directly from the ralphex source tree if you prefer.
 
-The copy does not update itself. After you upgrade ralphex, copy the script again. An older copy lacks the `merge-base` command, so an interrupted review cannot resume: ralphex then logs `previous review session not resumed: base commit unknown` and starts a new session.
+The copy does not update itself. After you upgrade ralphex, copy the script again. An older copy lacks the `merge-base` command, so an interrupted review cannot resume: ralphex then logs `previous review session not resumed: base commit unknown` and starts a new session. The missing `merge-base` also stops finished-phase skipping, because every phase after `task` needs a base commit, so those phases run again after a restart.
 
 ### 2. Configure ralphex
 
