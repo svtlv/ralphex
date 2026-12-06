@@ -138,14 +138,14 @@ A restarted run of the same plan, mode, branch and executor must not repeat the 
 
 ### Task 7: Verify acceptance criteria
 
-- [ ] run full test suite: `make test`
-- [ ] run linter: `make lint`
-- [ ] run `make fmt` and confirm no diff
-- [ ] cross-compile check: `GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] verify test coverage of the new files is 80% or higher
-- [ ] confirm the four "done when" cases of Story 7 each have a passing test: restart during the external review, restart after a plan edit or on another branch, all-ticked plan with no task session, completed run then new run
-- [ ] confirm that tests (f), (j), (k), (l), (m) and (n) of Task 4 and the planless restart cases pass
-- [ ] confirm that test (i) of Task 4 (restart in the pre-external review loop resumes the recorded session) passes, and that its control case shows the record deleted when no phases store is wired
+- [x] run full test suite: `make test` (done: every package passes, total coverage 90.8%)
+- [x] run linter: `make lint` (done: 0 issues)
+- [x] run `make fmt` and confirm no diff (done: `gofmt -s` leaves no diff; `goimports` is not installed on this machine, so `make fmt` stops at that step; the import blocks of the new files were checked by hand)
+- [x] cross-compile check: `GOOS=windows GOARCH=amd64 go build ./...` (done: builds)
+- [x] verify test coverage of the new files is 80% or higher (done: `pkg/session/phases.go` and `pkg/processor/phase/finished.go` have every function at 84.6% or higher)
+- [x] confirm the four "done when" cases of Story 7 each have a passing test: restart during the external review (`TestRunner_Restart_SkipsFinishedPhases`), restart after a plan edit or on another branch (`TestRunner_Restart_ChangedStateRunsEveryPhase`), all-ticked plan with no task session (`TestTaskPhase_Run_NoUncompletedTasksStartsNoSession`, `TestRunner_RunTasksOnly_AllTasksTicked_StartsNoSession`), completed run then new run (`TestRunner_Restart_CompletedRunThenNewRunRunsEveryPhase`)
+- [x] confirm that tests (f), (j), (k), (l), (m) and (n) of Task 4 and the planless restart cases pass (done: `TestRunner_Restart_CompletedRunThenNewRunRunsEveryPhase`, `_ManualBreakInExternalReviewIsUnfinished`, `_FinalizeRecording`, `_ReviewRangeAndToolChanges`, `_FailingStoreStopsTheRun`, `_SameBasenamePlansDoNotSkipEachOther` and `_Modes` with the review-only and codex-only planless cases)
+- [x] confirm that test (i) of Task 4 (restart in the pre-external review loop resumes the recorded session) passes, and that its control case shows the record deleted when no phases store is wired (done: `TestRunner_Restart_InterruptedReviewLoopResumesRecordedSession`, both subtests pass)
 
 ## Post-Completion
 
