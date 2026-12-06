@@ -58,13 +58,13 @@ Settled decisions (this Overview is the record; the design file is not edited by
 - Modify: `pkg/processor/phase/task.go`, `pkg/processor/phase/task_test.go` (`newTestRunner`)
 - Modify: `pkg/processor/runner.go`, `pkg/processor/runner_test.go`
 
-- [ ] add `resumeTaskPrompt` in `task.go`: the previous session of this task was interrupted; continue the same task where you stopped; the plan file may already show boxes you ticked, so read it again; do not repeat finished work; follow the completion rules of the original instructions exactly (tick a box only when its work is done, commit as instructed, send a signal only where those instructions require one). It must not demand a signal by itself.
-- [ ] add `TaskPhase.sessionTimeout()` in `task.go`: the configured per-session timeout, 0 when `AppConfig` is nil (same reading as `ReviewPhase.sessionTimeout`, duplicated on purpose)
-- [ ] add `TaskPhase.afterTimeout(round, roundHead)` in `task.go`: HEAD moved or unknown means `Done` and return nil; otherwise `noteTimedOut` and return the round (same rule as `ReviewPhase.afterTimeout`, duplicated on purpose)
-- [ ] add `Git *GitState` to `TaskPhaseOpts` and `TaskPhase`; pass `Git: git` in `processor.NewWithExecutors` (`pkg/processor/runner.go`), where the shared `git := phase.NewGitState(deps, log)` already exists and the task phase already gets `Deps`; pass it in `newTestRunner` too. Do not edit `createRunner`: it belongs to the CLI package and applies the setters after construction
-- [ ] write tests in `task_test.go`: `sessionTimeout()` with and without `AppConfig`; `afterTimeout` for moved, unknown and unchanged HEAD
-- [ ] write a reflection test in `pkg/processor/runner_test.go`, modeled on `TestNewWithExecutors_PassesDepsAndLocatorToReviewPhase`: the task phase from `NewWithExecutors` shares the runner `deps` pointer, gets the plan locator and a non-nil `git` field
-- [ ] run project test suite - must pass before task 3
+- [x] add `resumeTaskPrompt` in `task.go`: the previous session of this task was interrupted; continue the same task where you stopped; the plan file may already show boxes you ticked, so read it again; do not repeat finished work; follow the completion rules of the original instructions exactly (tick a box only when its work is done, commit as instructed, send a signal only where those instructions require one). It must not demand a signal by itself.
+- [x] add `TaskPhase.sessionTimeout()` in `task.go`: the configured per-session timeout, 0 when `AppConfig` is nil (same reading as `ReviewPhase.sessionTimeout`, duplicated on purpose)
+- [x] add `TaskPhase.afterTimeout(round, roundHead)` in `task.go`: HEAD moved or unknown means `Done` and return nil; otherwise `noteTimedOut` and return the round (same rule as `ReviewPhase.afterTimeout`, duplicated on purpose)
+- [x] add `Git *GitState` to `TaskPhaseOpts` and `TaskPhase`; pass `Git: git` in `processor.NewWithExecutors` (`pkg/processor/runner.go`), where the shared `git := phase.NewGitState(deps, log)` already exists and the task phase already gets `Deps`; pass it in `newTestRunner` too. Do not edit `createRunner`: it belongs to the CLI package and applies the setters after construction
+- [x] write tests in `task_test.go`: `sessionTimeout()` with and without `AppConfig`; `afterTimeout` for moved, unknown and unchanged HEAD
+- [x] write a reflection test in `pkg/processor/runner_test.go`, modeled on `TestNewWithExecutors_PassesDepsAndLocatorToReviewPhase`: the task phase from `NewWithExecutors` shares the runner `deps` pointer, gets the plan locator and a non-nil `git` field
+- [x] run project test suite - must pass before task 3
 
 ### Task 3: Run each task iteration through sessionRound
 

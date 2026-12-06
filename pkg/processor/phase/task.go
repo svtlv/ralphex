@@ -11,6 +11,16 @@ import (
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
+// resumeTaskPrompt is sent instead of the full task prompt when an interrupted task resumes its
+// session. it must not demand a signal on its own: the task prompt sends a completion signal only
+// when no unchecked box is left, so completion rules stay with the original instructions that the
+// resumed session already holds.
+const resumeTaskPrompt = `Your previous session for this task was interrupted before it finished.
+Continue the same task where you stopped. The plan file may already show boxes you ticked, so read it again.
+Do not repeat work that is already finished.
+Finish the task by following the completion rules of the original instructions exactly:
+tick a box only when its work is done, commit as instructed, and emit a signal only where those instructions require one.`
+
 // TaskPhase executes plan tasks until completion.
 type TaskPhase struct {
 	cfg            Config
@@ -21,6 +31,7 @@ type TaskPhase struct {
 	locator        Locator
 	deps           *Deps
 	breaks         *BreakController
+	git            *GitState
 	iterationDelay time.Duration
 	retryCount     int
 }
@@ -35,6 +46,7 @@ type TaskPhaseOpts struct {
 	Locator        Locator
 	Deps           *Deps
 	Breaks         *BreakController
+	Git            *GitState
 	IterationDelay time.Duration
 	RetryCount     int
 }
@@ -47,7 +59,7 @@ func NewTaskPhase(opts TaskPhaseOpts) *TaskPhase {
 	}
 	return &TaskPhase{
 		cfg: opts.Cfg, log: opts.Log, exec: opts.Exec, policy: opts.Policy,
-		prompts: opts.Prompts, locator: opts.Locator, deps: opts.Deps, breaks: breaks,
+		prompts: opts.Prompts, locator: opts.Locator, deps: opts.Deps, breaks: breaks, git: opts.Git,
 		iterationDelay: opts.IterationDelay, retryCount: opts.RetryCount,
 	}
 }
@@ -131,6 +143,31 @@ func (p *TaskPhase) Run(ctx context.Context) error {
 	}
 
 	return fmt.Errorf("max iterations (%d) reached without completion", p.cfg.MaxIterations)
+}
+
+// afterTimeout handles the round of a timed-out iteration and returns the round the retry uses. the
+// timed-out round may already have ended with a commit: HEAD moved or unknown means it cannot be proven
+// unfinished, so it is dropped and the retry starts a new session. otherwise the round is kept.
+func (p *TaskPhase) afterTimeout(round *sessionRound, roundHead string) *sessionRound {
+	if headAfter := p.headHash(); roundHead == "" || headAfter == "" || headAfter != roundHead {
+		round.Done()
+		return nil
+	}
+	round.noteTimedOut()
+	return round
+}
+
+func (p *TaskPhase) headHash() string {
+	return p.git.headHash()
+}
+
+// sessionTimeout returns the configured per-session timeout, 0 when none applies.
+// the task phase always runs claude or codex, so the policy's executor gating always holds.
+func (p *TaskPhase) sessionTimeout() time.Duration {
+	if p.cfg.AppConfig == nil {
+		return 0
+	}
+	return p.cfg.AppConfig.SessionTimeout
 }
 
 // ValidatePlanHasTasks rejects plan files without executable task sections.

@@ -315,6 +315,66 @@ func TestTaskPhase_Run_TimeoutBacksOffThenContinues(t *testing.T) {
 	assert.Equal(t, []time.Duration{retryBackoff}, policy.sleepCalls, "timeout retry waits the backoff once")
 }
 
+func TestTaskPhase_SessionTimeout(t *testing.T) {
+	appCfg := testAppConfig(t)
+	appCfg.SessionTimeout = 3 * time.Minute
+	planFile := writeTaskPhasePlan(t, "# Plan\n### Task 1: first\n- [ ] todo")
+	phase := taskPhaseFromRunner(t, taskPhaseTestOpts{
+		cfg: Config{MaxIterations: 5, AppConfig: appCfg}, planFile: planFile, exec: newTaskPhaseMockExecutor(nil),
+	})
+
+	t.Run("configured timeout", func(t *testing.T) {
+		assert.Equal(t, 3*time.Minute, phase.sessionTimeout())
+	})
+
+	t.Run("no app config", func(t *testing.T) {
+		phase.cfg.AppConfig = nil
+		assert.Zero(t, phase.sessionTimeout())
+	})
+}
+
+func TestTaskPhase_AfterTimeout(t *testing.T) {
+	tests := []struct {
+		name        string
+		roundHead   string
+		headNow     *gitCheckerMock // nil: no git checker wired
+		wantKept    bool
+		wantTimeout bool // the kept round marks the session as timed out once
+	}{
+		{name: "unchanged head keeps the round", roundHead: testHeadA, headNow: headSequence(testHeadA), wantKept: true, wantTimeout: true},
+		{name: "moved head drops the round", roundHead: testHeadA, headNow: headSequence(testHeadB)},
+		{name: "unknown head now drops the round", roundHead: testHeadA, headNow: nil},
+		{name: "unknown head at round start drops the round", roundHead: "", headNow: headSequence(testHeadA)},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			planFile := writeTaskPhasePlan(t, "# Plan\n### Task 1: first\n- [ ] todo")
+			sessions, _ := scriptedSessions(t, true, []string{"id-1"}, executor.Result{})
+			phase := taskPhaseFromRunner(t, taskPhaseTestOpts{cfg: Config{MaxIterations: 5}, planFile: planFile, exec: sessions})
+			if tc.headNow != nil {
+				phase.git.deps.Git = tc.headNow
+			}
+			round := newSessionRound(t.Context(), sessions, 0, resumeTaskPrompt, phase.log, status.PhaseTask)
+			round.Run(t.Context(), "full prompt") // gives the round a session id
+
+			got := phase.afterTimeout(round, tc.roundHead)
+
+			if !tc.wantKept {
+				assert.Nil(t, got)
+				return
+			}
+			require.Same(t, round, got)
+			assert.Equal(t, tc.wantTimeout, got.timedOut)
+			assert.Equal(t, "id-1", got.id, "the first timeout keeps the session for a resume")
+		})
+	}
+}
+
+func TestResumeTaskPrompt_DoesNotDemandSignal(t *testing.T) {
+	assert.NotContains(t, resumeTaskPrompt, "<<<RALPHEX:")
+	assert.Contains(t, resumeTaskPrompt, "read it again", "the plan file may show boxes the session already ticked")
+}
+
 func writeTaskPhasePlan(t *testing.T, content string) string {
 	t.Helper()
 	planFile := filepath.Join(t.TempDir(), "plan.md")
@@ -387,7 +447,7 @@ func newTestRunner(opts testRunnerOpts) *Runner {
 
 	task := NewTaskPhase(TaskPhaseOpts{
 		Cfg: opts.cfg, Log: opts.log, Exec: opts.execs.Task, Policy: policy, Prompts: prompts,
-		Locator: locator, Deps: deps, Breaks: breaks, IterationDelay: iterDelay, RetryCount: retryCount,
+		Locator: locator, Deps: deps, Breaks: breaks, Git: git, IterationDelay: iterDelay, RetryCount: retryCount,
 	})
 	reviewPhase := NewReviewPhase(ReviewPhaseOpts{
 		Cfg: opts.cfg, Log: opts.log, Exec: review, Policy: policy, Prompts: prompts,

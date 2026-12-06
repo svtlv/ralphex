@@ -1174,6 +1174,36 @@ func TestNewWithExecutors_PassesDepsAndLocatorToReviewPhase(t *testing.T) {
 	assert.Equal(t, reflect.TypeOf(newPlanLocator(cfg)), locatorField.Elem().Type())
 }
 
+func TestNewWithExecutors_PassesDepsLocatorAndGitToTaskPhase(t *testing.T) {
+	cfg := Config{Mode: ModeTasksOnly, PlanFile: "docs/plans/p.md", MaxIterations: 5, AppConfig: testAppConfig(t)}
+	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
+
+	task, ok := r.phases.task.(*phase.TaskPhase)
+	require.True(t, ok, "task phase is %T", r.phases.task)
+	fields := reflect.ValueOf(task).Elem()
+
+	depsField := fields.FieldByName("deps")
+	require.True(t, depsField.IsValid())
+	assert.Equal(t, reflect.ValueOf(r.deps).Pointer(), depsField.Pointer(), "task phase must share the runner deps")
+
+	locatorField := fields.FieldByName("locator")
+	require.True(t, locatorField.IsValid())
+	require.False(t, locatorField.IsNil(), "task phase must get the plan locator")
+	assert.Equal(t, reflect.TypeOf(newPlanLocator(cfg)), locatorField.Elem().Type())
+
+	gitField := fields.FieldByName("git")
+	require.True(t, gitField.IsValid())
+	require.False(t, gitField.IsNil(), "task phase must get the git state reader")
+
+	// both phases read git through the one state built over the shared deps, so a checker set after
+	// construction (SetGitChecker) reaches the task phase too
+	review, ok := r.phases.review.(*phase.ReviewPhase)
+	require.True(t, ok, "review phase is %T", r.phases.review)
+	reviewGit := reflect.ValueOf(review).Elem().FieldByName("git")
+	require.True(t, reviewGit.IsValid())
+	assert.Equal(t, reviewGit.Pointer(), gitField.Pointer(), "task and review phases share one git state")
+}
+
 func TestToPhaseConfig_PassesBaseRef(t *testing.T) {
 	tests := []struct {
 		name, defaultBranch, want string
