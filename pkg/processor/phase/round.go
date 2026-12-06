@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/svtlv/ralphex/pkg/executor"
+	"github.com/svtlv/ralphex/pkg/plan"
 	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
@@ -57,15 +58,37 @@ func (rs *roundStore) base() string {
 	return rs.baseCommit()
 }
 
+// roundStoreSettings holds the choices that roundStoreOption values make for newRoundStore.
+type roundStoreSettings struct {
+	taskIdentity bool
+}
+
+// roundStoreOption changes how newRoundStore builds the identity of a step.
+type roundStoreOption func(*roundStoreSettings)
+
+// withTaskIdentity gives the store the identity of a task step. a task session ticks the checkboxes of
+// the plan itself, so its plan hash ignores the tick state (see taskPlanHash): a raw hash taken when
+// the session started would never match again after the first tick. a task session also reads no
+// review range, so the record keeps no base ref and no base commit. a VCS wrapper without merge-base
+// would otherwise make every restart read "base commit unknown" and never resume.
+func withTaskIdentity() roundStoreOption {
+	return func(s *roundStoreSettings) { s.taskIdentity = true }
+}
+
 // newRoundStore builds the roundStore of one phase step. it returns nil, which keeps persistence
 // off, when the shared deps, the session store or the branch reader is missing. the deps are late
 // bound, so a phase calls this each time it creates a round, after the runner setters ran.
 // the plan hash is read from the plan file at the path the locator reports (an empty path gives an
 // empty hash, a locator that is nil means no plan), and the branch comes from the branch reader.
 // both are read on every fingerprint call, so a change between two sessions is seen.
-func newRoundStore(cfg Config, deps *Deps, locator Locator, step string) *roundStore {
+// without options it builds the identity of a review step: raw plan bytes and the review base.
+func newRoundStore(cfg Config, deps *Deps, locator Locator, step string, opts ...roundStoreOption) *roundStore {
 	if deps == nil || deps.Sessions == nil || deps.Branch == nil {
 		return nil
+	}
+	var settings roundStoreSettings
+	for _, opt := range opts {
+		opt(&settings)
 	}
 	planPath := func() string {
 		if locator == nil {
@@ -82,23 +105,27 @@ func newRoundStore(cfg Config, deps *Deps, locator Locator, step string) *roundS
 			command = cfg.AppConfig.CodexCommand
 		}
 	}
+	hashPlan, baseRef := planFileHash, cfg.BaseRef
+	if settings.taskIdentity {
+		hashPlan, baseRef = taskPlanHash, ""
+	}
 	return &roundStore{
 		store: deps.Sessions, step: step, executor: execName,
-		command: session.CommandName(command, execName), planFile: planPath(), baseRef: cfg.BaseRef,
+		command: session.CommandName(command, execName), planFile: planPath(), baseRef: baseRef,
 		baseCommit: func() string {
-			if cfg.BaseRef == "" {
+			if baseRef == "" {
 				return ""
 			}
 			// an unreadable merge base (a VCS wrapper without merge-base, a missing ref) gives "",
 			// which never matches a record that holds a value, so such a record is not resumed
-			base, err := branches.MergeBase(cfg.BaseRef)
+			base, err := branches.MergeBase(baseRef)
 			if err != nil {
 				return ""
 			}
 			return base
 		},
 		fingerprint: func() (string, string, error) {
-			hash, err := planFileHash(planPath())
+			hash, err := hashPlan(planPath())
 			if err != nil {
 				return "", "", err
 			}
@@ -115,12 +142,28 @@ func newRoundStore(cfg Config, deps *Deps, locator Locator, step string) *roundS
 // because a run without a plan file has nothing to hash. a configured path that cannot be read is
 // an error, so that an unreadable plan never looks like "no plan".
 func planFileHash(path string) (string, error) {
+	return hashPlanContent(path, nil)
+}
+
+// taskPlanHash is planFileHash with the checkbox state ignored: every [x] reads as [ ] before the
+// hash is taken (plan.NormalizeCheckboxes). any other change of the plan text changes the hash. the
+// task step uses it for the session record and for the in-memory guard of a retry, so both checks
+// read the plan the same way.
+func taskPlanHash(path string) (string, error) {
+	return hashPlanContent(path, plan.NormalizeCheckboxes)
+}
+
+// hashPlanContent hashes the plan file after transform, when there is one.
+func hashPlanContent(path string, transform func([]byte) []byte) (string, error) {
 	if path == "" {
 		return "", nil
 	}
 	data, err := os.ReadFile(path) //nolint:gosec // plan path comes from the user's own selection
 	if err != nil {
 		return "", fmt.Errorf("read plan file: %w", err)
+	}
+	if transform != nil {
+		data = transform(data)
 	}
 	sum := sha256.Sum256(data)
 	return "sha256:" + hex.EncodeToString(sum[:]), nil
@@ -182,8 +225,6 @@ type sessionRound struct {
 // prompt a resumed session receives, and log and phaseName name the phase in progress lines.
 // an executor that is not a SessionExecutor, or whose CanResume is false, gets the current
 // behavior: every Run is a plain exec.Run with the full prompt, and nothing is persisted.
-//
-//nolint:unparam // only the review phase calls this today, the other phases pass their own values in later stories
 func newSessionRound(parent context.Context, exec Executor, sessionTimeout time.Duration, resumePrompt string,
 	log Logger, phaseName status.Phase, opts ...roundOption) *sessionRound {
 	r := &sessionRound{
@@ -240,7 +281,7 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 		// id would stay on disk. the same line covers a restart resume and an in-process resume.
 		r.clearRecord()
 		r.logf("previous %s session no longer exists, starting a new session", r.phaseName)
-		fbCtx, cancel := r.fallbackContext()
+		fbCtx, cancel := r.fallbackContext(ctx)
 		defer cancel()
 		if r.head != nil {
 			// HEAD may have moved while the resume failed. the fallback session starts at the
@@ -248,9 +289,10 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 			r.startHead = r.head()
 		}
 		fb := r.runNew(fbCtx, prompt)
-		// tell the retry policy that this result ran under its own timeout, not the one it set up
+		// tell the retry policy that this result ran under its own timeout, not the one it set up.
+		// only the fallback's own deadline is a timeout: a break or an abort cancels it instead
 		fb.Fallback = true
-		fb.FallbackTimedOut = fbCtx.Err() != nil && r.parent.Err() == nil
+		fb.FallbackTimedOut = errors.Is(fbCtx.Err(), context.DeadlineExceeded) && r.parent.Err() == nil
 		return fb
 	}
 	if result.SessionID != "" {
@@ -357,12 +399,28 @@ func (r *sessionRound) shouldFallBack(ctx context.Context, result executor.Resul
 
 // fallbackContext returns the context for the fallback session. it derives from the phase
 // context, so a user abort still cancels it, and carries a new full session timeout instead of
-// what is left of the failed resume.
-func (r *sessionRound) fallbackContext() (context.Context, context.CancelFunc) {
+// what is left of the failed resume. callCtx is the context of the Run call that started the
+// fallback: a cancel of callCtx (a Ctrl+\ break cancels the iteration context, not the phase
+// context) also stops the fallback. an expired callCtx does not: that is the deadline of the
+// earlier session, which the fresh fallback timeout deliberately replaces. the returned cancel
+// function releases both the timer and the watcher of callCtx.
+func (r *sessionRound) fallbackContext(callCtx context.Context) (context.Context, context.CancelFunc) {
+	var fbCtx context.Context
+	var cancel context.CancelFunc
 	if r.sessionTimeout <= 0 {
-		return context.WithCancel(r.parent)
+		fbCtx, cancel = context.WithCancel(r.parent)
+	} else {
+		fbCtx, cancel = context.WithTimeout(r.parent, r.sessionTimeout)
 	}
-	return context.WithTimeout(r.parent, r.sessionTimeout)
+	stop := context.AfterFunc(callCtx, func() {
+		if errors.Is(callCtx.Err(), context.Canceled) {
+			cancel()
+		}
+	})
+	return fbCtx, func() {
+		stop()
+		cancel()
+	}
 }
 
 // Done tells the round that its step finished: the record is deleted and the round forgets its

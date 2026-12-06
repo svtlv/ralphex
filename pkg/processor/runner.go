@@ -226,7 +226,7 @@ func NewWithExecutors(cfg Config, log Logger, execs Executors, holder *status.Ph
 	git := phase.NewGitState(deps, log)
 	taskPhase := phase.NewTaskPhase(phase.TaskPhaseOpts{
 		Cfg: phaseCfg, Log: log, Exec: execs.Task, Policy: policy, Prompts: prompts,
-		Locator: locator, Deps: deps, Breaks: breaks, IterationDelay: iterDelay, RetryCount: retryCount,
+		Locator: locator, Deps: deps, Breaks: breaks, Git: git, IterationDelay: iterDelay, RetryCount: retryCount,
 	})
 	reviewPhase := phase.NewReviewPhase(phase.ReviewPhaseOpts{
 		Cfg: phaseCfg, Log: log, Exec: review, Policy: policy, Prompts: prompts,

@@ -55,7 +55,20 @@ var (
 	// reach scanners which do not strip it). used to avoid treating an inner
 	// opener-with-info-string (e.g. ```go) as closing an outer fence.
 	fenceClosePattern = regexp.MustCompile(`^([ \t]*)(` + "`" + `{3,}|~{3,})[ \t]*\r?$`)
+	// checkedBoxPattern matches the start of a checked list checkbox line and captures the part before the
+	// box. it is checkboxPattern applied to every line of a whole file: [^\S\r\n] is a space or tab (the
+	// whitespace of \s without line breaks), so a match never spans two lines.
+	checkedBoxPattern = regexp.MustCompile(`(?m)^([^\S\r\n]*-[^\S\r\n]+)\[[xX]\]`)
 )
+
+// NormalizeCheckboxes returns a copy of plan content in which every checked list checkbox ([x] or [X])
+// reads as unchecked ([ ]). nothing else changes, so two plan texts that differ only in tick state give
+// the same output and any other edit gives a different one. fenced code blocks are not tracked: a
+// checkbox inside a fence is rewritten too, which is harmless for the intended use, a content hash that
+// must survive the task session ticking its own boxes.
+func NormalizeCheckboxes(content []byte) []byte {
+	return checkedBoxPattern.ReplaceAll(content, []byte("${1}[ ]"))
+}
 
 // ParsePlan parses plan markdown content into a structured Plan.
 func ParsePlan(content string) (*Plan, error) {
