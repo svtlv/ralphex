@@ -130,15 +130,14 @@ func (p *ReviewPhase) Loop(ctx context.Context, prefix string) error {
 			return nil
 		}
 
+		// a wrapper can exit 0 with no result after a SIGTERM, so a canceled phase context is not an
+		// ended round: Done would delete the record that the restart needs
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("review: %w", err)
+		}
+
 		if execResult.TimedOut {
-			// the timed-out round may already have ended with a commit. HEAD moved or unknown means
-			// the round cannot be proven unfinished, so drop it and let the retry start a new session.
-			if headAfter := p.headHash(); roundHead == "" || headAfter == "" || headAfter != roundHead {
-				round.Done()
-				round = nil
-			} else {
-				round.noteTimedOut()
-			}
+			round = p.afterTimeout(round, roundHead)
 			p.log.Print("session timed out, retrying review iteration after %s...", retryBackoff)
 			if err := p.policy.Sleep(ctx, retryBackoff); err != nil {
 				return fmt.Errorf("interrupted: %w", err)
@@ -168,6 +167,18 @@ func (p *ReviewPhase) Loop(ctx context.Context, prefix string) error {
 	}
 	p.log.Print("max %s review iterations reached, continuing...", execName)
 	return nil
+}
+
+// afterTimeout handles the round of a timed-out iteration and returns the round the retry uses. the
+// timed-out round may already have ended with a commit: HEAD moved or unknown means it cannot be proven
+// unfinished, so it is dropped and the retry starts a new session. otherwise the round is kept.
+func (p *ReviewPhase) afterTimeout(round *sessionRound, roundHead string) *sessionRound {
+	if headAfter := p.headHash(); roundHead == "" || headAfter == "" || headAfter != roundHead {
+		round.Done()
+		return nil
+	}
+	round.noteTimedOut()
+	return round
 }
 
 // newRound creates the session helper of one review round for the step key, wired to the phase's
@@ -216,6 +227,11 @@ func (p *ReviewPhase) run(ctx context.Context, prompt, phaseLabel string) error 
 	if result.Signal == SignalFailed {
 		round.Done()
 		return errors.New("review failed (FAILED signal received)")
+	}
+
+	// see Loop: a canceled phase context keeps the session record
+	if err := ctx.Err(); err != nil && !IsReviewDone(result.Signal) {
+		return fmt.Errorf("review: %w", err)
 	}
 
 	if execResult.TimedOut {

@@ -21,18 +21,20 @@ const testID = "6f1c2c1e-6a5b-4b77-9d0e-2f0c1d1b8a11"
 
 func testRecord() Record {
 	return Record{
-		Version:   Version,
-		Phase:     status.PhaseTask,
-		Step:      "task-3",
-		Executor:  "claude",
-		Command:   "agrouter",
-		SessionID: testID,
-		Started:   time.Date(2026, 12, 3, 14, 2, 11, 0, time.UTC),
-		PlanFile:  "docs/plans/20261203-cache.md",
-		PlanHash:  "sha256:9b1d",
-		Branch:    "cache",
-		Head:      "c6e65df0",
-		TimedOut:  true,
+		Version:    Version,
+		Phase:      status.PhaseTask,
+		Step:       "task-3",
+		Executor:   "claude",
+		Command:    "agrouter",
+		SessionID:  testID,
+		Started:    time.Date(2026, 12, 3, 14, 2, 11, 0, time.UTC),
+		PlanFile:   "docs/plans/20261203-cache.md",
+		PlanHash:   "sha256:9b1d",
+		Branch:     "cache",
+		BaseRef:    "main",
+		BaseCommit: "5e0a77b1",
+		Head:       "c6e65df0",
+		TimedOut:   true,
 	}
 }
 
@@ -91,6 +93,15 @@ func TestRecord_Mismatch(t *testing.T) {
 		{name: "plan hash appears", change: func(r *Record, _ *State) { r.PlanHash = "" }, want: "plan changed"},
 		{name: "branch", change: func(_ *Record, s *State) { s.Branch = "other" }, want: "branch changed"},
 		{name: "branch detached", change: func(_ *Record, s *State) { s.Branch = "" }, want: "branch changed"},
+		{name: "base ref", change: func(_ *Record, s *State) { s.BaseRef = "develop" }, want: "base ref changed"},
+		{name: "base ref appears", change: func(r *Record, _ *State) { r.BaseRef = "" }, want: "base ref changed"},
+		{name: "base commit", change: func(_ *Record, s *State) { s.BaseCommit = "9f2c0d44" }, want: "base commit changed"},
+		{name: "base commit appears", change: func(r *Record, _ *State) { r.BaseCommit = "" }, want: "base commit changed"},
+		{name: "empty base commit on both sides under a base ref", change: func(r *Record, s *State) { r.BaseCommit, s.BaseCommit = "", "" }, want: "base commit unknown"},
+		{name: "empty base commit and base ref on both sides", change: func(r *Record, s *State) {
+			r.BaseCommit, s.BaseCommit, r.BaseRef, s.BaseRef = "", "", "", ""
+		}, want: ""},
+		{name: "empty base ref on both sides", change: func(r *Record, s *State) { r.BaseRef, s.BaseRef = "", "" }, want: ""},
 		{name: "head", change: func(_ *Record, s *State) { s.Head = "810c0ff0" }, want: "HEAD changed"},
 		{name: "empty plan hash on both sides", change: func(r *Record, s *State) { r.PlanHash, s.PlanHash = "", "" }, want: ""},
 		{name: "empty branch on both sides", change: func(r *Record, s *State) { r.Branch, s.Branch = "", "" }, want: ""},
@@ -107,7 +118,7 @@ func TestRecord_Mismatch(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			rec := testRecord()
 			state := State{Phase: rec.Phase, Step: rec.Step, Executor: rec.Executor, Command: rec.Command,
-				PlanHash: rec.PlanHash, Branch: rec.Branch, Head: rec.Head}
+				PlanHash: rec.PlanHash, Branch: rec.Branch, BaseRef: rec.BaseRef, BaseCommit: rec.BaseCommit, Head: rec.Head}
 			tc.change(&rec, &state)
 			assert.Equal(t, tc.want, rec.Mismatch(state))
 		})
@@ -137,7 +148,7 @@ func TestRecord_MismatchAfterRoundTrip(t *testing.T) {
 			require.True(t, ok)
 
 			state := State{Phase: rec.Phase, Step: rec.Step, Executor: rec.Executor, Command: tc.cmd,
-				PlanHash: rec.PlanHash, Branch: tc.branch, Head: rec.Head}
+				PlanHash: rec.PlanHash, Branch: tc.branch, BaseRef: rec.BaseRef, BaseCommit: rec.BaseCommit, Head: rec.Head}
 			assert.Empty(t, got.Mismatch(state))
 
 			assert.Equal(t, tc.branch, got.Branch)
@@ -160,7 +171,7 @@ func TestRecord_MismatchDistinctInvalidNames(t *testing.T) {
 	require.True(t, ok)
 
 	state := State{Phase: rec.Phase, Step: rec.Step, Executor: rec.Executor, Command: rec.Command,
-		PlanHash: rec.PlanHash, Branch: "topic-\xfe", Head: rec.Head}
+		PlanHash: rec.PlanHash, Branch: "topic-\xfe", BaseRef: rec.BaseRef, BaseCommit: rec.BaseCommit, Head: rec.Head}
 	assert.Empty(t, got.Mismatch(state))
 	state.Branch = "topic-\xff"
 	assert.Equal(t, "branch changed", got.Mismatch(state))
@@ -249,7 +260,7 @@ func TestStore_WriteRead(t *testing.T) {
 		require.NoError(t, err)
 		assert.JSONEq(t, `{"version":1,"phase":"task","step":"task-3","executor":"claude","command":"agrouter",
 			"session_id":"6f1c2c1e-6a5b-4b77-9d0e-2f0c1d1b8a11","started":"2026-12-03T14:02:11Z",
-			"plan_file":"docs/plans/20261203-cache.md","plan_hash":"sha256:9b1d","branch":"cache",
+			"plan_file":"docs/plans/20261203-cache.md","plan_hash":"sha256:9b1d","branch":"cache","base_ref":"main","base_commit":"5e0a77b1",
 			"head":"c6e65df0","timed_out":true}`, string(data))
 	})
 

@@ -58,6 +58,15 @@ func (c Config) isCodexExecutor() bool {
 	return c.AppConfig != nil && c.AppConfig.Executor == config.ExecutorCodex
 }
 
+// baseRef returns the review base of the diff: DefaultBranch, or "master" when it is empty.
+// the prompts and the session resume check both read it, so they always see the same range.
+func (c Config) baseRef() string {
+	if c.DefaultBranch == "" {
+		return "master"
+	}
+	return c.DefaultBranch
+}
+
 func toPhaseConfig(c Config) phase.Config {
 	return phase.Config{
 		PlanDescription:       c.PlanDescription,
@@ -67,6 +76,7 @@ func toPhaseConfig(c Config) phase.Config {
 		CodexEnabled:          c.CodexEnabled,
 		ExternalReviewToolSet: c.ExternalReviewToolSet,
 		FinalizeEnabled:       c.FinalizeEnabled,
+		BaseRef:               c.baseRef(),
 		AppConfig:             c.AppConfig,
 	}
 }

@@ -41,6 +41,7 @@ type Config struct {
 	CodexEnabled          bool
 	ExternalReviewToolSet bool
 	FinalizeEnabled       bool
+	BaseRef               string // review base of the diff, matched by a session record
 	AppConfig             *config.Config
 }
 
@@ -98,10 +99,12 @@ type SessionStore interface {
 	Clear() error
 }
 
-// BranchReader reports the current branch. the session round compares it with the branch of a
-// stored session record. *git.Service satisfies it.
+// BranchReader reports the current branch and the start of the review range. the session round
+// compares them with the values of a stored session record. *git.Service satisfies it.
 type BranchReader interface {
 	CurrentBranch() (string, error)
+	// MergeBase returns the commit where HEAD and ref diverge, the start of the `ref...HEAD` diff.
+	MergeBase(ref string) (string, error)
 }
 
 // Logger records plain phase progress messages.

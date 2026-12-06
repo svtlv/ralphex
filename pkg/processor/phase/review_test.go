@@ -515,6 +515,18 @@ type reviewWorld struct {
 	appCfg   *config.Config
 	sessions SessionStore // the store the phases get: the real one, unless a test swaps it
 	noGit    bool         // the phases get no git checker, so HEAD is unknown
+	baseRef  string       // review base of the phases (--base-ref)
+}
+
+// worldBranches is the BranchReader of a reviewWorld: it reads the branch and the merge base of the world.
+type worldBranches struct{ w *reviewWorld }
+
+func (b worldBranches) CurrentBranch() (string, error) { return b.w.branch, nil }
+func (b worldBranches) MergeBase(string) (string, error) {
+	if b.w.base == "" {
+		return "", errors.New("no merge base")
+	}
+	return b.w.base, nil
 }
 
 func newReviewWorld(t *testing.T) *reviewWorld {
@@ -523,6 +535,7 @@ func newReviewWorld(t *testing.T) *reviewWorld {
 		roundWorld: newRoundWorld(t),
 		planPath:   filepath.Join(t.TempDir(), "plan.md"),
 		appCfg:     testAppConfig(t),
+		baseRef:    "main",
 	}
 	require.NoError(t, os.WriteFile(w.planPath, []byte("# plan\n"), 0o600))
 	w.sessions = w.store
@@ -534,13 +547,13 @@ func newReviewWorld(t *testing.T) *reviewWorld {
 func (w *reviewWorld) phase(exec Executor, log *mockLogger) *ReviewPhase {
 	deps := &Deps{
 		Sessions: w.sessions,
-		Branch:   branchFunc(func() (string, error) { return w.branch, nil }),
+		Branch:   worldBranches{w: w},
 	}
 	if !w.noGit {
 		deps.Git = &gitCheckerMock{HeadHashFunc: func() (string, error) { return w.head, nil }}
 	}
 	return NewReviewPhase(ReviewPhaseOpts{
-		Cfg: Config{MaxIterations: 30, AppConfig: w.appCfg}, Log: log, Exec: exec,
+		Cfg: Config{MaxIterations: 30, BaseRef: w.baseRef, AppConfig: w.appCfg}, Log: log, Exec: exec,
 		Policy: newScriptedTestPolicy(log), Prompts: testPrompts{},
 		Git: NewGitState(deps, log), PhaseHolder: &status.PhaseHolder{}, Deps: deps, Locator: testLocator{path: w.planPath},
 	})
@@ -571,20 +584,26 @@ func (w *reviewWorld) abortedLoop(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
 	sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{})
-	run := sessions.RunSessionFunc
-	sessions.RunSessionFunc = func(c context.Context, prompt string, spec executor.SessionSpec) executor.Result {
-		res := run(c, prompt, spec)
-		cancel() // the abort arrives while the session runs, so the backoff sleep is interrupted
-		return res
-	}
 	log := newMockLogger("")
 	phase := w.phase(sessions, log)
-	phase.policy = newScriptedTestPolicy(log, ExecutionResult{TimedOut: true})
+	// the phase context is alive while the session times out, and the abort arrives during the backoff sleep
+	phase.policy = &abortingSleepPolicy{testPolicy: newScriptedTestPolicy(log, ExecutionResult{TimedOut: true}), cancel: cancel}
 
 	require.ErrorContains(t, phase.Loop(ctx, ""), "interrupted")
 	rec := w.record(t)
 	require.Equal(t, idA, rec.SessionID)
 	require.True(t, rec.TimedOut)
+}
+
+// abortingSleepPolicy cancels the phase context when the phase sleeps, like a user abort during the backoff.
+type abortingSleepPolicy struct {
+	*testPolicy
+	cancel context.CancelFunc
+}
+
+func (p *abortingSleepPolicy) Sleep(ctx context.Context, d time.Duration) error {
+	p.cancel()
+	return p.testPolicy.Sleep(ctx, d)
 }
 
 // reviewPass is one place where the review phase runs a round, with its interrupted state.
@@ -656,6 +675,31 @@ func TestReviewPhase_RestartResumesInterruptedSession(t *testing.T) {
 	}
 }
 
+// a wrapper can exit 0 with an empty result after the phase context was canceled (SIGTERM). that is
+// not an ended round, so the record stays for the restart.
+func TestReviewPhase_CanceledContextKeepsRecord(t *testing.T) {
+	for _, pass := range reviewPasses() {
+		t.Run(pass.name, func(t *testing.T) {
+			w := newReviewWorld(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+
+			sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{})
+			inner := sessions.RunSessionFunc
+			sessions.RunSessionFunc = func(c context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+				res := inner(c, prompt, spec)
+				cancel() // the user aborted while the session ran, the wrapper still exits 0
+				return res
+			}
+
+			err := pass.run(ctx, w.phase(sessions, newMockLogger("")))
+
+			require.ErrorIs(t, err, context.Canceled)
+			assert.Equal(t, idA, w.record(t).SessionID, "the record stays for the restart")
+		})
+	}
+}
+
 func TestReviewPhase_Loop_RestartResumesAfterAbortedBackoff(t *testing.T) {
 	w := newReviewWorld(t)
 	w.abortedLoop(t)
@@ -678,6 +722,8 @@ func TestReviewPhase_RestartMismatchStartsFresh(t *testing.T) {
 	}{
 		{name: "branch changed", change: func(_ *testing.T, w *reviewWorld) { w.branch = "other-branch" }, reason: "branch changed"},
 		{name: "HEAD changed", change: func(_ *testing.T, w *reviewWorld) { w.head = "head-2" }, reason: "HEAD changed"},
+		{name: "base commit changed", change: func(_ *testing.T, w *reviewWorld) { w.base = "base-2" }, reason: "base commit changed"},
+		{name: "base ref changed", change: func(_ *testing.T, w *reviewWorld) { w.baseRef = "develop" }, reason: "base ref changed"},
 		{
 			name: "plan changed",
 			change: func(t *testing.T, w *reviewWorld) {

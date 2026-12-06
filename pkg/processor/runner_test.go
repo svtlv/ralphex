@@ -1122,6 +1122,8 @@ type branchReaderFunc func() (string, error)
 
 func (f branchReaderFunc) CurrentBranch() (string, error) { return f() }
 
+func (f branchReaderFunc) MergeBase(string) (string, error) { return "base-1", nil }
+
 func TestRunner_SetBranchReader_StoresInDeps(t *testing.T) {
 	cfg := Config{Mode: ModeReview, MaxIterations: 5, AppConfig: testAppConfig(t)}
 	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
@@ -1170,6 +1172,23 @@ func TestNewWithExecutors_PassesDepsAndLocatorToReviewPhase(t *testing.T) {
 	require.True(t, locatorField.IsValid())
 	require.False(t, locatorField.IsNil(), "review phase must get the plan locator")
 	assert.Equal(t, reflect.TypeOf(newPlanLocator(cfg)), locatorField.Elem().Type())
+}
+
+func TestToPhaseConfig_PassesBaseRef(t *testing.T) {
+	tests := []struct {
+		name, defaultBranch, want string
+	}{
+		{name: "explicit branch", defaultBranch: "develop", want: "develop"},
+		{name: "empty falls back to the prompt default", defaultBranch: "", want: "master"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Config{DefaultBranch: tc.defaultBranch}
+			assert.Equal(t, tc.want, toPhaseConfig(cfg).BaseRef)
+			// the review prompt must name the same ref the resume check uses
+			assert.Equal(t, toPhaseConfig(cfg).BaseRef, (&promptBuilder{cfg: cfg}).getDefaultBranch())
+		})
+	}
 }
 
 func TestRunner_SetPauseHandler_ReachesConcreteTaskPhase(t *testing.T) {

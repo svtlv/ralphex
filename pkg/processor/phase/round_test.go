@@ -666,21 +666,23 @@ type roundWorld struct {
 	plan   string // plan hash that the fingerprint returns
 	branch string
 	head   string
-	fpErr  error // when set, the fingerprint fails
+	base   string // merge base of the review range that the round reads
+	fpErr  error  // when set, the fingerprint fails
 }
 
 func newRoundWorld(t *testing.T) *roundWorld {
 	t.Helper()
 	return &roundWorld{
 		store: session.NewStore(filepath.Join(t.TempDir(), "progress-plan.txt")),
-		plan:  "sha256:plan-1", branch: "feature", head: "head-1",
+		plan:  "sha256:plan-1", branch: "feature", head: "head-1", base: "base-1",
 	}
 }
 
 // round builds a persistent review round on the world. tweak, when set, changes the round before it runs.
 func (w *roundWorld) round(exec Executor, log Logger, tweak func(*sessionRound)) *sessionRound {
 	rs := &roundStore{
-		store: w.store, step: "first-pass", executor: "claude", command: "claude", planFile: "docs/plans/p.md",
+		store: w.store, step: "first-pass", executor: "claude", command: "claude", planFile: "docs/plans/p.md", baseRef: "main",
+		baseCommit: func() string { return w.base },
 		fingerprint: func() (string, string, error) {
 			if w.fpErr != nil {
 				return "", "", w.fpErr
@@ -769,6 +771,8 @@ func TestSessionRound_PersistWritesRecordOnStart(t *testing.T) {
 			assert.Equal(t, "docs/plans/p.md", rec.PlanFile)
 			assert.Equal(t, "sha256:plan-1", rec.PlanHash)
 			assert.Equal(t, "feature", rec.Branch)
+			assert.Equal(t, "main", rec.BaseRef)
+			assert.Equal(t, "base-1", rec.BaseCommit)
 			assert.Equal(t, "head-1", rec.Head)
 			assert.False(t, rec.TimedOut)
 			assert.False(t, rec.Started.Before(before.Truncate(time.Second)), "started is the time of the session start")
@@ -838,6 +842,9 @@ func TestSessionRound_MismatchDeletesRecordAndStartsFresh(t *testing.T) {
 		{name: "command", tweak: func(r *sessionRound) { r.rs.command = "agrouter" }, reason: "command changed"},
 		{name: "plan hash", world: func(w *roundWorld) { w.plan = "sha256:plan-2" }, reason: "plan changed"},
 		{name: "branch", world: func(w *roundWorld) { w.branch = "other" }, reason: "branch changed"},
+		{name: "base ref", tweak: func(r *sessionRound) { r.rs.baseRef = "develop" }, reason: "base ref changed"},
+		{name: "base commit", world: func(w *roundWorld) { w.base = "base-2" }, reason: "base commit changed"},
+		{name: "base commit unreadable", world: func(w *roundWorld) { w.base = "" }, reason: "base commit changed"},
 		{name: "HEAD", world: func(w *roundWorld) { w.head = "head-2" }, reason: "HEAD changed"},
 		{name: "unknown HEAD", world: func(w *roundWorld) { w.head = "" }, reason: "HEAD unknown"},
 	}
@@ -862,6 +869,31 @@ func TestSessionRound_MismatchDeletesRecordAndStartsFresh(t *testing.T) {
 			assert.Equal(t, idB, w.record(t).SessionID, "the old record is replaced by the new session")
 		})
 	}
+}
+
+// a commit made while the restart reads the record, the plan and the base does not leave a stale
+// HEAD that still matches: HEAD is read again last, and the new session starts at the newer value.
+func TestSessionRound_RestartRereadsHeadBeforeAcceptingMatch(t *testing.T) {
+	w := newRoundWorld(t)
+	w.interrupted(t)
+	mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{})
+	log := newMockLogger("")
+
+	reads := 0
+	w.round(mock, log, func(r *sessionRound) {
+		r.head = func() string {
+			reads++
+			if reads == 1 {
+				return w.head // the first read still sees the HEAD of the record
+			}
+			return "head-2" // a commit landed while the round read the plan and the base
+		}
+	}).Run(t.Context(), "full")
+
+	require.Len(t, *calls, 1)
+	assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[0].spec, "a new session starts")
+	assert.Equal(t, []string{"previous review session not resumed: HEAD changed"}, logLines(log))
+	assert.Equal(t, "head-2", w.record(t).Head, "the new session records the newer HEAD")
 }
 
 func TestSessionRound_CorruptRecordIsDiscarded(t *testing.T) {
@@ -1259,6 +1291,8 @@ type branchFunc func() (string, error)
 
 func (f branchFunc) CurrentBranch() (string, error) { return f() }
 
+func (f branchFunc) MergeBase(string) (string, error) { return "base-1", nil }
+
 // pathFunc adapts a function to Locator, so a test can change the plan path between calls.
 type pathFunc func() string
 
@@ -1380,6 +1414,48 @@ func TestNewRoundStore_BuildsIdentityAndFingerprint(t *testing.T) {
 			assert.Equal(t, tc.wantBranch, branch)
 		})
 	}
+}
+
+func TestNewRoundStore_KeepsBaseRef(t *testing.T) {
+	deps := &Deps{Sessions: &mocks.SessionStoreMock{}, Branch: branchFunc(func() (string, error) { return "feature", nil })}
+	rs := newRoundStore(Config{BaseRef: "develop"}, deps, testLocator{}, "first-pass")
+	require.NotNil(t, rs)
+	assert.Equal(t, "develop", rs.baseRef)
+}
+
+// baseBranches is a BranchReader whose merge base is scripted.
+type baseBranches struct {
+	branchFunc
+	base func(ref string) (string, error)
+}
+
+func (b baseBranches) MergeBase(ref string) (string, error) { return b.base(ref) }
+
+func TestNewRoundStore_BaseCommit(t *testing.T) {
+	newStore := func(baseRef string, base func(string) (string, error)) *roundStore {
+		deps := &Deps{
+			Sessions: &mocks.SessionStoreMock{},
+			Branch:   baseBranches{branchFunc: func() (string, error) { return "feature", nil }, base: base},
+		}
+		rs := newRoundStore(Config{BaseRef: baseRef}, deps, testLocator{}, "first-pass")
+		require.NotNil(t, rs)
+		return rs
+	}
+
+	t.Run("reads the merge base of the base ref", func(t *testing.T) {
+		var asked string
+		rs := newStore("develop", func(ref string) (string, error) { asked = ref; return "abc123", nil })
+		assert.Equal(t, "abc123", rs.base())
+		assert.Equal(t, "develop", asked)
+	})
+	t.Run("no base ref gives no base commit and no read", func(t *testing.T) {
+		rs := newStore("", func(string) (string, error) { t.Fatal("must not read"); return "", nil })
+		assert.Empty(t, rs.base())
+	})
+	t.Run("a failed read gives an empty value", func(t *testing.T) {
+		rs := newStore("develop", func(string) (string, error) { return "", errors.New("no merge base") })
+		assert.Empty(t, rs.base())
+	})
 }
 
 func TestNewRoundStore_FingerprintReadsAgainOnEveryCall(t *testing.T) {

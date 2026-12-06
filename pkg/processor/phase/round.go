@@ -37,11 +37,24 @@ type roundStore struct {
 	executor string // executor kind, "claude" or "codex"
 	command  string // command identity, see session.CommandName
 	planFile string // plan file path, stored for diagnosis and never matched
+	baseRef  string // review base of the diff: a session that read another range must not resume
+
+	// baseCommit returns the merge base of baseRef and HEAD ("" when unknown), the commit where the
+	// review range starts. the ref name alone is not enough: a ref that moved gives another range.
+	baseCommit func() string
 
 	// fingerprint returns the plan hash and the current branch. it returns an error when either one
 	// cannot be read: Record.Mismatch treats two empty values as a match, so an unreadable value must
 	// never reach the record or a comparison.
 	fingerprint func() (planHash, branch string, err error)
+}
+
+// base returns the merge base of the review range, "" when it is unknown or not wired.
+func (rs *roundStore) base() string {
+	if rs.baseCommit == nil {
+		return ""
+	}
+	return rs.baseCommit()
 }
 
 // newRoundStore builds the roundStore of one phase step. it returns nil, which keeps persistence
@@ -71,7 +84,19 @@ func newRoundStore(cfg Config, deps *Deps, locator Locator, step string) *roundS
 	}
 	return &roundStore{
 		store: deps.Sessions, step: step, executor: execName,
-		command: session.CommandName(command, execName), planFile: planPath(),
+		command: session.CommandName(command, execName), planFile: planPath(), baseRef: cfg.BaseRef,
+		baseCommit: func() string {
+			if cfg.BaseRef == "" {
+				return ""
+			}
+			// an unreadable merge base (a VCS wrapper without merge-base, a missing ref) gives "",
+			// which never matches a record that holds a value, so such a record is not resumed
+			base, err := branches.MergeBase(cfg.BaseRef)
+			if err != nil {
+				return ""
+			}
+			return base
+		},
 		fingerprint: func() (string, string, error) {
 			hash, err := planFileHash(planPath())
 			if err != nil {
@@ -148,8 +173,8 @@ type sessionRound struct {
 	// plan hash and branch read when the current session started (fpSet false when unknown or unreadable).
 	// the record of a session keeps these for the session's whole life: a resume or a timeout flag
 	// rewrite must not pair the old session id with a plan or branch that changed after it began.
-	fpHash, fpBranch string
-	fpSet            bool
+	fpHash, fpBranch, fpBase string
+	fpSet                    bool
 }
 
 // newSessionRound creates the helper for one phase step. parent is the phase context,
@@ -386,11 +411,20 @@ func (r *sessionRound) restore() {
 
 	reason := "plan or branch unreadable"
 	planHash, branch, fpErr := r.rs.fingerprint()
+	baseCommit := r.rs.base()
 	if fpErr == nil {
 		reason = rec.Mismatch(session.State{
 			Phase: r.phaseName, Step: r.rs.step, Executor: r.rs.executor, Command: r.rs.command,
-			PlanHash: planHash, Branch: branch, Head: r.startHead,
+			PlanHash: planHash, Branch: branch, BaseRef: r.rs.baseRef, BaseCommit: baseCommit, Head: r.startHead,
 		})
+	}
+	if reason == "" {
+		// HEAD was read before the record, the plan and the base, so a commit made during those reads
+		// would leave a stale startHead that still matches. read it again, last, and keep the newer value.
+		if now := r.head(); now != r.startHead {
+			r.startHead = now
+			reason = "HEAD changed"
+		}
 	}
 	if reason != "" {
 		r.clearRecord()
@@ -402,7 +436,7 @@ func (r *sessionRound) restore() {
 	r.id = rec.SessionID
 	r.timedOut = rec.TimedOut
 	// the record matched, so these values are also the ones the session started with
-	r.fpHash, r.fpBranch, r.fpSet = planHash, branch, true
+	r.fpHash, r.fpBranch, r.fpBase, r.fpSet = planHash, branch, baseCommit, true
 }
 
 // onStart returns the start report for the next RunSession call, nil when the round does not
@@ -438,7 +472,7 @@ func (r *sessionRound) recordTemplate(newSession bool) (session.Record, bool) {
 			r.logf("warning: %s session not saved: plan or branch unreadable", r.phaseName)
 			return session.Record{}, false
 		}
-		r.fpHash, r.fpBranch, r.fpSet = planHash, branch, true
+		r.fpHash, r.fpBranch, r.fpBase, r.fpSet = planHash, branch, r.rs.base(), true
 	}
 	if !r.fpSet {
 		return session.Record{}, false
@@ -446,7 +480,7 @@ func (r *sessionRound) recordTemplate(newSession bool) (session.Record, bool) {
 	return session.Record{
 		Phase: r.phaseName, Step: r.rs.step, Executor: r.rs.executor, Command: r.rs.command,
 		Started: time.Now(), PlanFile: r.rs.planFile, PlanHash: r.fpHash, Branch: r.fpBranch,
-		Head: r.startHead, TimedOut: r.timedOut,
+		BaseRef: r.rs.baseRef, BaseCommit: r.fpBase, Head: r.startHead, TimedOut: r.timedOut,
 	}, true
 }
 

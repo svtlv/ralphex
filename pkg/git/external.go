@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -69,6 +70,25 @@ func (e *externalBackend) run(args ...string) (string, error) {
 	return strings.TrimRight(string(out), " \t\n\r"), nil
 }
 
+// runStdout executes a git command and returns stdout only, with trailing whitespace removed.
+// use it when the output is a value to compare or store: git writes warnings (for example an ambiguous
+// refname) to stderr, and run would fold them into the value. on failure, the error carries stderr.
+func (e *externalBackend) runStdout(args ...string) (string, error) {
+	cmd := execx.CommandContext(context.Background(), e.command, args...)
+	cmd.Dir = e.path
+	var stdout, stderr bytes.Buffer
+	cmd.Stdout = &stdout
+	cmd.Stderr = &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg != "" {
+			return "", fmt.Errorf("%s %s: %s", e.command, args[0], msg)
+		}
+		return "", fmt.Errorf("%s %s: %w", e.command, args[0], err)
+	}
+	return strings.TrimRight(stdout.String(), " \t\n\r"), nil
+}
+
 // compile-time check: externalBackend must satisfy the backend interface
 var _ backend = (*externalBackend)(nil)
 
@@ -79,9 +99,28 @@ func (e *externalBackend) root() string {
 
 // headHash returns the current HEAD commit hash.
 func (e *externalBackend) headHash() (string, error) {
-	out, err := e.run("rev-parse", "HEAD")
+	// stdout only: the hash is stored and compared, and a stderr warning (a tag named HEAD, for example)
+	// can appear or vanish while the commit stays the same
+	out, err := e.runStdout("rev-parse", "HEAD")
 	if err != nil {
 		return "", fmt.Errorf("get HEAD: %w", err)
+	}
+	return out, nil
+}
+
+// mergeBase returns the merge base of ref and HEAD, the start of the `ref...HEAD` review range.
+// ref is passed to git unchanged, as the review prompt passes it to `git diff <ref>...HEAD`, so both
+// resolve it by git's own rules. resolveRef would pick another ref for a name that is a tag and also
+// has a remote tracking branch, and the saved base could then differ from the reviewed range.
+func (e *externalBackend) mergeBase(ref string) (string, error) {
+	if ref == "" || strings.HasPrefix(ref, "-") {
+		return "", fmt.Errorf("merge base: invalid ref %q", ref)
+	}
+	// stdout only: a warning on stderr (an ambiguous refname, for example) is not part of the hash,
+	// and it can appear or vanish while the selected commit stays the same
+	out, err := e.runStdout("merge-base", ref, "HEAD")
+	if err != nil {
+		return "", fmt.Errorf("merge base: %w", err)
 	}
 	return out, nil
 }
@@ -158,24 +197,67 @@ func (e *externalBackend) hasCommits() (bool, error) {
 
 // currentBranch returns the name of the current branch, or empty string for detached HEAD.
 func (e *externalBackend) currentBranch() (string, error) {
-	cmd := execx.CommandContext(context.Background(), e.command, "symbolic-ref", "--short", "HEAD")
-	cmd.Dir = e.path
-	cmd.Env = append(os.Environ(), "LC_ALL=C") // force English stderr for reliable parsing
-	out, err := cmd.Output()
+	// the full ref is read and the prefix removed here, because `--short` shortens against the other
+	// refs: a tag that shares the branch name turns `topic` into `heads/topic`, and deleting the tag
+	// would change the name while the branch stays the same
+	fullForm := true
+	out, stderr, err := e.symbolicRefHEAD("HEAD")
+	if err != nil && !isDetachedHEAD(stderr) {
+		// a translation script installed before the full form existed (a copy of hg2git.sh made from
+		// an older release) accepts only `--short HEAD`, and it may reject the full form with any exit
+		// code and message; it has no tags, so the short name is stable. the detached marker is not a
+		// rejection, so it is never retried
+		shortOut, shortStderr, shortErr := e.symbolicRefHEAD("--short", "HEAD")
+		switch {
+		case shortErr == nil:
+			out, stderr, err, fullForm = shortOut, shortStderr, nil, false
+		case isDetachedHEAD(shortStderr):
+			stderr, fullForm = shortStderr, false
+			err = shortErr // the wrapper reads the repo as detached
+		}
+		// when both calls fail for another reason, the first error is kept
+	}
 	if err != nil {
 		var exitErr *exec.ExitError
 		if errors.As(err, &exitErr) && exitErr.ExitCode() == 128 {
 			// only treat as "detached HEAD" when stderr indicates symbolic-ref failure;
 			// other exit-128 causes (corruption, permission errors) should propagate as errors
-			stderr := strings.ToLower(string(exitErr.Stderr))
-			if strings.Contains(stderr, "not a symbolic ref") {
+			if isDetachedHEAD(stderr) {
 				return "", nil // detached HEAD (symbolic-ref fails when not on a branch)
 			}
-			return "", fmt.Errorf("get current branch: %s", strings.TrimSpace(string(exitErr.Stderr)))
+			return "", fmt.Errorf("get current branch: %s", strings.TrimSpace(stderr))
 		}
 		return "", fmt.Errorf("get current branch: %w", err) // unexpected exit code or exec failure
 	}
-	return strings.TrimSpace(string(out)), nil
+	// only the line ending is removed: git allows a branch name that ends in a Unicode space (a
+	// non-breaking space), and TrimSpace would map it to the shorter name.
+	name := strings.TrimRight(out, "\r\n")
+	if fullForm {
+		// the short form already is the bare name; a bookmark that is literally called
+		// `refs/heads/x` must keep its name there
+		name = strings.TrimPrefix(name, "refs/heads/")
+	}
+	return name, nil
+}
+
+// isDetachedHEAD reports whether symbolic-ref stderr says that HEAD is not a branch.
+func isDetachedHEAD(stderr string) bool {
+	return strings.Contains(strings.ToLower(stderr), "not a symbolic ref")
+}
+
+// symbolicRefHEAD runs `symbolic-ref <args>` and returns stdout and, on failure, the stderr text.
+func (e *externalBackend) symbolicRefHEAD(args ...string) (stdout, stderr string, err error) {
+	cmd := execx.CommandContext(context.Background(), e.command, append([]string{"symbolic-ref"}, args...)...)
+	cmd.Dir = e.path
+	cmd.Env = append(os.Environ(), "LC_ALL=C") // force English stderr for reliable parsing
+	out, err := cmd.Output()                   // Output (not Run) fills ExitError.Stderr
+	if err != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			stderr = string(exitErr.Stderr)
+		}
+		return "", stderr, fmt.Errorf("symbolic-ref: %w", err)
+	}
+	return string(out), "", nil
 }
 
 // getDefaultBranch returns the default branch name.
