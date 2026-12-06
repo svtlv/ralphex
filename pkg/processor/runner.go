@@ -238,6 +238,7 @@ func NewWithExecutors(cfg Config, log Logger, execs Executors, holder *status.Ph
 	})
 	finalizePhase := phase.NewFinalizePhase(phase.FinalizePhaseOpts{
 		Cfg: phaseCfg, Log: log, Exec: review, Policy: policy, Prompts: prompts, PhaseHolder: holder,
+		Git: git, Deps: deps, Locator: locator,
 	})
 	planCreationPhase := phase.NewPlanCreationPhase(phase.PlanCreationPhaseOpts{
 		Cfg: phaseCfg, Log: log, Exec: execs.Task, Policy: policy, Prompts: prompts,

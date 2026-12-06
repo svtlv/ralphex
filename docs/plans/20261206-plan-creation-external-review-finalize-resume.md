@@ -101,12 +101,12 @@ Open question 7 (plan creation after the user answered a QUESTION and the proces
 - Modify: `pkg/processor/phase/finalize_test.go`
 - Modify: `pkg/processor/runner.go`
 
-- [ ] add `Deps`, `Locator` and `Git` to `FinalizePhaseOpts` and pass them in `NewRunner`
-- [ ] run the finalize session through a round (phase `PhaseFinalize`, step `stepFinalize`, review executor and command). The record keeps the rebase target as base ref: `origin/` plus the value of `Config.baseRef()` (the value that fills `{{DEFAULT_BRANCH}}` in the default `finalize.txt`, which runs `git rebase origin/{{DEFAULT_BRANCH}}`), through the base ref prefix store option of Task 1 (decision 2). The finalize phase needs the same `baseRef()` source as the prompt, so it must not build a second default. The round gets the session timeout from config
-- [ ] call `Done()` on every end except a canceled or expired context. Check `ctx.Err()` first and return the wrapped context error without `Done()`, so a restart can resume (same rule as the review phase)
-- [ ] small fix in scope: a timed-out finalize logs `finalize step timed out (non-blocking)`. Today it logs "finalize step completed". Return nil as before (best effort)
-- [ ] write tests: a restarted process resumes the same finalize session id; the record is cleared after success, a FAILED signal, an executor error and a timeout; a moved HEAD starts fresh; a changed `--base-ref` (so a different `origin/<ref>` rebase target) starts fresh and the old session id is not resumed; an unreadable rebase target starts fresh; a canceled context keeps the record; a disabled finalize touches no record
-- [ ] run project test suite - must pass before task 5
+- [x] add `Deps`, `Locator` and `Git` to `FinalizePhaseOpts` and pass them in `NewRunner`
+- [x] run the finalize session through a round (phase `PhaseFinalize`, step `stepFinalize`, review executor and command). The record keeps the rebase target as base ref: `origin/` plus the value of `Config.baseRef()` (the value that fills `{{DEFAULT_BRANCH}}` in the default `finalize.txt`, which runs `git rebase origin/{{DEFAULT_BRANCH}}`), through the base ref prefix store option of Task 1 (decision 2). The finalize phase needs the same `baseRef()` source as the prompt, so it must not build a second default. The round gets the session timeout from config
+- [x] call `Done()` on every end except a canceled or expired context. Check `ctx.Err()` first and return the wrapped context error without `Done()`, so a restart can resume (same rule as the review phase)
+- [x] small fix in scope: a timed-out finalize logs `finalize step timed out (non-blocking)`. Today it logs "finalize step completed". Return nil as before (best effort)
+- [x] write tests: a restarted process resumes the same finalize session id; the record is cleared after success, a FAILED signal, an executor error and a timeout; a moved HEAD starts fresh; a changed `--base-ref` (so a different `origin/<ref>` rebase target) starts fresh and the old session id is not resumed; an unreadable rebase target starts fresh; a canceled context keeps the record; a disabled finalize touches no record
+- [x] run project test suite - must pass before task 5
 
 ### Task 5: Verify acceptance criteria
 

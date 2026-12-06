@@ -1154,8 +1154,8 @@ func TestRunner_Setters_NilDeps(t *testing.T) {
 }
 
 // the setters run after NewWithExecutors built the phases, so each phase that keeps a session record
-// must share the runner's Deps pointer and get the plan locator. the phase fields are unexported, so
-// the test reads them through reflection (Value.Pointer and IsNil work on unexported fields).
+// must share the runner's Deps pointer and get the plan locator and the HEAD reader. the phase fields
+// are unexported, so the test reads them through reflection (Value.Pointer and IsNil work on unexported fields).
 func TestNewWithExecutors_PassesDepsAndLocatorToPhases(t *testing.T) {
 	cfg := Config{Mode: ModeReview, PlanFile: "docs/plans/p.md", MaxIterations: 5, AppConfig: testAppConfig(t)}
 	r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: newMockExecutor(nil)}, &status.PhaseHolder{})
@@ -1166,6 +1166,7 @@ func TestNewWithExecutors_PassesDepsAndLocatorToPhases(t *testing.T) {
 	}{
 		{name: "review", phase: r.phases.review},
 		{name: "external review", phase: r.phases.external},
+		{name: "finalize", phase: r.phases.finalize},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1181,11 +1182,17 @@ func TestNewWithExecutors_PassesDepsAndLocatorToPhases(t *testing.T) {
 			require.True(t, locatorField.IsValid())
 			require.False(t, locatorField.IsNil(), "the phase must get the plan locator")
 			assert.Equal(t, reflect.TypeOf(newPlanLocator(cfg)), locatorField.Elem().Type())
+
+			gitField := fields.FieldByName("git")
+			require.True(t, gitField.IsValid())
+			assert.False(t, gitField.IsNil(), "the phase must get the HEAD reader")
 		})
 	}
 	_, ok := r.phases.review.(*phase.ReviewPhase)
 	assert.True(t, ok)
 	_, ok = r.phases.external.(*phase.ExternalReviewPhase)
+	assert.True(t, ok)
+	_, ok = r.phases.finalize.(*phase.FinalizePhase)
 	assert.True(t, ok)
 }
 
