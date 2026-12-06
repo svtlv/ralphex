@@ -9,7 +9,7 @@ priority: P3
 
 ## Evidence
 
-Existing behavior, kept by decision 6 of Story 5 (`docs/plans/20261206-plan-creation-external-review-finalize-resume.md`) of the epic `docs/designs/20261203-persistent-session-resume.md`.
+Existing behavior, kept by decision 6 of Story 5 (`docs/plans/20261206-plan-creation-external-review-finalize-resume.md`) of the epic `docs/designs/completed/20261203-persistent-session-resume.md`.
 
 `ExternalReviewPhase.evaluate` (`pkg/processor/phase/external_review.go:336`) calls `round.Done()` when the claude evaluation times out, and the iteration returns `externalReviewRetry`. The retry iteration starts again at the external review step, so codex reviews the diff again before a new evaluation session starts. The codex run of the timed-out iteration is lost, and the new evaluation session repeats the checks of the old one. Story 5 did not resume the evaluation session here, because that session would never see the new codex output.
 

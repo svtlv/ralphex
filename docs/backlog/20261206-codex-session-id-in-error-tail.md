@@ -11,7 +11,7 @@ priority: P3
 
 Found by the external plan review of Story 3 (flow-20261203-143539-9fab, finding 9) and checked in the code.
 
-`CodexExecutor.finalError` (`pkg/executor/codex.go:377-389`) puts the last stderr lines (`stderrRes.lastLines`, up to 5 lines) into the returned error on a non-zero exit. The codex stderr header banner holds the `session id: <uuid>` line. When codex fails within the first few stderr lines, the banner line can still be in that tail, so the session id can reach the error text and then the progress log or its failure footer. The project rule says session ids stay out of the progress log (CLAUDE.md, "Review-round session resume"; epic `docs/designs/20261203-persistent-session-resume.md`, Non-goals).
+`CodexExecutor.finalError` (`pkg/executor/codex.go:377-389`) puts the last stderr lines (`stderrRes.lastLines`, up to 5 lines) into the returned error on a non-zero exit. The codex stderr header banner holds the `session id: <uuid>` line. When codex fails within the first few stderr lines, the banner line can still be in that tail, so the session id can reach the error text and then the progress log or its failure footer. The project rule says session ids stay out of the progress log (CLAUDE.md, "Session resume" bullets; epic `docs/designs/completed/20261203-persistent-session-resume.md`, Non-goals).
 
 ## Acceptance criteria
 

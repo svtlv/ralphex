@@ -53,7 +53,7 @@ scripts/pi-as-claude/ # pi wrapper for Claude-compatible output
 scripts/hg2git/     # Mercurial-to-git translation script with tests
 scripts/opencode/   # opencode wrapper scripts with tests
 scripts/internal/   # internal dev/CI scripts (prep-toy-test, init-docker, etc.)
-docs/designs/       # multi-story design documents, kept out of docs/plans/ because the runner treats files there as plans
+docs/designs/       # multi-story design documents, kept out of docs/plans/ because the runner treats files there as plans; finished ones move to docs/designs/completed/
 docs/plans/         # plan files location
 ```
 

@@ -9,7 +9,7 @@ priority: P3
 
 ## Evidence
 
-Found while Story 5 (`docs/plans/20261206-plan-creation-external-review-finalize-resume.md`) of the epic `docs/designs/20261203-persistent-session-resume.md` added plan creation resume.
+Found while Story 5 (`docs/plans/20261206-plan-creation-external-review-finalize-resume.md`) of the epic `docs/designs/completed/20261203-persistent-session-resume.md` added plan creation resume.
 
 `Runner.runPlan` (`pkg/processor/runner.go:356-369`) records `startTime := time.Now()` before the plan creation phase and then calls `r.deps.PlanFinder.FindRecent(startTime)`. `runPlanMode` (`cmd/ralphex.windows/main.go:1327`, `:1351`) does the same with `selector.FindRecent(startTime)`. `plan.Selector.FindRecent` (`pkg/plan/plan.go:144-147`) skips every plan file whose modification time is before `startTime`.
 

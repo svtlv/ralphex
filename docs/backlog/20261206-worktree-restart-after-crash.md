@@ -11,7 +11,7 @@ priority: P2
 
 Found by the external plan review of Story 3 (flow-20261203-143539-9fab, finding 8) and checked in the code.
 
-`git.Service.CreateWorktreeForPlan` (`pkg/git/service.go:322-324`) returns `worktree already exists at <path>, another instance may be running` when `.ralphex/worktrees/<branch>` exists. A ralphex process that is killed (SIGKILL, host restart, parent death) does not run its worktree cleanup, so the directory stays. The next run of the same plan with `--worktree` (or `use_worktree = true`) then fails before the task or review phase starts, and it never reads the session record (`session-<stem>.json`, epic `docs/designs/20261203-persistent-session-resume.md`). Session resume after a restart therefore does not work in worktree mode.
+`git.Service.CreateWorktreeForPlan` (`pkg/git/service.go:322-324`) returns `worktree already exists at <path>, another instance may be running` when `.ralphex/worktrees/<branch>` exists. A ralphex process that is killed (SIGKILL, host restart, parent death) does not run its worktree cleanup, so the directory stays. The next run of the same plan with `--worktree` (or `use_worktree = true`) then fails before the task or review phase starts, and it never reads the session record (`session-<stem>.json`, epic `docs/designs/completed/20261203-persistent-session-resume.md`). Session resume after a restart therefore does not work in worktree mode.
 
 ## Acceptance criteria
 
