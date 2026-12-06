@@ -18,6 +18,7 @@ import (
 const resumeTaskPrompt = `Your previous session for this task was interrupted before it finished.
 Continue the same task where you stopped. The plan file may already show boxes you ticked, so read it again.
 Do not repeat work that is already finished.
+Uncommitted edits from before the interruption may be gone, so check git status and the files before you rely on earlier work.
 Finish the task by following the completion rules of the original instructions exactly:
 tick a box only when its work is done, commit as instructed, and emit a signal only where those instructions require one.`
 

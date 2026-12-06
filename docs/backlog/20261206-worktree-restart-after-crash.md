@@ -18,6 +18,7 @@ Found by the external plan review of Story 3 (flow-20261203-143539-9fab, finding
 - [ ] A run with --worktree that was killed can be started again on the same plan without manual cleanup, when no other ralphex holds the progress lock
 - [ ] The restarted run continues in the existing worktree and keeps the ticked tasks of the branch
 - [ ] A second live instance of the same plan is still refused
+- [ ] A restarted task session is not resumed when the worktree removal (or a reset while ralphex was stopped) deleted its uncommitted edits: the task record is cleared on worktree removal, or the match also covers the working tree
 
 ## Related work
 
