@@ -19,6 +19,7 @@ import (
 	"golang.org/x/term"
 
 	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -185,7 +186,8 @@ type RunParams struct {
 
 // NewLogger creates a logger writing to both a progress file and stdout.
 // if the progress file already ends with a "Completed:" footer (successful run),
-// it is archived, truncated, and a fresh header is written. if the file ended with
+// it is archived, its session record is deleted, it is truncated, and a fresh header
+// is written. if the file ended with
 // a "Failed:" footer or has no footer (interrupted/failed run), the existing log is
 // preserved and a restart separator is written so history carries across retries
 // (issue #288).
@@ -786,12 +788,15 @@ func progressCompletedAt(f *os.File, size int64) (time.Time, bool) {
 	return completedAt, true
 }
 
-// archiveAndTruncateCompleted archives a completed canonical log, truncates the canonical file,
-// then prunes old archives. pruneWarn reports a retention failure the caller should surface: once
+// archiveAndTruncateCompleted archives a completed canonical log, deletes the session record that
+// belongs to it, truncates the canonical file, then prunes old archives. the record is deleted before
+// the truncate: the "Completed:" footer stays until the record is gone, so neither a crash nor a
+// delete failure can leave a record that a later run resumes. a delete failure withdraws the new
+// archive and keeps the log. pruneWarn reports a retention failure the caller should surface: once
 // the canonical file is truncated the run is committed, so an undeletable old archive must not stop
 // it, and every NewLogger caller treats an error as fatal. pruning runs last so a truncate failure
-// rolls back to exactly the state it started in - pruning first would delete the oldest archive to
-// make room for one the rollback then withdraws.
+// keeps the log and the older archives as they were - pruning first would delete the oldest archive
+// to make room for one the rollback then withdraws. the session record stays deleted in that case.
 func archiveAndTruncateCompleted(f *os.File, size int64) (freshStart bool, pruneWarn, err error) {
 	completedAt, completed := progressCompletedAt(f, size)
 	if !completed {
@@ -801,6 +806,9 @@ func archiveAndTruncateCompleted(f *os.File, size int64) (freshStart bool, prune
 	archivePath, err := archiveCompletedProgress(f, size, completedAt)
 	if err != nil {
 		return false, nil, fmt.Errorf("archive completed progress file: %w", err)
+	}
+	if cErr := session.NewStore(f.Name()).Clear(); cErr != nil {
+		return false, nil, rollbackProgressArchive(archivePath, fmt.Errorf("clear completed run's session: %w", cErr))
 	}
 	if tErr := truncateProgressFile(f.Name()); tErr != nil {
 		return false, nil, rollbackProgressArchive(archivePath, fmt.Errorf("truncate completed progress file: %w", tErr))

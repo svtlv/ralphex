@@ -18,6 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -1080,6 +1081,141 @@ func TestNewLogger_TruncateFailureReportsRollbackFailureToo(t *testing.T) {
 	content, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
 	require.NoError(t, readErr)
 	assert.Contains(t, string(content), "current completed run")
+}
+
+func TestNewLogger_SessionRecordLifecycle(t *testing.T) {
+	origDir, _ := os.Getwd()
+	defer func() { _ = os.Chdir(origDir) }()
+
+	header := "# Ralphex Progress Log\nPlan: docs/plans/feature.md\nBranch: main\nMode: full\n" +
+		"Started: 2026-01-15 10:00:00\n" + separatorLine + "\n\nold run\n"
+	footer := "\n" + separatorLine + "\n"
+
+	tests := []struct {
+		name     string
+		content  string
+		wantKept bool
+	}{
+		{name: "completed log deletes the record",
+			content: header + footer + "Completed: 2026-01-15 10:30:00 (30m)\n", wantKept: false},
+		{name: "failed log keeps the record",
+			content: header + footer + "Failed: 2026-01-15 10:30:00 (30m) - boom\n", wantKept: true},
+		{name: "log without a footer keeps the record", content: header, wantKept: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			require.NoError(t, os.Chdir(tmpDir))
+			t.Cleanup(func() { require.NoError(t, os.Chdir(origDir)) })
+
+			canonical := filepath.Join(tmpDir, progressDir, "progress-feature.txt")
+			require.NoError(t, os.MkdirAll(filepath.Dir(canonical), 0o750))
+			require.NoError(t, os.WriteFile(canonical, []byte(tc.content), 0o600))
+			recordPath := writeSessionRecord(t, canonical)
+
+			cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+			l, err := NewLogger(cfg, testColors(), &status.PhaseHolder{})
+			require.NoError(t, err)
+			require.NoError(t, l.Close())
+
+			if tc.wantKept {
+				assert.FileExists(t, recordPath)
+				return
+			}
+			assert.NoFileExists(t, recordPath)
+		})
+	}
+}
+
+func TestNewLogger_ArchiveFailureKeepsSessionRecordAndLog(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	recordPath := writeSessionRecord(t, canonical)
+	historyPath := filepath.Join(tmpDir, progressDir, "history")
+	require.NoError(t, os.WriteFile(historyPath, []byte("blocks history directory"), 0o600))
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "archive completed progress file")
+
+	assert.FileExists(t, recordPath)
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after)
+}
+
+func TestNewLogger_SessionRecordDeletedBeforeTruncate(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	recordPath := writeSessionRecord(t, canonical)
+
+	var recordErrAtTruncate error
+	originalTruncate := truncateProgressFile
+	truncateProgressFile = func(string) error {
+		_, recordErrAtTruncate = os.Stat(recordPath)
+		return errors.New("injected truncate failure")
+	}
+	t.Cleanup(func() { truncateProgressFile = originalTruncate })
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "truncate completed progress file")
+
+	require.ErrorIs(t, recordErrAtTruncate, os.ErrNotExist, "record must be gone before the truncate starts")
+	assert.NoFileExists(t, recordPath)
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after, "completed log must survive, so no later run can resume")
+}
+
+func TestNewLogger_SessionRecordDeleteFailureKeepsCompletedLog(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	// a non-empty directory at the record path cannot be removed on any platform
+	recordPath := session.Path(canonical)
+	require.NoError(t, os.MkdirAll(filepath.Join(recordPath, "child"), 0o750))
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "delete session record")
+	assert.NotContains(t, err.Error(), "rollback new archive")
+
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after, "the Completed: footer must stay until the record is gone")
+	archives, globErr := filepath.Glob(filepath.Join(tmpDir, progressDir, "history", "feature", "*"))
+	require.NoError(t, globErr)
+	assert.Empty(t, archives, "the new archive must be withdrawn")
+}
+
+// writeSessionRecord stores a session record beside progressPath and returns the record path.
+func writeSessionRecord(t *testing.T, progressPath string) string {
+	t.Helper()
+	store := session.NewStore(progressPath)
+	require.NoError(t, store.Write(session.Record{SessionID: "0b8f6a52-3c1d-4e7a-9f20-5d4c1a2b3e4f"}))
+	return store.Path()
 }
 
 // pins the regression where archives matched the dashboard's progress-*.txt walk and each was replayed as its own session

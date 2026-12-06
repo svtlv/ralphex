@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // goos is the operating system the wrapping decision is made against.
@@ -28,6 +30,41 @@ func Command(name string, args ...string) *exec.Cmd {
 func CommandContext(ctx context.Context, name string, args ...string) *exec.Cmd {
 	name, args = adapt(name, args)
 	return exec.CommandContext(ctx, name, args...)
+}
+
+// BaseName returns the lowercase base name of a command path without a .exe, .cmd or
+// .bat extension. it splits on both separators, so a Windows path is read on any host.
+// a byte that is not valid UTF-8 stays as it is, so two names that differ only in such
+// bytes (valid file names on Unix) keep different base names.
+func BaseName(command string) string {
+	name := command
+	if i := strings.LastIndexAny(name, `/\`); i >= 0 {
+		name = name[i+1:]
+	}
+	name = lowerKeepInvalid(name)
+	for _, ext := range []string{".exe", ".cmd", ".bat"} {
+		name = strings.TrimSuffix(name, ext)
+	}
+	return name
+}
+
+// lowerKeepInvalid is strings.ToLower, except that each byte that is not valid UTF-8 is kept.
+// strings.ToLower replaces every such byte with U+FFFD, which would merge different names.
+func lowerKeepInvalid(s string) string {
+	if utf8.ValidString(s) {
+		return strings.ToLower(s)
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if r == utf8.RuneError && size == 1 {
+			b.WriteByte(s[i])
+		} else {
+			b.WriteRune(unicode.ToLower(r))
+		}
+		i += size
+	}
+	return b.String()
 }
 
 // adapt returns the program and arguments to hand to os/exec, prefixing "cmd /C"

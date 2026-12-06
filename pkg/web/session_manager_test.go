@@ -18,6 +18,7 @@ import (
 
 	"github.com/svtlv/ralphex/pkg/config"
 	"github.com/svtlv/ralphex/pkg/progress"
+	sessionrec "github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
@@ -113,6 +114,40 @@ func TestSessionManager_Discover(t *testing.T) {
 		// should update metadata
 		assert.Equal(t, "feature", s.GetMetadata().Branch)
 	})
+}
+
+func TestSessionManager_DiscoverIgnoresSessionRecord(t *testing.T) {
+	tests := []struct {
+		name     string
+		discover func(m *SessionManager, root, progressDir string) ([]string, error)
+	}{
+		{name: "discover", discover: func(m *SessionManager, _, progressDir string) ([]string, error) {
+			return m.Discover(progressDir)
+		}},
+		{name: "discover recursive", discover: func(m *SessionManager, root, _ string) ([]string, error) {
+			return m.DiscoverRecursive(root)
+		}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			progressDir := filepath.Join(root, ".ralphex", "progress")
+			require.NoError(t, os.MkdirAll(progressDir, 0o750))
+			progressPath := filepath.Join(progressDir, "progress-test.txt")
+			createProgressFile(t, progressPath, "plan.md", "main", "full")
+			writeSessionRecord(t, progressPath)
+
+			m := NewSessionManager()
+			t.Cleanup(m.Close)
+
+			ids, err := tc.discover(m, root, progressDir)
+
+			require.NoError(t, err)
+			assert.Equal(t, []string{sessionIDFromPath(progressPath)}, ids)
+			assert.Len(t, m.All(), 1)
+		})
+	}
 }
 
 func TestSessionManager_DiscoverLogsErrorForBrokenFile(t *testing.T) {
@@ -1125,6 +1160,15 @@ func testColors() *progress.Colors {
 		Timestamp:  "138,138,138",
 		Info:       "180,180,180",
 	})
+}
+
+// helper to write the session record that belongs to a progress file, returns the record path
+func writeSessionRecord(t *testing.T, progressPath string) string {
+	t.Helper()
+	store := sessionrec.NewStore(progressPath)
+	require.NoError(t, store.Write(sessionrec.Record{Phase: status.PhaseTask, SessionID: "0f8b1c2d-3e4f-4a5b-8c6d-7e8f9a0b1c2d"}))
+	require.FileExists(t, store.Path())
+	return store.Path()
 }
 
 // helper to create a progress file with standard header
