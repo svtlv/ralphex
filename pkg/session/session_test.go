@@ -2,6 +2,7 @@ package session
 
 import (
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -113,6 +114,60 @@ func TestRecord_Mismatch(t *testing.T) {
 	}
 }
 
+func TestRecord_MismatchAfterRoundTrip(t *testing.T) {
+	// git and the file system accept names with bytes outside UTF-8; the record file cannot hold them
+	tests := []struct {
+		name   string
+		branch string
+		cmd    string
+	}{
+		{name: "valid utf-8", branch: "feature/ü", cmd: "claude"},
+		{name: "invalid byte in branch", branch: "feat\xffure", cmd: "claude"},
+		{name: "invalid bytes in branch", branch: "\xc3\x28-\xe2\x82", cmd: "claude"},
+		{name: "invalid byte in command", branch: "cache", cmd: "agrouter\xfe"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestStore(t)
+			rec := testRecord()
+			rec.Branch, rec.Command = tc.branch, tc.cmd
+			require.NoError(t, store.Write(rec))
+			got, ok, err := store.Read()
+			require.NoError(t, err)
+			require.True(t, ok)
+
+			state := State{Phase: rec.Phase, Step: rec.Step, Executor: rec.Executor, Command: tc.cmd,
+				PlanHash: rec.PlanHash, Branch: tc.branch, Head: rec.Head}
+			assert.Empty(t, got.Mismatch(state))
+
+			assert.Equal(t, tc.branch, got.Branch)
+			assert.Equal(t, tc.cmd, got.Command)
+
+			state.Branch += "x"
+			assert.Equal(t, "branch changed", got.Mismatch(state))
+		})
+	}
+}
+
+func TestRecord_MismatchDistinctInvalidNames(t *testing.T) {
+	// git accepts both names, and both can point at the same commit
+	store := newTestStore(t)
+	rec := testRecord()
+	rec.Branch = "topic-\xfe"
+	require.NoError(t, store.Write(rec))
+	got, ok, err := store.Read()
+	require.NoError(t, err)
+	require.True(t, ok)
+
+	state := State{Phase: rec.Phase, Step: rec.Step, Executor: rec.Executor, Command: rec.Command,
+		PlanHash: rec.PlanHash, Branch: "topic-\xfe", Head: rec.Head}
+	assert.Empty(t, got.Mismatch(state))
+	state.Branch = "topic-\xff"
+	assert.Equal(t, "branch changed", got.Mismatch(state))
+	state.Branch = "topic-\ufffd"
+	assert.Equal(t, "branch changed", got.Mismatch(state))
+}
+
 func TestCommandName(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -126,6 +181,7 @@ func TestCommandName(t *testing.T) {
 		{name: "cmd shim", command: "codex.cmd", executor: "codex", want: "codex"},
 		{name: "wrapper script", command: "/opt/scripts/codex-as-claude.sh", executor: "claude", want: "codex-as-claude.sh"},
 		{name: "agrouter", command: "agrouter", executor: "claude", want: "agrouter"},
+		{name: "invalid byte kept", command: "/opt/wrapper-\xfe", executor: "claude", want: "wrapper-\xfe"},
 	}
 
 	for _, tc := range tests {
@@ -133,6 +189,20 @@ func TestCommandName(t *testing.T) {
 			assert.Equal(t, tc.want, CommandName(tc.command, tc.executor))
 		})
 	}
+}
+
+func TestCommandName_InvalidBytesStayDistinct(t *testing.T) {
+	a, b := CommandName("wrapper-\xfe", "claude"), CommandName("wrapper-\xff", "claude")
+	assert.NotEqual(t, a, b)
+
+	// the identity keeps its bytes through the record file, so a resume with the same wrapper matches
+	store := NewStore(filepath.Join(t.TempDir(), "progress-x.txt"))
+	require.NoError(t, store.Write(Record{SessionID: "123e4567-e89b-12d3-a456-426614174000", Command: a, Head: "h"}))
+	rec, ok, err := store.Read()
+	require.NoError(t, err)
+	require.True(t, ok)
+	assert.Empty(t, rec.Mismatch(State{Command: a, Head: "h"}))
+	assert.Equal(t, "command changed", rec.Mismatch(State{Command: b, Head: "h"}))
 }
 
 func TestPath(t *testing.T) {
@@ -268,6 +338,43 @@ func TestStore_WriteFailures(t *testing.T) {
 		assert.Equal(t, testRecord(), got)
 	})
 
+	t.Run("invalid utf-8 without a raw form keeps the old record", func(t *testing.T) {
+		store := newTestStore(t)
+		require.NoError(t, store.Write(testRecord()))
+
+		changes := map[string]func(r *Record){
+			"head":      func(r *Record) { r.Head = "abc\xff" },
+			"plan hash": func(r *Record) { r.PlanHash = "\xfe" },
+			"phase":     func(r *Record) { r.Phase = status.Phase("task\xc0") },
+		}
+		for name, change := range changes {
+			rec := testRecord()
+			rec.Step = "other"
+			change(&rec)
+			err := store.Write(rec)
+			require.ErrorContains(t, err, "invalid UTF-8", name)
+			assert.NotContains(t, err.Error(), testID, name)
+		}
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, testRecord(), got)
+		assert.Equal(t, []string{"session-cache.json"}, dirNames(t, filepath.Dir(store.Path())))
+	})
+
+	t.Run("valid replacement character in head is kept", func(t *testing.T) {
+		store := newTestStore(t)
+		rec := testRecord()
+		rec.Head = "abc\uFFFD"
+		require.NoError(t, store.Write(rec))
+
+		got, ok, err := store.Read()
+		require.NoError(t, err)
+		assert.True(t, ok)
+		assert.Equal(t, rec.Head, got.Head)
+	})
+
 	t.Run("longest progress file name", func(t *testing.T) {
 		// 255 bytes is the usual file name limit; the record name is as long as the progress name
 		stem := strings.Repeat("a", 255-len("progress-.txt"))
@@ -314,6 +421,35 @@ func TestStore_WriteFailures(t *testing.T) {
 	})
 }
 
+func TestFoldKey(t *testing.T) {
+	// foldKey must agree with strings.EqualFold, which encoding/json uses to match keys
+	keys := []string{"", "raw", "RAW", "Raw", "branch", "Branch", "k", "K", "\u212a", "s", "S", "\u017f",
+		"ǅ", "ǆ", "Ǆ", "σ", "ς", "Σ", "\xff", "a\xffb"}
+	for _, a := range keys {
+		for _, b := range keys {
+			assert.Equal(t, strings.EqualFold(a, b), foldKey(a) == foldKey(b), "%q vs %q", a, b)
+		}
+	}
+}
+
+func TestHasDuplicateKey_ManyKeys(t *testing.T) {
+	var sb strings.Builder
+	sb.WriteString("{")
+	for i := range 200000 {
+		if i > 0 {
+			sb.WriteString(",")
+		}
+		fmt.Fprintf(&sb, `"k%d":1`, i)
+	}
+	sb.WriteString("}")
+	data := []byte(sb.String())
+
+	start := time.Now()
+	assert.False(t, hasDuplicateKey(data))
+	assert.Less(t, time.Since(start), 5*time.Second)
+	assert.True(t, hasDuplicateKey(append(data[:len(data)-1], []byte(`,"K7":2}`)...)))
+}
+
 func TestStore_Read(t *testing.T) {
 	t.Run("missing file", func(t *testing.T) {
 		got, ok, err := newTestStore(t).Read()
@@ -333,6 +469,26 @@ func TestStore_Read(t *testing.T) {
 		{name: "unknown version", content: `{"version":2,"session_id":"` + testID + `"}`, cause: "unknown session record version 2"},
 		{name: "flag as id", content: `{"version":1,"session_id":"--help"}`, cause: "malformed session id"},
 		{name: "id with a suffix", content: `{"version":1,"session_id":"` + testID + ` --help"}`, cause: "malformed session id"},
+		{name: "raw invalid utf-8 in a branch", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-` + "\xff" + `"}`, cause: "decode session record"},
+		{name: "unpaired surrogate escape in a branch", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ud800"}`, cause: "decode session record"},
+		{name: "surrogate pair escape in a branch", content: `{"version":1,"session_id":"` + testID + `","branch":"\ud83d\ude00"}`, cause: "decode session record"},
+		{name: "renamed raw key", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ufffd","raw":{"brancH":"dG9waWMt/g=="}}`, cause: "decode session record"},
+		{name: "renamed raw top-level key", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ufffd","raww":{"branch":"dG9waWMt/g=="}}`, cause: "decode session record"},
+		{name: "branch with a replacement escape and no raw", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ufffd"}`, cause: "decode session record"},
+		{name: "branch with an upper case replacement escape and no raw", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\uFFFD"}`, cause: "decode session record"},
+		{name: "replacement escape backed by raw for another field", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ufffd","command":"c-\ufffd","raw":{"command":"Yy3/"}}`, cause: "decode session record"},
+		{name: "replacement escape in a field that has no raw form", content: `{"version":1,"session_id":"` + testID + `","head":"a\ufffd"}`, cause: "decode session record"},
+		{name: "duplicate branch with a replacement escape first", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ufffd","branch":null}`, cause: "decode session record"},
+		{name: "duplicate branch with a replacement escape last", content: `{"version":1,"session_id":"` + testID + `","branch":null,"branch":"topic-\ufffd"}`, cause: "decode session record"},
+		{name: "duplicate branch in another case", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ufffd","Branch":null}`, cause: "decode session record"},
+		{name: "duplicate plain key", content: `{"version":1,"version":1,"session_id":"` + testID + `"}`, cause: "decode session record"},
+		{name: "duplicate branch inside raw", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ufffd","raw":{"branch":"dG9waWMt/g==","branch":"b3RoZXIt/g=="}}`, cause: "decode session record"},
+		{name: "duplicate branch inside raw, matching entry first", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ufffd","raw":{"branch":"b3RoZXIt/g==","branch":"dG9waWMt/g=="}}`, cause: "decode session record"},
+		{name: "duplicate branch inside raw in another case", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-\ufffd","raw":{"branch":"dG9waWMt/g==","Branch":"b3RoZXIt/g=="}}`, cause: "decode session record"},
+		{name: "duplicate raw key", content: `{"version":1,"session_id":"` + testID + `","raw":{},"RAW":{}}`, cause: "decode session record"},
+		{name: "unknown top-level key", content: `{"version":1,"session_id":"` + testID + `","extra":1}`, cause: "decode session record"},
+		{name: "raw bytes that do not match the field", content: `{"version":1,"session_id":"` + testID + `","branch":"other-\ufffd","raw":{"branch":"dG9waWMt/g=="}}`, cause: "decode session record"},
+		{name: "raw bytes that are valid utf-8", content: `{"version":1,"session_id":"` + testID + `","branch":"topic-x","raw":{"branch":"dG9waWMteA=="}}`, cause: "decode session record"},
 		{name: "id in the start time", content: `{"version":1,"started":"` + testID + `"}`, cause: "decode session record"},
 	}
 	for _, tc := range invalid {

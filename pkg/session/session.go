@@ -3,6 +3,7 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,8 +11,11 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/svtlv/ralphex/pkg/execx"
 	"github.com/svtlv/ralphex/pkg/status"
@@ -64,6 +68,9 @@ type State struct {
 // the first reason why it cannot. a reason never contains a value or an id. an empty plan hash
 // or branch on both sides matches; an empty HEAD on either side does not, because a commit
 // cannot be ruled out. plan file, start time and timeout flag are not matched.
+// text fields are compared byte for byte. the record file keeps the original bytes of a value
+// that is not valid UTF-8 (see wireRecord), so a record that went through the file still matches,
+// and two different names never match.
 func (r Record) Mismatch(s State) string {
 	switch {
 	case r.Version != Version:
@@ -88,6 +95,174 @@ func (r Record) Mismatch(s State) string {
 		return "HEAD changed"
 	}
 	return ""
+}
+
+// wireRecord is the form of a record in the file. encoding/json replaces each byte that is not
+// valid UTF-8 with U+FFFD, which would map different names to one value, so Raw keeps the
+// original bytes (as base64) of each text field that is not valid UTF-8, keyed by JSON name.
+type wireRecord struct {
+	Record
+	Raw map[string][]byte `json:"raw,omitempty"`
+}
+
+// textFields returns the text fields that can hold bytes outside UTF-8 (a branch name, a command
+// name), keyed by JSON name. the session id is checked against a pattern, so it is not listed.
+func (r *Record) textFields() map[string]*string {
+	return map[string]*string{
+		"step": &r.Step, "executor": &r.Executor, "command": &r.Command,
+		"plan_file": &r.PlanFile, "branch": &r.Branch,
+	}
+}
+
+func newWireRecord(rec Record) wireRecord {
+	w := wireRecord{Record: rec}
+	for name, p := range w.textFields() {
+		if utf8.ValidString(*p) {
+			continue
+		}
+		if w.Raw == nil {
+			w.Raw = make(map[string][]byte)
+		}
+		w.Raw[name] = []byte(*p)
+	}
+	return w
+}
+
+// validRaw reports whether Raw has the shape that newWireRecord writes: only known text fields,
+// each with bytes that are not valid UTF-8, next to the lossy form of the same bytes. a renamed
+// or edited entry would otherwise be ignored and the lossy name could match another branch.
+func (w wireRecord) validRaw() bool {
+	rec := w.Record
+	fields := rec.textFields()
+	for name, raw := range w.Raw {
+		p, ok := fields[name]
+		if !ok || utf8.Valid(raw) || *p != string([]rune(string(raw))) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasEscape reports whether data holds a JSON \u escape whose value satisfies match.
+func hasEscape(data []byte, match func(v uint64) bool) bool {
+	for i := 0; i+1 < len(data); i++ {
+		if data[i] != '\\' {
+			continue
+		}
+		if data[i+1] == 'u' && i+6 <= len(data) {
+			if v, err := strconv.ParseUint(string(data[i+2:i+6]), 16, 16); err == nil && match(v) {
+				return true
+			}
+		}
+		i++ // skip the escaped byte, so an escaped backslash does not start an escape
+	}
+	return false
+}
+
+// hasSurrogateEscape reports whether data holds a JSON \u escape of a UTF-16 surrogate
+// (D800-DFFF). Write emits a character outside the BMP as UTF-8, never as a pair of escapes.
+func hasSurrogateEscape(data []byte) bool {
+	return hasEscape(data, func(v uint64) bool { return v >= 0xD800 && v <= 0xDFFF })
+}
+
+// hasUnbackedReplacement reports whether a value in data holds the escape \ufffd without a Raw
+// entry under the same key. Write emits that escape only for a byte outside UTF-8, and then it
+// also writes the original bytes to Raw. a valid U+FFFD is written as UTF-8, not as an escape.
+// without the check, a deleted Raw entry would leave the lossy name, which could match another
+// branch at the same HEAD. keys are compared without case, like encoding/json does.
+func (w wireRecord) hasUnbackedReplacement(data []byte) bool {
+	var values map[string]json.RawMessage
+	if err := json.Unmarshal(data, &values); err != nil {
+		return true
+	}
+	for key, value := range values {
+		if !hasEscape(value, func(v uint64) bool { return v == utf8.RuneError }) {
+			continue
+		}
+		backed := false
+		for name := range w.Raw {
+			if strings.EqualFold(name, key) {
+				backed = true
+			}
+		}
+		if !backed {
+			return true
+		}
+	}
+	return false
+}
+
+// hasDuplicateKey reports whether the top-level object in data, or the object under its "raw"
+// key, repeats a key, compared without case like encoding/json does. Write never emits one.
+// json.Unmarshal into the struct and into a map would each keep a different value of a repeated
+// key, and a repeated key inside raw makes the map keep the last entry, so the checks could look
+// at a value that the record does not use. data that is not a JSON object reports false: the
+// later checks reject it. a syntax error reports true.
+func hasDuplicateKey(data []byte) bool {
+	return objectHasDuplicateKey(data, true)
+}
+
+// objectHasDuplicateKey reports whether the object in data repeats a key. with descend set, it
+// also checks the object that is the value of the "raw" key.
+func objectHasDuplicateKey(data []byte, descend bool) bool {
+	dec := json.NewDecoder(bytes.NewReader(data))
+	tok, err := dec.Token()
+	if err != nil {
+		return true
+	}
+	if tok != json.Delim('{') {
+		return false
+	}
+	seen := make(map[string]struct{})
+	for dec.More() {
+		tok, err := dec.Token()
+		key, ok := tok.(string)
+		if err != nil || !ok {
+			return true
+		}
+		folded := foldKey(key)
+		if _, dup := seen[folded]; dup {
+			return true
+		}
+		seen[folded] = struct{}{}
+		var value json.RawMessage
+		if err := dec.Decode(&value); err != nil {
+			return true
+		}
+		if descend && strings.EqualFold(key, "raw") && objectHasDuplicateKey(value, false) {
+			return true
+		}
+	}
+	return false
+}
+
+// foldKey returns a form of key that is equal for two keys exactly when strings.EqualFold treats
+// them as equal: each rune becomes the smallest rune of its simple case folding orbit. a set of
+// folded keys finds a repeat in linear time, where comparing each key with every earlier one is
+// quadratic and lets a large invalid file stall the run that holds the progress lock.
+func foldKey(key string) string {
+	var b strings.Builder
+	for _, r := range key {
+		least := r
+		for f := unicode.SimpleFold(r); f != r; f = unicode.SimpleFold(f) {
+			if f < least {
+				least = f
+			}
+		}
+		b.WriteRune(least)
+	}
+	return b.String()
+}
+
+// record returns the record with the original bytes put back.
+func (w wireRecord) record() Record {
+	rec := w.Record
+	for name, p := range rec.textFields() {
+		if raw, ok := w.Raw[name]; ok {
+			*p = string(raw)
+		}
+	}
+	return rec
 }
 
 // CommandName returns the command identity that a record stores: the base name of the
@@ -130,8 +305,13 @@ func (s *Store) Write(rec Record) (err error) {
 	if !sessionIDRegex.MatchString(rec.SessionID) {
 		return errors.New("write session record: malformed session id")
 	}
+	// phase, plan hash and head have no raw form, so a byte outside UTF-8 in one of them would be
+	// written as U+FFFD and Read would discard the new record after Write replaced the old one.
+	if !utf8.ValidString(string(rec.Phase)) || !utf8.ValidString(rec.PlanHash) || !utf8.ValidString(rec.Head) {
+		return errors.New("write session record: invalid UTF-8 in phase, plan hash or head")
+	}
 	rec.Version = Version
-	data, err := json.Marshal(rec)
+	data, err := json.Marshal(newWireRecord(rec))
 	if err != nil {
 		return fmt.Errorf("encode session record: %w", err)
 	}
@@ -222,13 +402,35 @@ func (s *Store) discard(cause error) error {
 
 // decode parses and validates the content of a record file. its errors never contain the session id.
 func decode(data []byte) (Record, error) {
-	var rec Record
-	if err := json.Unmarshal(data, &rec); err != nil {
+	// Write never emits a byte outside UTF-8 (a name that has one goes into Raw), so one in the file
+	// means corruption. json.Unmarshal would replace it with U+FFFD, and the changed name could
+	// match another branch at the same HEAD.
+	// a surrogate escape (\uD800) is the same case in ASCII bytes: Write never emits one, and
+	// json.Unmarshal would turn it into U+FFFD.
+	if !utf8.Valid(data) || hasSurrogateEscape(data) {
+		return Record{}, errors.New("decode session record: invalid content")
+	}
+	// a repeated key (also in another case) is corruption: Write never emits one, and the checks
+	// below could read a different value of it than the record keeps.
+	if hasDuplicateKey(data) {
+		return Record{}, errors.New("decode session record: invalid content")
+	}
+	var w wireRecord
+	if err := json.Unmarshal(data, &w); err != nil || !w.validRaw() || w.hasUnbackedReplacement(data) {
 		// the json error is dropped on purpose: it can quote a field value, for example an invalid start time
 		return Record{}, errors.New("decode session record: invalid content")
 	}
+	rec := w.record()
 	if rec.Version != Version {
 		return Record{}, fmt.Errorf("unknown session record version %d", rec.Version)
+	}
+	// an unknown key is corruption too: a renamed "raw" key would drop the original bytes of a name,
+	// and the lossy form (U+FFFD) could match another branch at the same HEAD. a later version may add
+	// keys, but it has a different version number, which the check above reports first.
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&wireRecord{}); err != nil {
+		return Record{}, errors.New("decode session record: invalid content")
 	}
 	if !sessionIDRegex.MatchString(rec.SessionID) {
 		return Record{}, errors.New("malformed session id")
