@@ -126,12 +126,12 @@ type PlanState struct {
 **Files:**
 - Modify: `pkg/processor/phase/plan_creation.go`, `pkg/processor/phase/plan_creation_test.go`
 
-- [ ] split question and draft handling into a parse step and an ask step; the ask step returns the continuation prompt
-- [ ] keep the session record after a question or a draft, and pass the continuation prompt to the round of the next iteration
-- [ ] delete the record after a reject, a `TASK_FAILED` signal, no signal, `PLAN_READY` and the maximum iterations; keep the revision feedback in the full prompt as today
-- [ ] replace `TestPlanCreationPhase_DeathAfterAnswerStartsFresh` and update `TestPlanCreationPhase_IterationEndsClearTheRecord`
-- [ ] write tests: an answer, a revision and an accept continue the same session id; a moved HEAD, a refused resume and a non-resumable executor start a new session with the full prompt
-- [ ] run `make test` - must pass before task 4
+- [x] split question and draft handling into a parse step and an ask step; the ask step returns the continuation prompt
+- [x] keep the session record after a question or a draft, and pass the continuation prompt to the round of the next iteration
+- [x] delete the record after a reject, a `TASK_FAILED` signal, no signal, `PLAN_READY` and the maximum iterations; keep the revision feedback in the full prompt as today
+- [x] replace `TestPlanCreationPhase_DeathAfterAnswerStartsFresh` and update `TestPlanCreationPhase_IterationEndsClearTheRecord`
+- [x] write tests: an answer, a revision and an accept continue the same session id; a moved HEAD, a refused resume and a non-resumable executor start a new session with the full prompt
+- [x] run `make test` - must pass before task 4
 
 ### Task 4: Restart from the state file
 

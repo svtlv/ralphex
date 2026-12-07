@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strings"
 	"testing"
 	"time"
 
@@ -556,6 +557,12 @@ func assertResumedPlanSession(t *testing.T, call sessionCall, id string) {
 	assert.Equal(t, resumePlanPrompt, call.prompt)
 }
 
+func assertContinuedPlanSession(t *testing.T, call sessionCall, prompt string) {
+	t.Helper()
+	assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, call.spec)
+	assert.Equal(t, prompt, call.prompt)
+}
+
 func TestPlanCreationPhase_RecordIdentity(t *testing.T) {
 	w := newPlanWorld(t)
 	w.interrupted(t)
@@ -620,19 +627,26 @@ func TestPlanCreationPhase_RestartMismatchStartsFresh(t *testing.T) {
 	}
 }
 
-// every normal end of an iteration deletes the record as soon as the executor returns, before a
-// question or a draft goes to the user. the next iteration then starts a new session.
+// a question and a draft keep the record while the user answers, and the next iteration continues that
+// session. every other end of an iteration deletes the record.
 func TestPlanCreationPhase_IterationEndsClearTheRecord(t *testing.T) {
+	ready := executor.Result{Output: "plan written", Signal: status.PlanReady}
 	tests := []struct {
 		name      string
 		results   []executor.Result
+		action    string // reply to a draft
+		continues string // prompt of the second call when it continues the session, "" for a new session
 		wantAsked bool
 		wantErr   string
 	}{
-		{name: "question", results: []executor.Result{{Output: planQuestionSignal}, {Signal: status.PlanReady}}, wantAsked: true},
-		{name: "plan draft", results: []executor.Result{{Output: planDraftSignal}, {Signal: status.PlanReady}}, wantAsked: true},
-		{name: "no signal", results: []executor.Result{{Output: "still exploring"}, {Signal: status.PlanReady}}},
-		{name: "plan ready", results: []executor.Result{{Output: "plan written", Signal: status.PlanReady}}},
+		{name: "question", results: []executor.Result{{Output: planQuestionSignal}, ready},
+			continues: planAnswerPrompt("Which cache backend?", "Redis"), wantAsked: true},
+		{name: "plan draft", results: []executor.Result{{Output: planDraftSignal}, ready}, action: "accept",
+			continues: planAcceptPrompt, wantAsked: true},
+		{name: "rejected draft", results: []executor.Result{{Output: planDraftSignal}}, action: "reject",
+			wantAsked: true, wantErr: "rejected"},
+		{name: "no signal", results: []executor.Result{{Output: "still exploring"}, ready}},
+		{name: "plan ready", results: []executor.Result{ready}},
 		{name: "FAILED signal", results: []executor.Result{{Signal: status.Failed}}, wantErr: "FAILED signal"},
 	}
 	for _, tc := range tests {
@@ -641,14 +655,14 @@ func TestPlanCreationPhase_IterationEndsClearTheRecord(t *testing.T) {
 			asked := false
 			collector := &inputCollectorMock{
 				AskQuestionFunc: func(context.Context, string, []string) (string, error) {
-					w.noRecord(t)
+					assert.Equal(t, idA, w.record(t).SessionID, "the record stays while the user answers")
 					asked = true
 					return "Redis", nil
 				},
 				AskDraftReviewFunc: func(context.Context, string, string) (string, string, error) {
-					w.noRecord(t)
+					assert.Equal(t, idA, w.record(t).SessionID, "the record stays while the user reviews")
 					asked = true
-					return "accept", "", nil
+					return tc.action, "", nil
 				},
 			}
 			sessions, calls := scriptedSessions(t, true, []string{idA, idB}, tc.results...)
@@ -670,17 +684,203 @@ func TestPlanCreationPhase_IterationEndsClearTheRecord(t *testing.T) {
 			require.Len(t, *calls, len(tc.results))
 			assertNewSession(t, (*calls)[0], idA, "plan prompt")
 			if len(*calls) > 1 {
-				assertNewSession(t, (*calls)[1], idB, "plan prompt")
+				if tc.continues != "" {
+					assertContinuedPlanSession(t, (*calls)[1], tc.continues)
+				} else {
+					assertNewSession(t, (*calls)[1], idB, "plan prompt")
+				}
 			}
 			w.noRecord(t)
 		})
 	}
 }
 
-// open question 7: the process dies after the user answered a QUESTION and before the next iteration.
-// the record was deleted before the user was asked, so the restart starts a fresh session, and the
-// answer is in the progress file that the fresh session reads.
-func TestPlanCreationPhase_DeathAfterAnswerStartsFresh(t *testing.T) {
+// planCollector answers a question with "Redis" and a draft with the next review reply. onAsk, when
+// set, runs before each reply, so a test can change the world while the user thinks.
+func planCollector(onAsk func(), reviews ...planDraftReply) *inputCollectorMock {
+	idx := 0
+	asked := func() {
+		if onAsk != nil {
+			onAsk()
+		}
+	}
+	return &inputCollectorMock{
+		AskQuestionFunc: func(context.Context, string, []string) (string, error) {
+			asked()
+			return "Redis", nil
+		},
+		AskDraftReviewFunc: func(context.Context, string, string) (string, string, error) {
+			asked()
+			if idx >= len(reviews) {
+				return "", "", errors.New("no more mock draft responses")
+			}
+			idx++
+			return reviews[idx-1].action, reviews[idx-1].feedback, nil
+		},
+	}
+}
+
+type planDraftReply struct {
+	action   string
+	feedback string
+}
+
+func TestPlanCreationPhase_RepliesContinueTheSameSession(t *testing.T) {
+	w := newPlanWorld(t)
+	log := newMockLogger("")
+	sessions, calls := scriptedSessions(t, true, []string{idA},
+		executor.Result{Output: planQuestionSignal}, executor.Result{Output: planDraftSignal},
+		executor.Result{Output: planDraftSignal}, executor.Result{Signal: status.PlanReady})
+	collector := planCollector(nil, planDraftReply{action: "revise", feedback: "add a test task"},
+		planDraftReply{action: "accept"})
+
+	require.NoError(t, w.phase(t, sessions, log, collector).Run(t.Context()))
+
+	require.Len(t, *calls, 4)
+	assertNewSession(t, (*calls)[0], idA, "plan prompt")
+	assertContinuedPlanSession(t, (*calls)[1], planAnswerPrompt("Which cache backend?", "Redis"))
+	assertContinuedPlanSession(t, (*calls)[2], planRevisePrompt("add a test task"))
+	assertContinuedPlanSession(t, (*calls)[3], planAcceptPrompt)
+	assertLine(t, log, "continuing the plan session")
+	assertNoLineWith(t, log, "resuming")
+	assertNoLineWith(t, log, "not resumed")
+	assertNoSessionID(t, log, idA)
+	w.noRecord(t)
+}
+
+func TestPlanCreationPhase_ReplyStartsNewSessionWhenResumeIsNotPossible(t *testing.T) {
+	const feedback = "add a test task"
+	draft := executor.Result{Output: planDraftSignal}
+	ready := executor.Result{Signal: status.PlanReady}
+	revise := planDraftReply{action: "revise", feedback: feedback}
+	assertFullPrompt := func(t *testing.T, prompt string) {
+		t.Helper()
+		assert.True(t, strings.HasPrefix(prompt, "plan prompt"), "full prompt, got %q", prompt)
+		assert.Contains(t, prompt, "PREVIOUS DRAFT FEEDBACK")
+		assert.Contains(t, prompt, feedback)
+	}
+
+	t.Run("HEAD moved while the user replied", func(t *testing.T) {
+		w := newPlanWorld(t)
+		log := newMockLogger("")
+		sessions, calls := scriptedSessions(t, true, []string{idA, idB}, draft, ready)
+		collector := planCollector(func() { w.head = "head-2" }, revise)
+
+		require.NoError(t, w.phase(t, sessions, log, collector).Run(t.Context()))
+
+		require.Len(t, *calls, 2)
+		assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[1].spec)
+		assertFullPrompt(t, (*calls)[1].prompt)
+		assertLine(t, log, "previous plan session not resumed: HEAD changed")
+		assertNoSessionID(t, log, idA, idB)
+		w.noRecord(t)
+	})
+
+	t.Run("refused resume", func(t *testing.T) {
+		w := newPlanWorld(t)
+		log := newMockLogger("")
+		refused := executor.Result{Error: errors.New("exit status 1"), DiagnosticText: "No conversation found with session ID"}
+		sessions, calls := scriptedSessions(t, true, []string{idA, idB}, draft, refused, ready)
+
+		require.NoError(t, w.phase(t, sessions, log, planCollector(nil, revise)).Run(t.Context()))
+
+		require.Len(t, *calls, 3)
+		assertContinuedPlanSession(t, (*calls)[1], planRevisePrompt(feedback))
+		assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[2].spec)
+		assertFullPrompt(t, (*calls)[2].prompt)
+		assertLine(t, log, "previous plan session no longer exists, starting a new session")
+		assertNoSessionID(t, log, idA, idB)
+		w.noRecord(t)
+	})
+
+	t.Run("no session store", func(t *testing.T) {
+		w := newPlanWorld(t)
+		w.noStore = true
+		sessions, calls := scriptedSessions(t, true, []string{idA, idB}, draft, ready)
+
+		require.NoError(t, w.phase(t, sessions, newMockLogger(""), planCollector(nil, revise)).Run(t.Context()))
+
+		require.Len(t, *calls, 2)
+		assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[1].spec)
+		assertFullPrompt(t, (*calls)[1].prompt)
+	})
+
+	t.Run("executor cannot resume", func(t *testing.T) {
+		w := newPlanWorld(t)
+		sessions, calls := scriptedSessions(t, false, nil)
+		results := []executor.Result{draft, ready}
+		var prompts []string
+		sessions.RunFunc = func(_ context.Context, prompt string) executor.Result {
+			prompts = append(prompts, prompt)
+			return results[len(prompts)-1]
+		}
+
+		require.NoError(t, w.phase(t, sessions, newMockLogger(""), planCollector(nil, revise)).Run(t.Context()))
+
+		assert.Empty(t, *calls)
+		require.Len(t, prompts, 2)
+		assertFullPrompt(t, prompts[1])
+		w.noRecord(t)
+	})
+}
+
+// the retry of a timed-out continuation sends the reply again. a second timeout drops the session, and
+// the new session gets the full prompt with the revision feedback.
+func TestPlanCreationPhase_TimedOutContinuation(t *testing.T) {
+	w := newPlanWorld(t)
+	log := newMockLogger("")
+	sessions, calls := scriptedSessions(t, true, []string{idA, idB},
+		executor.Result{Output: planDraftSignal}, executor.Result{}, executor.Result{}, executor.Result{Signal: status.PlanReady})
+	phase := w.phase(t, sessions, log, planCollector(nil, planDraftReply{action: "revise", feedback: "add a test task"}))
+	timedOut := ExecutionResult{TimedOut: true}
+	phase.policy = newScriptedTestPolicy(log, ExecutionResult{Result: executor.Result{Output: planDraftSignal}}, timedOut, timedOut)
+
+	require.NoError(t, phase.Run(t.Context()))
+
+	require.Len(t, *calls, 4)
+	assertContinuedPlanSession(t, (*calls)[1], planRevisePrompt("add a test task"))
+	assertContinuedPlanSession(t, (*calls)[2], planRevisePrompt("add a test task"))
+	assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[3].spec)
+	assert.Contains(t, (*calls)[3].prompt, "PREVIOUS DRAFT FEEDBACK")
+	w.noRecord(t)
+}
+
+// a failed input keeps the record: a restart resumes the session that asked
+func TestPlanCreationPhase_InputErrorKeepsRecord(t *testing.T) {
+	for name, output := range map[string]string{"question": planQuestionSignal, "draft": planDraftSignal} {
+		t.Run(name, func(t *testing.T) {
+			w := newPlanWorld(t)
+			sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Output: output})
+			collector := &inputCollectorMock{
+				AskQuestionFunc: func(context.Context, string, []string) (string, error) { return "", errors.New("EOF") },
+				AskDraftReviewFunc: func(context.Context, string, string) (string, string, error) {
+					return "", "", errors.New("EOF")
+				},
+			}
+
+			require.ErrorContains(t, w.phase(t, sessions, newMockLogger(""), collector).Run(t.Context()), "EOF")
+
+			assert.Equal(t, idA, w.record(t).SessionID)
+		})
+	}
+}
+
+func TestPlanCreationPhase_MaxIterationsAfterQuestionClearsRecord(t *testing.T) {
+	w := newPlanWorld(t)
+	question := executor.Result{Output: planQuestionSignal}
+	sessions, calls := scriptedSessions(t, true, []string{idA}, question, question, question, question, question)
+	phase := w.phase(t, sessions, newMockLogger(""), planCollector(nil))
+	phase.cfg.MaxIterations = 10
+
+	require.ErrorContains(t, phase.Run(t.Context()), "max plan iterations (5)")
+
+	require.Len(t, *calls, 5)
+	w.noRecord(t)
+}
+
+// the process dies after the user answered a QUESTION and before the next iteration. the record stays,
+// so the restart resumes the session, and the answer is in the progress file that the session reads.
+func TestPlanCreationPhase_DeathAfterAnswerResumesSession(t *testing.T) {
 	t.Chdir(t.TempDir())
 	w := newPlanWorld(t)
 	newLog := func() *progress.Logger {
@@ -705,7 +905,7 @@ func TestPlanCreationPhase_DeathAfterAnswerStartsFresh(t *testing.T) {
 	require.Len(t, *calls1, 1)
 	log1.SetFailed(err)
 	require.NoError(t, log1.Close())
-	w.noRecord(t)
+	assert.Equal(t, idA, w.record(t).SessionID)
 
 	// second process on the same progress file and store
 	log2 := newLog()
@@ -715,11 +915,11 @@ func TestPlanCreationPhase_DeathAfterAnswerStartsFresh(t *testing.T) {
 	require.NoError(t, log2.Close())
 
 	require.Len(t, *calls2, 1)
-	assertNewSession(t, (*calls2)[0], idB, "plan prompt")
+	assertResumedPlanSession(t, (*calls2)[0], idA)
 	data, readErr := os.ReadFile(log2.Path())
 	require.NoError(t, readErr)
-	assert.Contains(t, string(data), "ANSWER: Redis", "the fresh session reads the answer from the progress file")
-	assert.NotContains(t, string(data), "resuming the interrupted")
+	assert.Contains(t, string(data), "ANSWER: Redis", "the resumed session reads the answer from the progress file")
+	assert.Contains(t, string(data), "resuming the interrupted plan session of the previous run")
 	assert.NotContains(t, string(data), idA)
 	assert.NotContains(t, string(data), idB)
 	w.noRecord(t)

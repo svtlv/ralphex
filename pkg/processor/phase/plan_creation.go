@@ -9,16 +9,23 @@ import (
 	"github.com/svtlv/ralphex/pkg/status"
 )
 
-type draftReviewResult struct {
-	handled  bool
-	feedback string
-	err      error
+// planOpenItem is the output of a plan session that waits for the user: a question or a plan draft.
+type planOpenItem struct {
+	question *QuestionPayload // nil for a draft
+	draft    string           // empty for a question
+}
+
+// planUserReply is what the user said about an open item.
+type planUserReply struct {
+	continuation string // prompt that carries the reply to the session which waits for it
+	feedback     string // revision feedback, also appended to the full prompt of a new session
 }
 
 type planIterationOutcome struct {
-	done      bool
-	feedback  string
-	keepRound bool // the session timed out, so the retry of the iteration resumes it
+	done         bool
+	feedback     string
+	continuation string // reply of the user for the session of the next iteration
+	keepRound    bool   // the session timed out, so the retry of the iteration resumes it
 }
 
 // PlanCreationPhase runs interactive plan creation.
@@ -74,9 +81,13 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 	var lastRevisionFeedback string
 
 	// one round per plan iteration. a timed-out iteration keeps its round, so the retry resumes the
-	// same session instead of repeating the research. an executor error, a canceled context and an
-	// interrupted sleep keep the session record, so a restarted ralphex can resume the session.
+	// same session instead of repeating the research. after a question or a draft the session record
+	// stays, and the round of the next iteration restores it and sends the reply of the user. an
+	// executor error, a canceled context, an input error and an interrupted sleep also keep the
+	// record, so a restarted ralphex can resume the session.
 	var round *sessionRound
+	var continuation string
+	var keepRound bool
 	for i := 1; i <= maxPlanIterations; i++ {
 		select {
 		case <-ctx.Done():
@@ -86,8 +97,8 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 
 		p.log.PrintSection(status.NewPlanIterationSection(i))
 
-		if round == nil {
-			round = p.newRound(ctx)
+		if !keepRound {
+			round = p.newRound(ctx, continuation)
 		}
 		outcome, err := p.runIteration(ctx, round, lastRevisionFeedback)
 		if err != nil {
@@ -97,9 +108,7 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 			return nil
 		}
 		lastRevisionFeedback = outcome.feedback
-		if !outcome.keepRound {
-			round = nil
-		}
+		continuation, keepRound = outcome.continuation, outcome.keepRound
 
 		if err := p.policy.Sleep(ctx, p.iterationDelay); err != nil {
 			return fmt.Errorf("interrupted: %w", err)
@@ -107,20 +116,22 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 	}
 
 	if round != nil {
-		// the last iteration timed out and kept its round, which would leave the record behind
+		// no iteration is left to continue the session, so a record must not stay behind
 		round.Done()
 	}
 	return fmt.Errorf("max plan iterations (%d) reached without completion", maxPlanIterations)
 }
 
-// newRound creates the session helper of one plan iteration. the record keeps the hash of the plan
-// description, because no plan file exists yet, and no base ref, because plan creation has no review
-// range. the deps are late bound, so the store is built here and not in the constructor.
-func (p *PlanCreationPhase) newRound(ctx context.Context) *sessionRound {
+// newRound creates the session helper of one plan iteration. continuation is the reply of the user
+// to the previous iteration, empty when there is none (see withContinuation). the record keeps the
+// hash of the plan description, because no plan file exists yet, and no base ref, because plan
+// creation has no review range. the deps are late bound, so the store is built here and not in the
+// constructor.
+func (p *PlanCreationPhase) newRound(ctx context.Context, continuation string) *sessionRound {
 	store := newRoundStore(p.cfg, p.deps, nil, stepPlanIteration,
 		withDescriptionHash(p.cfg.PlanDescription), withoutBaseRef())
 	round := newSessionRound(ctx, p.exec, p.cfg.sessionTimeout(), resumePlanPrompt, p.log, status.PhasePlan,
-		withRoundStore(store))
+		withRoundStore(store), withContinuation(continuation))
 	if p.git.hasGit() {
 		round.head = p.git.headHash
 	}
@@ -128,9 +139,9 @@ func (p *PlanCreationPhase) newRound(ctx context.Context) *sessionRound {
 }
 
 // runIteration runs one plan iteration in round. an executor error and a canceled context keep the
-// session record and a timeout keeps the round. every other end calls Done before the output is
-// handled, so the record is gone when the user is asked: a process that dies during the answer starts
-// a fresh session, which reads the answer and the draft feedback from the progress file.
+// session record and a timeout keeps the round. a question or a draft also keeps the record, because
+// the session waits for the reply of the user. PLAN_READY, a FAILED signal, a rejected draft and an
+// output with no signal end the session, so they call Done.
 func (p *PlanCreationPhase) runIteration(ctx context.Context, round *sessionRound, lastRevisionFeedback string) (planIterationOutcome, error) {
 	prompt := p.prompts.PlanPrompt()
 	if lastRevisionFeedback != "" {
@@ -168,41 +179,58 @@ func (p *PlanCreationPhase) runIteration(ctx context.Context, round *sessionRoun
 		return planIterationOutcome{feedback: lastRevisionFeedback, keepRound: true}, nil
 	}
 
-	round.Done()
-
-	draftResult := p.handleDraft(ctx, result.Output)
-	if draftResult.err != nil {
-		return planIterationOutcome{}, draftResult.err
-	}
-	if draftResult.handled {
-		return planIterationOutcome{feedback: draftResult.feedback}, nil
-	}
-
-	handled, err := p.handleQuestion(ctx, result.Output)
-	if err != nil {
-		return planIterationOutcome{}, err
-	}
-	if handled {
+	item, ok := p.parseOpenItem(result.Output)
+	if !ok {
+		round.Done()
 		return planIterationOutcome{}, nil
 	}
 
-	return planIterationOutcome{}, nil
+	reply, err := p.askUser(ctx, item)
+	if err != nil {
+		if errors.Is(err, ErrUserRejectedPlan) {
+			round.Done()
+		}
+		return planIterationOutcome{}, err
+	}
+	return planIterationOutcome{feedback: reply.feedback, continuation: reply.continuation}, nil
 }
 
-func (p *PlanCreationPhase) handleDraft(ctx context.Context, output string) draftReviewResult {
-	planContent, draftErr := ParsePlanDraftPayload(output)
-	if draftErr != nil {
-		if !errors.Is(draftErr, ErrNoPlanDraftSignal) {
-			p.log.Print("warning: %v", draftErr)
-		}
-		return draftReviewResult{handled: false}
+// parseOpenItem reads the plan draft or the question from the session output. a draft wins over a
+// question. a malformed signal only warns, and ok is false when the output holds neither.
+func (p *PlanCreationPhase) parseOpenItem(output string) (item planOpenItem, ok bool) {
+	draft, err := ParsePlanDraftPayload(output)
+	if err == nil {
+		return planOpenItem{draft: draft}, true
+	}
+	if !errors.Is(err, ErrNoPlanDraftSignal) {
+		p.log.Print("warning: %v", err)
 	}
 
+	question, err := ParseQuestionPayload(output)
+	if err == nil {
+		return planOpenItem{question: question}, true
+	}
+	if !errors.Is(err, ErrNoQuestionSignal) {
+		p.log.Print("warning: %v", err)
+	}
+	return planOpenItem{}, false
+}
+
+// askUser shows the open item to the user and logs the reply. a rejected draft returns
+// ErrUserRejectedPlan.
+func (p *PlanCreationPhase) askUser(ctx context.Context, item planOpenItem) (planUserReply, error) {
+	if item.question != nil {
+		return p.askQuestion(ctx, item.question)
+	}
+	return p.askDraftReview(ctx, item.draft)
+}
+
+func (p *PlanCreationPhase) askDraftReview(ctx context.Context, draft string) (planUserReply, error) {
 	p.log.Print("plan draft ready for review")
 
-	action, feedback, askErr := p.deps.InputCollector.AskDraftReview(ctx, "Review the plan draft", planContent)
-	if askErr != nil {
-		return draftReviewResult{handled: true, err: fmt.Errorf("collect draft review: %w", askErr)}
+	action, feedback, err := p.deps.InputCollector.AskDraftReview(ctx, "Review the plan draft", draft)
+	if err != nil {
+		return planUserReply{}, fmt.Errorf("collect draft review: %w", err)
 	}
 
 	p.log.LogDraftReview(action, feedback)
@@ -210,34 +238,26 @@ func (p *PlanCreationPhase) handleDraft(ctx context.Context, output string) draf
 	switch action {
 	case "accept":
 		p.log.Print("draft accepted, continuing to write plan file...")
-		return draftReviewResult{handled: true}
+		return planUserReply{continuation: planAcceptPrompt}, nil
 	case "revise":
 		p.log.Print("revision requested, re-running with feedback...")
-		return draftReviewResult{handled: true, feedback: feedback}
+		return planUserReply{continuation: planRevisePrompt(feedback), feedback: feedback}, nil
 	case "reject":
 		p.log.Print("plan rejected by user")
-		return draftReviewResult{handled: true, err: ErrUserRejectedPlan}
+		return planUserReply{}, ErrUserRejectedPlan
 	}
 
-	return draftReviewResult{handled: true}
+	return planUserReply{}, nil
 }
 
-func (p *PlanCreationPhase) handleQuestion(ctx context.Context, output string) (bool, error) {
-	question, err := ParseQuestionPayload(output)
-	if err != nil {
-		if !errors.Is(err, ErrNoQuestionSignal) {
-			p.log.Print("warning: %v", err)
-		}
-		return false, nil
-	}
-
+func (p *PlanCreationPhase) askQuestion(ctx context.Context, question *QuestionPayload) (planUserReply, error) {
 	p.log.LogQuestion(question.Question, question.Options)
 
-	answer, askErr := p.deps.InputCollector.AskQuestion(ctx, question.Question, question.Options)
-	if askErr != nil {
-		return true, fmt.Errorf("collect answer: %w", askErr)
+	answer, err := p.deps.InputCollector.AskQuestion(ctx, question.Question, question.Options)
+	if err != nil {
+		return planUserReply{}, fmt.Errorf("collect answer: %w", err)
 	}
 
 	p.log.LogAnswer(answer)
-	return true, nil
+	return planUserReply{continuation: planAnswerPrompt(question.Question, answer)}, nil
 }
