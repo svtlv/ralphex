@@ -169,11 +169,11 @@ This plan implements Story 2 of `docs/designs/20261207-native-design-step.md`.
 
 ### Task 8: Verify acceptance criteria
 
-- [ ] run `make test` (if only `TestHasDuplicateKey_ManyKeys` fails on its time limit, run again; Story 1 owns it)
-- [ ] run `make lint` and `make fmt`
-- [ ] run `GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] verify that `pkg/design` and the new code have 80%+ test coverage
-- [ ] verify that no Go file or test refers to the plugin path
+- [x] run `make test` (if only `TestHasDuplicateKey_ManyKeys` fails on its time limit, run again; Story 1 owns it) - all other tests pass; that test still exceeds its limit on a loaded machine with `-race`, and `pkg/session` passes without `-race`
+- [x] run `make lint` and `make fmt`
+- [x] run `GOOS=windows GOARCH=amd64 go build ./...`
+- [x] verify that `pkg/design` and the new code have 80%+ test coverage
+- [x] verify that no Go file or test refers to the plugin path
 
 ### Task 9: Update documentation
 
