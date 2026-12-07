@@ -83,24 +83,32 @@ The loop will:
 
 **Handling user responses:**
 
-If user ACCEPTS (progress file contains "DRAFT REVIEW: accept"):
+The progress file keeps every draft decision as a "[timestamp] DRAFT REVIEW: <action>" line. The last DRAFT REVIEW line is the current decision. Earlier DRAFT REVIEW lines are history - do not act on them.
+
+Two exceptions:
+- a reject with a "--- restarted at" line after it belongs to an earlier run. Ignore that reject.
+- a DRAFT REVIEW line with a "starting plan creation again" line after it belongs to a plan that was removed. Ignore that line.
+
+In both cases there is no current decision. Do not write the plan file and do not send TASK_FAILED for it - create the plan and present a draft as usual.
+
+If user ACCEPTS (the last DRAFT REVIEW line is "DRAFT REVIEW: accept"):
 - Proceed to Step 4 to write the plan file to disk
 - Then emit PLAN_READY
 
-If user requests REVISION (progress file contains "DRAFT REVIEW: revise" and "FEEDBACK:"):
-- Read the feedback from the progress file
+If user requests REVISION (the last DRAFT REVIEW line is "DRAFT REVIEW: revise"):
+- Read the feedback from the "FEEDBACK:" line that follows it in the progress file
 - Feedback may be free-form text (from "Revise") or a unified diff with interpretation instructions (from "Interactive review" where the user edited the plan in $EDITOR). Both formats indicate what the user wants changed — apply the requested modifications
 - Modify the plan based on the feedback
 - Emit a new PLAN_DRAFT with the updated plan
 - STOP and wait for next review
 
-If user REJECTS (progress file contains "DRAFT REVIEW: reject"):
+If user REJECTS (the last DRAFT REVIEW line is "DRAFT REVIEW: reject" and no "--- restarted at" line comes after it):
 - Output exactly: <<<RALPHEX:TASK_FAILED>>>
 - STOP immediately - the user has cancelled plan creation
 
 ## Step 4: Write Plan File (after draft accepted)
 
-This step executes ONLY after the user accepts your draft (progress file contains "DRAFT REVIEW: accept").
+This step executes ONLY after the user accepts your draft (the last DRAFT REVIEW line in the progress file is "DRAFT REVIEW: accept").
 
 Write the accepted plan to disk:
 

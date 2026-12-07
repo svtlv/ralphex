@@ -1264,6 +1264,14 @@ func writePhasesRecord(t *testing.T, progressPath string) string {
 	return store.Path()
 }
 
+// writePlanState stores a plan state file beside progressPath and returns its path.
+func writePlanState(t *testing.T, progressPath string) string {
+	t.Helper()
+	store := session.NewPlanStateStore(progressPath)
+	require.NoError(t, store.Write(session.PlanState{TaskHash: "abc", Started: time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)}))
+	return store.Path()
+}
+
 func TestNewLogger_CompletedLogArchivesAndDeletesRunFiles(t *testing.T) {
 	tmpDir := t.TempDir()
 	origDir, _ := os.Getwd()
@@ -1275,6 +1283,8 @@ func TestNewLogger_CompletedLogArchivesAndDeletesRunFiles(t *testing.T) {
 	recordPath := writeSessionRecord(t, canonical)
 	phasesPath := writePhasesRecord(t, canonical)
 	assert.Equal(t, filepath.Join(filepath.Dir(canonical), "phases-feature.json"), phasesPath)
+	planStatePath := writePlanState(t, canonical)
+	assert.Equal(t, filepath.Join(filepath.Dir(canonical), "plan-state-feature.json"), planStatePath)
 
 	l, err := NewLogger(cfg, testColors(), &status.PhaseHolder{})
 	require.NoError(t, err)
@@ -1282,6 +1292,7 @@ func TestNewLogger_CompletedLogArchivesAndDeletesRunFiles(t *testing.T) {
 
 	assert.NoFileExists(t, recordPath)
 	assert.NoFileExists(t, phasesPath)
+	assert.NoFileExists(t, planStatePath)
 
 	archives, globErr := filepath.Glob(filepath.Join(tmpDir, progressDir, "history", "feature", "*"))
 	require.NoError(t, globErr)
@@ -1324,6 +1335,7 @@ func TestNewLogger_PhasesFileLifecycle(t *testing.T) {
 			phasesPath := writePhasesRecord(t, canonical)
 			before, err := os.ReadFile(phasesPath) //nolint:gosec // test file path from t.TempDir
 			require.NoError(t, err)
+			planStatePath := writePlanState(t, canonical)
 
 			cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
 			l, err := NewLogger(cfg, testColors(), &status.PhaseHolder{})
@@ -1333,6 +1345,7 @@ func TestNewLogger_PhasesFileLifecycle(t *testing.T) {
 			after, readErr := os.ReadFile(phasesPath) //nolint:gosec // test file path from t.TempDir
 			require.NoError(t, readErr, "a failed or interrupted run must keep its phases file")
 			assert.Equal(t, before, after)
+			assert.FileExists(t, planStatePath)
 			content, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
 			require.NoError(t, readErr)
 			assert.Contains(t, string(content), "old run", "the log of a failed run is preserved")
@@ -1418,6 +1431,37 @@ func TestNewLogger_SessionDeleteFailureStillDeletesPhasesFile(t *testing.T) {
 	assert.Contains(t, err.Error(), "clear completed run's session")
 	assert.NotContains(t, err.Error(), "clear completed run's phases")
 	assert.NoFileExists(t, phasesPath, "a session failure must not stop the phases file delete")
+}
+
+func TestNewLogger_PlanStateDeleteFailureKeepsCompletedLog(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	recordPath := writeSessionRecord(t, canonical)
+	phasesPath := writePhasesRecord(t, canonical)
+	// a non-empty directory at the plan state path cannot be removed on any platform
+	require.NoError(t, os.MkdirAll(filepath.Join(session.PlanStatePath(canonical), "child"), 0o750))
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "clear completed run's plan state")
+	assert.Contains(t, err.Error(), "delete plan state record")
+	assert.NotContains(t, err.Error(), "rollback new archive")
+
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after, "the Completed: footer must stay until the plan state is gone")
+	archives, globErr := filepath.Glob(filepath.Join(tmpDir, progressDir, "history", "feature", "*"))
+	require.NoError(t, globErr)
+	assert.Empty(t, archives, "the new archive must be withdrawn")
+	assert.NoFileExists(t, recordPath)
+	assert.NoFileExists(t, phasesPath)
 }
 
 // pins the regression where archives matched the dashboard's progress-*.txt walk and each was replayed as its own session

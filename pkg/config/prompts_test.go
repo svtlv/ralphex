@@ -321,6 +321,28 @@ func TestPromptLoader_loadPromptFromEmbedFS_StripsLeadingCommentsPreservesBodyHe
 	assert.Contains(t, content, "## Overview")
 }
 
+func TestPromptLoader_loadPromptFromEmbedFS_MakePlanDraftDecisionRules(t *testing.T) {
+	pl := &promptLoader{embedFS: defaultsFS}
+	content, err := pl.loadPromptFromEmbedFS("defaults/prompts/make_plan.txt")
+	require.NoError(t, err)
+
+	tests := []struct{ name, want string }{
+		{name: "last line wins", want: "The last DRAFT REVIEW line is the current decision."},
+		{name: "reject of an earlier run", want: `a reject with a "--- restarted at" line after it belongs to an earlier run. Ignore that reject.`},
+		{name: "decision for a removed plan", want: `a DRAFT REVIEW line with a "starting plan creation again" line after it belongs to a plan that was removed.`},
+		{name: "accept rule", want: `If user ACCEPTS (the last DRAFT REVIEW line is "DRAFT REVIEW: accept")`},
+		{name: "revise rule", want: `If user requests REVISION (the last DRAFT REVIEW line is "DRAFT REVIEW: revise")`},
+		{name: "reject rule", want: `If user REJECTS (the last DRAFT REVIEW line is "DRAFT REVIEW: reject" and no "--- restarted at" line`},
+		{name: "write step rule", want: `(the last DRAFT REVIEW line in the progress file is "DRAFT REVIEW: accept")`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, content, tc.want)
+		})
+	}
+	assert.NotContains(t, content, `progress file contains "DRAFT REVIEW`, "no rule may match an earlier decision")
+}
+
 func TestPromptLoader_loadPromptFromEmbedFS_FinalizeStripsMetaComments(t *testing.T) {
 	pl := &promptLoader{embedFS: defaultsFS}
 	content, err := pl.loadPromptFromEmbedFS("defaults/prompts/finalize.txt")

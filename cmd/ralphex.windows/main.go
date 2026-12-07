@@ -1466,7 +1466,8 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 	// planCreationErr is scoped to the plan-creation phase only. If r.Run fails, the
 	// deferred Close writes "Failed:" so restart preserves Q&A history (issue #288).
 	// Follow-on execution errors (executePlan/runWithWorktree below) do not affect
-	// this log since plan creation already succeeded by that point.
+	// this log since plan creation already succeeded by that point. an interrupted
+	// continue question also sets it, so the restart keeps the plan state.
 	var planCreationErr error
 	defer func() { closePlanLog(baseLog, planCreationErr) }()
 
@@ -1484,15 +1485,14 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 	// create input collector
 	collector := newInputCollector(o.NoColor)
 
-	// record start time for finding the created plan
-	startTime := time.Now()
-
 	r := newPlanRunner(o, req, processor.Config{
 		PlanDescription: o.PlanDescription,
 		ProgressPath:    baseLog.Path(),
 		Mode:            processor.ModePlan,
 		MaxIterations:   maxIter,
 	}, baseLog, holder, collector, selector)
+	// a restart shows the saved question or draft, or reviews the plan that is already written
+	r.SetPlanStateStore(session.NewPlanStateStore(baseLog.Path()))
 	if req.GitSvc != nil {
 		// plan creation resumes the session of an interrupted iteration after a restart. the record
 		// sits beside the progress file, whose lock the run holds. --plan-review keeps no record
@@ -1508,8 +1508,7 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 		return wrapped
 	}
 
-	// find the newly created plan file
-	planFile := selector.FindRecent(startTime)
+	planFile := r.PlanFile()
 	elapsed := baseLog.Elapsed()
 
 	// print completion message with plan file path if found
@@ -1526,6 +1525,11 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 
 	// ask user if they want to continue with plan implementation
 	if !confirmContinue(ctx) {
+		// Ctrl+C is not a "no": a "Failed:" footer keeps the plan state, so the restart finds
+		// the written plan and asks again
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			planCreationErr = fmt.Errorf("continue question interrupted: %w", ctxErr)
+		}
 		printEpicHint(req, planFile)
 		return nil
 	}

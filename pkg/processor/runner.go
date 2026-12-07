@@ -160,6 +160,7 @@ type finalizePhaseRunner interface {
 
 type planCreationPhaseRunner interface {
 	Run(ctx context.Context) error
+	PlanFile() string
 }
 
 type planReviewPhaseRunner interface {
@@ -311,6 +312,21 @@ func (r *Runner) SetPhasesStore(s phase.PhasesStore) {
 	r.deps.Phases = s
 }
 
+// SetPlanStateStore sets the store that keeps the plan state beside the progress file, so a restarted
+// plan creation shows the saved question or draft and finds the plan that is already written.
+func (r *Runner) SetPlanStateStore(s phase.PlanStateStore) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.PlanState = s
+}
+
+// PlanFile returns the plan file of the plan creation, written in this run or in an earlier one. it is
+// empty in every other mode and when no file was found.
+func (r *Runner) PlanFile() string {
+	return r.phases.planCreation.PlanFile()
+}
+
 // SetBranchReader sets the reader of the current branch, which a session record is matched against.
 func (r *Runner) SetBranchReader(b phase.BranchReader) {
 	if r.deps == nil {
@@ -368,7 +384,6 @@ func (r *Runner) Run(ctx context.Context) error {
 
 // runPlan creates a plan interactively, then offers the plan review on the file the planner wrote.
 func (r *Runner) runPlan(ctx context.Context) error {
-	startTime := time.Now()
 	if err := r.phases.planCreation.Run(ctx); err != nil {
 		if errors.Is(err, ErrUserRejectedPlan) {
 			return ErrUserRejectedPlan
@@ -376,12 +391,7 @@ func (r *Runner) runPlan(ctx context.Context) error {
 		return fmt.Errorf("plan creation phase: %w", err)
 	}
 
-	// the planner writes the plan file itself, so find it the same way the caller does
-	if r.deps == nil || r.deps.PlanFinder == nil {
-		r.log.Print("plan file finder not configured, skipping plan review")
-		return nil
-	}
-	planFile := r.deps.PlanFinder.FindRecent(startTime)
+	planFile := r.PlanFile()
 	if planFile == "" {
 		r.log.Print("plan file not found, skipping plan review")
 		return nil

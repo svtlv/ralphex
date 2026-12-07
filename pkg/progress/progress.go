@@ -793,16 +793,16 @@ func progressCompletedAt(f *os.File, size int64) (time.Time, bool) {
 	return completedAt, true
 }
 
-// archiveAndTruncateCompleted archives a completed canonical log, deletes the session record and the
-// phases file that belong to it, truncates the canonical file, then prunes old archives. both files are
-// deleted before the truncate: the "Completed:" footer stays until they are gone, so neither a crash nor
-// a delete failure can leave a record that a later run resumes or a phases file that a later run uses
-// to skip phases. a delete failure withdraws the new archive and keeps the log. pruneWarn reports a
+// archiveAndTruncateCompleted archives a completed canonical log, deletes the session record, the
+// phases file and the plan state file that belong to it, truncates the canonical file, then prunes old
+// archives. the files are deleted before the truncate: the "Completed:" footer stays until they are gone,
+// so neither a crash nor a delete failure can leave a record that a later run resumes, a phases file that
+// a later run uses to skip phases or a plan state that a later run shows again. a delete failure withdraws the new archive and keeps the log. pruneWarn reports a
 // retention failure the caller should surface: once the canonical file is truncated the run is committed,
 // so an undeletable old archive must not stop it, and every NewLogger caller treats an error as fatal.
 // pruning runs last so a truncate failure keeps the log and the older archives as they were - pruning
-// first would delete the oldest archive to make room for one the rollback then withdraws. the session
-// record and the phases file stay deleted in that case.
+// first would delete the oldest archive to make room for one the rollback then withdraws. the files
+// beside the log stay deleted in that case.
 func archiveAndTruncateCompleted(f *os.File, size int64) (freshStart bool, pruneWarn, err error) {
 	completedAt, completed := progressCompletedAt(f, size)
 	if !completed {
@@ -825,17 +825,20 @@ func archiveAndTruncateCompleted(f *os.File, size int64) (freshStart bool, prune
 	return true, pruneWarn, nil
 }
 
-// clearCompletedRunFiles deletes the session record and the phases file beside a completed progress file.
-// both deletes are tried, so one failure does not leave the other file for a later run to read.
+// clearCompletedRunFiles deletes the session record, the phases file and the plan state file beside a
+// completed progress file. all deletes are tried, so one failure does not leave another file for a later run to read.
 func clearCompletedRunFiles(progressPath string) error {
-	var sessionErr, phasesErr error
+	var sessionErr, phasesErr, planStateErr error
 	if err := session.NewStore(progressPath).Clear(); err != nil {
 		sessionErr = fmt.Errorf("clear completed run's session: %w", err)
 	}
 	if err := session.NewPhasesStore(progressPath).Clear(); err != nil {
 		phasesErr = fmt.Errorf("clear completed run's phases: %w", err)
 	}
-	return errors.Join(sessionErr, phasesErr)
+	if err := session.NewPlanStateStore(progressPath).Clear(); err != nil {
+		planStateErr = fmt.Errorf("clear completed run's plan state: %w", err)
+	}
+	return errors.Join(sessionErr, phasesErr, planStateErr)
 }
 
 func rollbackProgressArchive(archivePath string, cause error) error {

@@ -28,6 +28,7 @@ const (
 //go:generate moq -out mocks/session_executor.go -pkg mocks -skip-ensure -fmt goimports . SessionExecutor
 //go:generate moq -out mocks/session_store.go -pkg mocks -skip-ensure -fmt goimports . SessionStore
 //go:generate moq -out mocks/phases_store.go -pkg mocks -skip-ensure -fmt goimports . PhasesStore
+//go:generate moq -out mocks/plan_state_store.go -pkg mocks -skip-ensure -fmt goimports . PlanStateStore
 
 // retryBackoff is the pause before re-running an iteration that timed out or hit
 // a transient retry pattern, applied in the task and review retry loops.
@@ -123,6 +124,20 @@ type PhasesStore interface {
 	Clear() error
 }
 
+// PlanStateStore keeps the plan state file that belongs to the current progress file: the open
+// question, the open draft or the written plan of a plan creation, so a restarted run can continue
+// with it. it does no locking: the run holds the progress file lock. *session.PlanStateStore
+// satisfies it.
+type PlanStateStore interface {
+	// Read returns the stored state. ok is false with a nil error when there is no file. a file with
+	// unusable content is deleted and the error wraps session.ErrDiscarded.
+	Read() (st session.PlanState, ok bool, err error)
+	// Write replaces the stored state.
+	Write(st session.PlanState) error
+	// Clear deletes the stored state. a missing file is not an error.
+	Clear() error
+}
+
 // BranchReader reports the current branch and the start of the review range. the session round
 // compares them with the values of a stored session record. *git.Service satisfies it.
 type BranchReader interface {
@@ -197,6 +212,8 @@ type PlanReviewLogger interface {
 type PlanFinder interface {
 	// FindRecent returns the most recently modified plan file changed after the given time, or "" when none.
 	FindRecent(startTime time.Time) string
+	// Find returns the plan file with this base name in the plans directory, or "" when there is none.
+	Find(name string) string
 }
 
 // Deps holds late-bound dependencies shared by phase engines.
@@ -210,6 +227,7 @@ type Deps struct {
 	Sessions       SessionStore
 	Phases         PhasesStore
 	Branch         BranchReader
+	PlanState      PlanStateStore
 }
 
 // ExecutionResult is the execution output plus phase-level timeout metadata.

@@ -35,6 +35,36 @@ Continue where you stopped. Do not repeat research or file reads that already fi
 Read the progress file named in the original instructions for the answers to your questions and for draft review feedback.
 Finish the step ` + resumeCompletionRules
 
+// the plan continuation prompts are sent to the plan session after the user acted on its output. the
+// session ended its turn on purpose, so each prompt carries what the user said (see withContinuation).
+// a retry of the turn sends the same prompt again, so each one also forbids to repeat finished work.
+const (
+	planContinuationStart = `The user replied to the output of your plan creation session.
+Continue where you stopped. Do not repeat research or file reads that already finished.
+`
+	planContinuationEnd = `
+Continue the plan creation ` + resumeCompletionRules
+
+	planAcceptPrompt = planContinuationStart + `
+The user accepted your plan draft. Write the plan file as the original instructions describe.
+If you already wrote that file, do not write a second one.
+` + planContinuationEnd
+)
+
+// planAnswerPrompt is the continuation after the user answered a question of the plan session.
+func planAnswerPrompt(question, answer string) string {
+	return fmt.Sprintf("%s\nYou asked this question:\n%s\n\nThe user gave this answer:\n%s\n%s",
+		planContinuationStart, question, answer, planContinuationEnd)
+}
+
+// planRevisePrompt is the continuation after the user asked for changes to the plan draft. the
+// feedback is free text or a diff of the draft that the user edited.
+func planRevisePrompt(feedback string) string {
+	return fmt.Sprintf("%s\nThe user asked for a revision of your plan draft with this feedback:\n%s\n\n"+
+		"Revise the plan and present the new draft as the original instructions describe.\n%s",
+		planContinuationStart, feedback, planContinuationEnd)
+}
+
 // resumeCodexReviewPrompt is sent when the external codex review step resumes its session.
 const resumeCodexReviewPrompt = `Your previous session for this external review was interrupted before it finished.
 Continue where you stopped. Do not repeat research or file reads that already finished.
@@ -291,9 +321,19 @@ func withResumeOnly() roundOption {
 	return func(r *sessionRound) { r.resumeOnly = true }
 }
 
+// withContinuation makes a resume send prompt in place of the resume prompt of the phase. a phase
+// uses it when the session ended its turn and the user replied: the session was not interrupted, so a
+// match of the record logs "continuing", and the reply starts a new turn with its own timeout
+// allowance. a new session never gets the prompt, because it holds no earlier turn: it receives the
+// full prompt, and its retries send the resume prompt. an empty prompt changes nothing.
+func withContinuation(prompt string) roundOption {
+	return func(r *sessionRound) { r.continuation = prompt }
+}
+
 // sessionRound owns the session of one phase step (one round of work done by one session at a
 // time). the first Run starts a session with the full prompt, later Runs resume it with the
-// phase's resume prompt, so a retry does not repeat the research. the session id lives in memory.
+// phase's resume prompt (or the continuation prompt, see withContinuation), so a retry does not
+// repeat the research. the session id lives in memory.
 // with a roundStore the round also keeps it in the session record, so a restarted ralphex can
 // resume the session (see restore). the progress log never holds an id.
 type sessionRound struct {
@@ -302,6 +342,7 @@ type sessionRound struct {
 	sess           SessionExecutor // nil when the executor cannot resume
 	sessionTimeout time.Duration
 	resumePrompt   string // sent instead of the full prompt when a session is resumed
+	continuation   string // sent instead of resumePrompt, empty once the round starts a new session
 	logger         Logger // nil logs nothing
 	phaseName      status.Phase
 
@@ -406,7 +447,11 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 		return r.runNew(ctx, prompt)
 	}
 
-	result := r.sess.RunSession(ctx, r.resumePrompt, executor.SessionSpec{ID: r.id, Resume: true, OnStart: r.onStart(false)})
+	resumePrompt := r.resumePrompt
+	if r.continuation != "" {
+		resumePrompt = r.continuation
+	}
+	result := r.sess.RunSession(ctx, resumePrompt, executor.SessionSpec{ID: r.id, Resume: true, OnStart: r.onStart(false)})
 	if r.shouldFallBack(ctx, result) {
 		// the CLI refused the resume, so the record of the refused session must go before the new one
 		// is written: a codex fallback that reports no banner id never calls OnStart, and the refused
@@ -493,6 +538,7 @@ func (r *sessionRound) runNew(ctx context.Context, prompt string) executor.Resul
 	// the flag is reset before the record template is built, so a replacement session writes
 	// timed_out=false and gets its own timeout allowance
 	r.timedOut = false
+	r.continuation = ""
 	id := r.sess.NewSessionID()
 	result := r.sess.RunSession(ctx, prompt, executor.SessionSpec{ID: id, OnStart: r.onStart(true)})
 	r.id = id
@@ -644,9 +690,15 @@ func (r *sessionRound) restore() {
 		return
 	}
 
-	r.logf("resuming the interrupted %s session of the previous run", r.phaseName)
 	r.id = rec.SessionID
-	r.timedOut = rec.TimedOut
+	if r.continuation != "" {
+		// the user replied to the session, so the timeout of an earlier turn does not count
+		r.logf("continuing the %s session", r.phaseName)
+		r.timedOut = false
+	} else {
+		r.logf("resuming the interrupted %s session of the previous run", r.phaseName)
+		r.timedOut = rec.TimedOut
+	}
 	// the record matched, so these values are also the ones the session started with
 	r.fpHash, r.fpBranch, r.fpBase, r.fpSet = planHash, branch, baseCommit, true
 }

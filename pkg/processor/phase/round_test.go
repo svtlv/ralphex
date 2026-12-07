@@ -702,6 +702,12 @@ func TestResumePrompts_KeepOriginalCompletionRules(t *testing.T) {
 		{name: "codex review", prompt: resumeCodexReviewPrompt, extra: []string{"format of the original instructions"}},
 		{name: "claude evaluation", prompt: resumeEvalPrompt},
 		{name: "finalize", prompt: resumeFinalizePrompt},
+		{name: "plan answer", prompt: planAnswerPrompt("Which store?", "A JSON file"),
+			extra: []string{"which store?", "a json file"}},
+		{name: "plan draft accepted", prompt: planAcceptPrompt,
+			extra: []string{"accepted your plan draft", "write the plan file", "do not write a second one"}},
+		{name: "plan draft revision", prompt: planRevisePrompt("split task 2, keep 100% coverage"),
+			extra: []string{"revision", "split task 2, keep 100% coverage", "present the new draft"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -787,6 +793,167 @@ func TestSessionRound_HeadCheckAfterRateLimit(t *testing.T) {
 			assert.Equal(t, len(tt.heads), idx)
 		})
 	}
+}
+
+func TestSessionRound_Continuation(t *testing.T) {
+	const cont = "the user replied"
+	tests := []struct {
+		name         string
+		continuation string
+		timedOut     bool // the record says that the earlier turn timed out
+		change       func(*roundWorld)
+		wantSpec     executor.SessionSpec
+		wantPrompt   string
+		wantLog      string
+		wantTimedOut bool
+	}{
+		{name: "matched record gets the continuation", continuation: cont,
+			wantSpec: executor.SessionSpec{ID: idA, Resume: true}, wantPrompt: cont,
+			wantLog: "continuing the review session"},
+		{name: "continuation resets the timeout flag", continuation: cont, timedOut: true,
+			wantSpec: executor.SessionSpec{ID: idA, Resume: true}, wantPrompt: cont,
+			wantLog: "continuing the review session"},
+		{name: "empty continuation changes nothing", timedOut: true,
+			wantSpec: executor.SessionSpec{ID: idA, Resume: true}, wantPrompt: resumeReviewPrompt,
+			wantLog: "resuming the interrupted review session of the previous run", wantTimedOut: true},
+		{name: "mismatch starts a new session with the full prompt", continuation: cont,
+			change:   func(w *roundWorld) { w.head = "head-2" },
+			wantSpec: executor.SessionSpec{ID: idB}, wantPrompt: "full",
+			wantLog: "previous review session not resumed: HEAD changed"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newRoundWorld(t)
+			w.interrupted(t)
+			if tt.timedOut {
+				rec := w.record(t)
+				rec.TimedOut = true
+				require.NoError(t, w.store.Write(rec))
+			}
+			if tt.change != nil {
+				tt.change(w)
+			}
+			mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{})
+			log := newMockLogger("")
+
+			w.round(mock, log, withContinuation(tt.continuation)).Run(t.Context(), "full")
+
+			require.Len(t, *calls, 1)
+			assert.Equal(t, tt.wantSpec, (*calls)[0].spec)
+			assert.Equal(t, tt.wantPrompt, (*calls)[0].prompt)
+			assert.Equal(t, []string{tt.wantLog}, logLines(log))
+			assert.Equal(t, tt.wantTimedOut, w.record(t).TimedOut)
+		})
+	}
+}
+
+// the new turn has its own allowance: one timeout keeps the session and the retry sends the reply again.
+func TestSessionRound_ContinuationTimeoutRetry(t *testing.T) {
+	w := newRoundWorld(t)
+	w.interrupted(t)
+	rec := w.record(t)
+	rec.TimedOut = true
+	require.NoError(t, w.store.Write(rec))
+
+	mock, calls := scriptedSessions(t, true, []string{idB}, executor.Result{}, executor.Result{})
+	round := w.round(mock, newMockLogger(""), withContinuation("reply"))
+
+	round.Run(t.Context(), "full")
+	round.noteTimedOut()
+	assert.True(t, w.record(t).TimedOut)
+	round.Run(t.Context(), "full")
+
+	require.Len(t, *calls, 2)
+	assert.Equal(t, executor.SessionSpec{ID: idA, Resume: true}, (*calls)[1].spec)
+	assert.Equal(t, "reply", (*calls)[1].prompt)
+}
+
+// a session that replaces a refused one never saw the first turn, so its retry sends the resume prompt.
+func TestSessionRound_ContinuationDroppedAfterRefusedResume(t *testing.T) {
+	w := newRoundWorld(t)
+	w.interrupted(t)
+	mock, calls := scriptedSessions(t, true, []string{idB},
+		executor.Result{DiagnosticText: "No conversation found", Error: errors.New("exit status 1")},
+		executor.Result{Error: errors.New("signal: killed")},
+		executor.Result{})
+	round := w.round(mock, newMockLogger(""), withContinuation("reply"))
+
+	round.Run(t.Context(), "full")
+	round.noteTimedOut()
+	round.Run(t.Context(), "full")
+
+	require.Len(t, *calls, 3)
+	assert.Equal(t, "reply", (*calls)[0].prompt)
+	assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[1].spec)
+	assert.Equal(t, "full", (*calls)[1].prompt)
+	assert.Equal(t, executor.SessionSpec{ID: idB, Resume: true}, (*calls)[2].spec)
+	assert.Equal(t, resumeReviewPrompt, (*calls)[2].prompt)
+}
+
+func TestSessionRound_ContinuationAfterRateLimit(t *testing.T) {
+	limited := executor.Result{Error: &executor.LimitPatternError{Pattern: "limit", HelpCmd: "usage"}}
+	tests := []struct {
+		name        string
+		moveHead    bool
+		wantSpecs   []executor.SessionSpec // the retry after the limit, then the retry of that call
+		wantPrompts []string
+	}{
+		{name: "same head sends the reply again",
+			wantSpecs:   []executor.SessionSpec{{ID: idA, Resume: true}, {ID: idA, Resume: true}},
+			wantPrompts: []string{"reply", "reply"}},
+		{name: "moved head drops the reply", moveHead: true,
+			wantSpecs:   []executor.SessionSpec{{ID: idB}, {ID: idB, Resume: true}},
+			wantPrompts: []string{"full", resumeReviewPrompt}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			w := newRoundWorld(t)
+			w.interrupted(t)
+			mock, calls := scriptedSessions(t, true, []string{idB}, limited, executor.Result{}, executor.Result{})
+			round := w.round(mock, newMockLogger(""), withContinuation("reply"))
+
+			round.Run(t.Context(), "full")
+			if tt.moveHead {
+				w.head = "head-2"
+			}
+			round.Run(t.Context(), "full")
+			round.Run(t.Context(), "full")
+
+			require.Len(t, *calls, 3)
+			assert.Equal(t, "reply", (*calls)[0].prompt)
+			for i, call := range (*calls)[1:] {
+				assert.Equal(t, tt.wantSpecs[i], call.spec, "retry %d", i)
+				assert.Equal(t, tt.wantPrompts[i], call.prompt, "retry %d", i)
+			}
+		})
+	}
+}
+
+// without a record there is no session to continue, so the round sends the full prompt.
+func TestSessionRound_ContinuationWithoutSessionSendsFullPrompt(t *testing.T) {
+	t.Run("no record", func(t *testing.T) {
+		w := newRoundWorld(t)
+		mock, calls := scriptedSessions(t, true, []string{idA}, executor.Result{})
+
+		w.round(mock, newMockLogger(""), withContinuation("reply")).Run(t.Context(), "full")
+
+		require.Len(t, *calls, 1)
+		assert.Equal(t, executor.SessionSpec{ID: idA}, (*calls)[0].spec)
+		assert.Equal(t, "full", (*calls)[0].prompt)
+	})
+
+	t.Run("executor cannot resume", func(t *testing.T) {
+		var prompts []string
+		exec := &fakeExecutor{run: func(_ context.Context, prompt string) executor.Result {
+			prompts = append(prompts, prompt)
+			return executor.Result{}
+		}}
+		round := newSessionRound(t.Context(), exec, 0, resumeReviewPrompt, nil, status.PhaseReview, withContinuation("reply"))
+
+		round.Run(t.Context(), "full")
+
+		assert.Equal(t, []string{"full"}, prompts)
+	})
 }
 
 // session ids in UUID form: the record store refuses any other form.
