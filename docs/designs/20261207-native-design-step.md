@@ -14,7 +14,7 @@
 | 1 | Plan creation continues where it stopped | none | done | `docs/plans/20261207-plan-creation-continues-where-it-stopped.md` | `feature/native-design-step-1-plan-creation-continues-where-it-stopped` | [#27](https://github.com/svtlv/ralphex/pull/27) |
 | 2 | Epic format and story start | none | done | `docs/plans/20261207-epic-format-and-story-start.md` | `feature/native-design-step-2-epic-format-and-story-start` | [#26](https://github.com/svtlv/ralphex/pull/26) |
 | 3 | Design mode | 1, 2 | done | `docs/plans/20261207-design-mode.md` | `feature/native-design-step-3-design-mode` | [#28](https://github.com/svtlv/ralphex/pull/28) |
-| 4 | Design review and documentation | 3 | queued | — | — | — |
+| 4 | Design review and documentation | 3 | done | `docs/plans/20261207-design-review-and-documentation.md` | `feature/native-design-step-4-design-review-and-documentation` | [#29](https://github.com/svtlv/ralphex/pull/29) |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
