@@ -20,6 +20,9 @@ type section struct {
 // stepsSection is the section that holds the dependency graph and the stories.
 const stepsSection = "Implementation steps"
 
+// openQuestionsSection holds the tables of the questions that the stories must settle.
+var openQuestionsSection = section{name: "Open questions", pattern: regexp.MustCompile(`^open questions`)}
+
 // requiredSections are the sections of an epic, in the order of their problems.
 var requiredSections = []section{
 	{name: "Goal", pattern: regexp.MustCompile(`^goals?`)},
@@ -27,7 +30,7 @@ var requiredSections = []section{
 	{name: "Today", pattern: regexp.MustCompile(`^(?:today|current state)`)},
 	{name: "Target architecture", pattern: regexp.MustCompile(`^target architecture`)},
 	{name: stepsSection, pattern: regexp.MustCompile(`^implementation (?:steps|stories)`)},
-	{name: "Open questions", pattern: regexp.MustCompile(`^open questions`)},
+	openQuestionsSection,
 	{name: "Decision log", pattern: regexp.MustCompile(`^decision log`)},
 }
 

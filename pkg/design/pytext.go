@@ -77,9 +77,23 @@ func cutRunes(s string, n int) string {
 	return s
 }
 
-// decode is Python's data.decode("utf-8", errors="replace"). a BOM stays in the text.
+// decode is Python's data.decode("utf-8", errors="replace"): one U+FFFD for each broken sequence.
+// strings.ToValidUTF8 gives only one for a whole run of bad bytes. a BOM stays in the text.
 func decode(data []byte) string {
-	return strings.ToValidUTF8(string(data), "\ufffd")
+	var b strings.Builder
+	b.Grow(len(data))
+	for i := 0; i < len(data); {
+		r, size := utf8.DecodeRune(data[i:])
+		if r == utf8.RuneError && size == 1 {
+			// the bytes that start a valid sequence but do not complete it are one broken sequence
+			for i+size < len(data) && !utf8.FullRune(data[i:i+size+1]) {
+				size++
+			}
+		}
+		b.WriteRune(r)
+		i += size
+	}
+	return b.String()
 }
 
 // splitLines is Python's text.replace("\r\n", "\n").split("\n"). a lone "\r" stays in its line.

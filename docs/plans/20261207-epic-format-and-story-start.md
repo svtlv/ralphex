@@ -108,12 +108,12 @@ This plan implements Story 2 of `docs/designs/20261207-native-design-step.md`.
 - Create: `pkg/design/brief.go`, `pkg/design/brief_test.go`
 - Create: `pkg/design/testdata/epic.md`, `pkg/design/testdata/story-2-brief.txt`
 
-- [ ] port `tables`, `split_row`, `section_body` and `step_questions` (Step or Story column, or "Story <id>" mentions; column order kept)
-- [ ] port `step_brief`: one line, same wording and punctuation, scope cut at 2000 runes, unknown id reported to the caller
-- [ ] create the fixture epic and generate the expected brief once with the reference `step_brief`; commit only the fixture and the expected text
-- [ ] compare once the reference and the Go port (verdict, problem count, briefs) on both repository epics and on edge-case inputs with a throwaway harness outside the repository; fix each difference and add it as a Go test case
-- [ ] write tests: golden brief, long scope cut, no dependencies, no questions, escaped pipes, questions without a story column, unknown id
-- [ ] run `go test ./pkg/design/...` - must pass before task 4
+- [x] port `tables`, `split_row`, `section_body` and `step_questions` (Step or Story column, or "Story <id>" mentions; column order kept)
+- [x] port `step_brief`: one line, same wording and punctuation, scope cut at 2000 runes, unknown id reported to the caller
+- [x] create the fixture epic and generate the expected brief once with the reference `step_brief`; commit only the fixture and the expected text
+- [x] compare once the reference and the Go port (verdict, problem count, briefs) on both repository epics and on edge-case inputs with a throwaway harness outside the repository; fix each difference and add it as a Go test case
+- [x] write tests: golden brief, long scope cut, no dependencies, no questions, escaped pipes, questions without a story column, unknown id
+- [x] run `go test ./pkg/design/...` - must pass before task 4
 
 ### Task 4: Git takes companion files with the plan
 
