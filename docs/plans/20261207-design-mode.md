@@ -117,22 +117,22 @@ The design run uses the plan creation phase with a second kind. It keeps the que
 - Modify: `pkg/input/input.go`, `pkg/processor/runner.go` (interface only), `pkg/session/plan_state.go`
 - Modify: the mocks and tests of these files
 
-- [ ] add a title parameter to `AskDraftReview`, so the collector prints `━━━ Plan Draft ━━━` or `━━━ Design Draft ━━━`; change `reviewed the plan` in the editor feedback to neutral draft wording; update the mocks
-- [ ] add a kind to `PlanCreationPhase` (plan or design) that holds the prompt, the draft title, the question (`Review the plan draft` or `Review the design draft`), the log texts, the resume prompt, the continuation prompts, the file finder and the draft check
-- [ ] keep every text and behavior of the plan kind unchanged
-- [ ] add an `EpicStore` consumer interface (`Write`, `Find`) as `Deps.Epics`, and `DesignPrompt()` to `PlanCreationPrompts`
-- [ ] in the design kind, check each draft before the user sees it; send the problems back to the session at most two times, also write them to the progress log, and never send back on the last iteration
-- [ ] add optional fields to `session.PlanState` for the pending revision: the user revision feedback, the check problems and the draft that they refer to; this draft is not an open item, so a restart does not show it
-- [ ] save the pending revision before the next session runs; keep both the feedback and the problems until a draft reaches the user, also through a question, a timeout and an output with no signal
-- [ ] on restart with a pending revision, send its feedback and problems to the resumed session in a design continuation prompt, not only the resume prompt
-- [ ] when problems remain, print them before the draft; do the same for a draft that a restart shows again
-- [ ] on accept, write the draft through `Deps.Epics`, save the file name in the plan state, delete the session record and end with no session; do this also for a replayed draft
-- [ ] keep the draft in the plan state when the write fails, so a restart shows it again
-- [ ] on restart with a saved epic, end at once; when the file no longer exists, log `starting design creation again` and reset the state
-- [ ] ignore PLAN_READY in the design kind; for a session that cannot continue, append the feedback, the problems and the previous draft of the pending revision to the full prompt
-- [ ] write tests with a mock executor: question, then draft, then accept writes an epic that passes the check; the answer and the revision continue the same session id; two send-backs, then the draft with problems; restart with an open question, an open draft and a written epic runs no executor call; write failure; reject
-- [ ] write tests for the pending revision: a stop between a failed check and the next draft, then a restart, gives the problems to a resumed session and to a new session; a revised draft that fails the check keeps the user feedback for a new session
-- [ ] run `make test` - must pass before task 4
+- [x] add a title parameter to `AskDraftReview`, so the collector prints `━━━ Plan Draft ━━━` or `━━━ Design Draft ━━━`; change `reviewed the plan` in the editor feedback to neutral draft wording; update the mocks
+- [x] add a kind to `PlanCreationPhase` (plan or design) that holds the prompt, the draft title, the question (`Review the plan draft` or `Review the design draft`), the log texts, the resume prompt, the continuation prompts, the file finder and the draft check
+- [x] keep every text and behavior of the plan kind unchanged
+- [x] add an `EpicStore` consumer interface (`Write`, `Find`) as `Deps.Epics`, and `DesignPrompt()` to `PlanCreationPrompts`
+- [x] in the design kind, check each draft before the user sees it; send the problems back to the session at most two times, also write them to the progress log, and never send back on the last iteration
+- [x] add optional fields to `session.PlanState` for the pending revision: the user revision feedback, the check problems and the draft that they refer to; this draft is not an open item, so a restart does not show it
+- [x] save the pending revision before the next session runs; keep both the feedback and the problems until a draft reaches the user, also through a question, a timeout and an output with no signal
+- [x] on restart with a pending revision, send its feedback and problems to the resumed session in a design continuation prompt, not only the resume prompt
+- [x] when problems remain, print them before the draft; do the same for a draft that a restart shows again
+- [x] on accept, write the draft through `Deps.Epics`, save the file name in the plan state, delete the session record and end with no session; do this also for a replayed draft
+- [x] keep the draft in the plan state when the write fails, so a restart shows it again
+- [x] on restart with a saved epic, end at once; when the file no longer exists, log `starting design creation again` and reset the state
+- [x] ignore PLAN_READY in the design kind; for a session that cannot continue, append the feedback, the problems and the previous draft of the pending revision to the full prompt
+- [x] write tests with a mock executor: question, then draft, then accept writes an epic that passes the check; the answer and the revision continue the same session id; two send-backs, then the draft with problems; restart with an open question, an open draft and a written epic runs no executor call; write failure; reject
+- [x] write tests for the pending revision: a stop between a failed check and the next draft, then a restart, gives the problems to a resumed session and to a new session; a revised draft that fails the check keeps the user feedback for a new session
+- [x] run `make test` - must pass before task 4
 
 ### Task 4: Runner mode, progress file and header
 

@@ -29,6 +29,7 @@ const (
 //go:generate moq -out mocks/session_store.go -pkg mocks -skip-ensure -fmt goimports . SessionStore
 //go:generate moq -out mocks/phases_store.go -pkg mocks -skip-ensure -fmt goimports . PhasesStore
 //go:generate moq -out mocks/plan_state_store.go -pkg mocks -skip-ensure -fmt goimports . PlanStateStore
+//go:generate moq -out mocks/epic_store.go -pkg mocks -skip-ensure -fmt goimports . EpicStore
 
 // retryBackoff is the pause before re-running an iteration that timed out or hit
 // a transient retry pattern, applied in the task and review retry loops.
@@ -190,7 +191,7 @@ type PlanCreationLogger interface {
 // InputCollector collects user input for interactive plan creation.
 type InputCollector interface {
 	AskQuestion(ctx context.Context, question string, options []string) (string, error)
-	AskDraftReview(ctx context.Context, question string, planContent string) (action string, feedback string, err error)
+	AskDraftReview(ctx context.Context, title, question, draft string) (action string, feedback string, err error)
 }
 
 // GitChecker reports git state used by review loops.
@@ -228,6 +229,15 @@ type Deps struct {
 	Phases         PhasesStore
 	Branch         BranchReader
 	PlanState      PlanStateStore
+	Epics          EpicStore
+}
+
+// EpicStore writes and finds the epics that a design creation makes. *design.Store satisfies it.
+type EpicStore interface {
+	// Write puts an accepted draft in an epic file and returns its path.
+	Write(draft string) (string, error)
+	// Find returns the path of the epic with this base name, or "" when there is none.
+	Find(name string) string
 }
 
 // ExecutionResult is the execution output plus phase-level timeout metadata.
@@ -262,9 +272,10 @@ type ExternalReviewPrompts interface {
 	CustomEvaluationPrompt(customOutput string) string
 }
 
-// PlanCreationPrompts renders interactive plan creation prompts.
+// PlanCreationPrompts renders interactive plan and design creation prompts.
 type PlanCreationPrompts interface {
 	PlanPrompt() string
+	DesignPrompt() string
 }
 
 // PlanReviewPrompts renders the plan review prompt and the planner revision prompt.

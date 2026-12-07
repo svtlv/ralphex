@@ -96,6 +96,48 @@ func TestPlanState_Transitions(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// a pending revision stays until a draft reaches the user, the file is written or the creation starts again
+func TestPlanState_Revision(t *testing.T) {
+	rev := &session.PlanRevision{Draft: "# old", Feedback: "shorter", SendBacks: 1}
+	tests := []struct {
+		name     string
+		change   func(s *planState)
+		wantKept bool
+	}{
+		{name: "a question keeps it", wantKept: true, change: func(s *planState) {
+			s.setOpenItem(planOpenItem{question: &QuestionPayload{Question: "which?", Options: []string{"a"}}})
+		}},
+		{name: "the reply to a question keeps it", wantKept: true, change: func(s *planState) { s.closeOpenItem() }},
+		{name: "a draft ends it", change: func(s *planState) { s.setOpenItem(planOpenItem{draft: "# new"}) }},
+		{name: "a written file ends it", change: func(s *planState) { s.setPlanFile("x.md") }},
+		{name: "a new start ends it", change: func(s *planState) { s.reset() }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestPlanStateStore(t)
+			s := loadPlanState(store, newMockLogger(""), "add cache")
+			s.setOpenItem(planOpenItem{draft: "# old"})
+
+			s.revise(rev)
+
+			st := readPlanState(t, store)
+			assert.Equal(t, rev, st.Revision)
+			assert.Empty(t, st.Draft, "the revised draft is no open item")
+			_, open := s.openItem()
+			assert.False(t, open)
+
+			tc.change(s)
+
+			st = readPlanState(t, store)
+			if tc.wantKept {
+				assert.Equal(t, rev, st.Revision)
+				return
+			}
+			assert.Nil(t, st.Revision)
+		})
+	}
+}
+
 func TestPlanState_NilStoreKeepsMemoryOnly(t *testing.T) {
 	log := newMockLogger("")
 	s := loadPlanState(nil, log, "add cache")

@@ -355,14 +355,15 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		var stdout bytes.Buffer
 		c := &TerminalCollector{stdin: strings.NewReader("1\n"), stdout: &stdout, noColor: true}
 
-		action, feedback, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		action, feedback, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.NoError(t, err)
 		assert.Equal(t, ActionAccept, action)
 		assert.Empty(t, feedback)
 
 		output := stdout.String()
-		assert.Contains(t, output, "Plan Draft")
+		assert.Contains(t, output, "━━━ Plan Draft ━━━\n")
+		assert.Contains(t, output, "\n━━━━━━━━━━━━━━━━━━\n")
 		assert.Contains(t, output, planContent)
 		assert.Contains(t, output, "Review the plan")
 		assert.Contains(t, output, "Accept")
@@ -371,13 +372,26 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		assert.Contains(t, output, "Reject")
 	})
 
+	t.Run("title of another draft", func(t *testing.T) {
+		var stdout bytes.Buffer
+		c := &TerminalCollector{stdin: strings.NewReader("1\n"), stdout: &stdout, noColor: true}
+
+		_, _, err := c.AskDraftReview(context.Background(), "Design Draft", "Review the design draft", planContent)
+
+		require.NoError(t, err)
+		output := stdout.String()
+		assert.Contains(t, output, "━━━ Design Draft ━━━\n")
+		assert.Contains(t, output, "\n━━━━━━━━━━━━━━━━━━━━\n", "the closing line is as wide as the header")
+		assert.NotContains(t, output, "Plan Draft")
+	})
+
 	t.Run("revise action with feedback", func(t *testing.T) {
 		var stdout bytes.Buffer
 		// select option 2 (Revise), then provide feedback
 		reader := &sequentialLineReader{lines: []string{"2", "Please add more details to the implementation steps"}}
 		c := &TerminalCollector{stdin: reader, stdout: &stdout, noColor: true}
 
-		action, feedback, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		action, feedback, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.NoError(t, err)
 		assert.Equal(t, ActionRevise, action)
@@ -391,7 +405,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		var stdout bytes.Buffer
 		c := &TerminalCollector{stdin: strings.NewReader("4\n"), stdout: &stdout, noColor: true}
 
-		action, feedback, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		action, feedback, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.NoError(t, err)
 		assert.Equal(t, ActionReject, action)
@@ -403,7 +417,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		reader := &sequentialLineReader{lines: []string{"2", ""}}
 		c := &TerminalCollector{stdin: reader, stdout: &stdout, noColor: true}
 
-		_, _, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		_, _, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "feedback cannot be empty")
@@ -414,7 +428,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		reader := &sequentialLineReader{lines: []string{"2", "   "}}
 		c := &TerminalCollector{stdin: reader, stdout: &stdout, noColor: true}
 
-		_, _, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		_, _, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "feedback cannot be empty")
@@ -426,7 +440,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		reader := &sequentialLineReader{lines: []string{"5", "1"}}
 		c := &TerminalCollector{stdin: reader, stdout: &stdout, noColor: true}
 
-		action, feedback, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		action, feedback, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.NoError(t, err)
 		assert.Equal(t, ActionAccept, action)
@@ -439,7 +453,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		reader := &sequentialLineReader{lines: []string{"abc", "0", "-1", "4"}}
 		c := &TerminalCollector{stdin: reader, stdout: &stdout, noColor: true}
 
-		action, feedback, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		action, feedback, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.NoError(t, err)
 		assert.Equal(t, ActionReject, action)
@@ -457,7 +471,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		}}
 		c := &TerminalCollector{stdin: reader, stdout: &stdout, noColor: true}
 
-		_, _, err := c.AskDraftReview(ctx, "Review the plan", planContent)
+		_, _, err := c.AskDraftReview(ctx, "Plan Draft", "Review the plan", planContent)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "select action")
@@ -468,7 +482,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		// "5" is out of range, then EOF on retry
 		c := &TerminalCollector{stdin: strings.NewReader("5\n"), stdout: &stdout, noColor: true}
 
-		_, _, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		_, _, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "select action")
@@ -478,7 +492,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		var stdout bytes.Buffer
 		c := &TerminalCollector{stdin: strings.NewReader(""), stdout: &stdout, noColor: true}
 
-		_, _, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		_, _, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "select action")
@@ -489,7 +503,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		// create a reader that returns "2\n" for selection, then EOF for feedback
 		c := &TerminalCollector{stdin: &eofAfterReader{data: "2\n"}, stdout: &stdout, noColor: true}
 
-		_, _, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		_, _, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "read feedback")
@@ -501,7 +515,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		var stdout bytes.Buffer
 		c := &TerminalCollector{stdin: strings.NewReader("1\n"), stdout: &stdout, noColor: true}
 
-		_, _, err := c.AskDraftReview(ctx, "Review the plan", planContent)
+		_, _, err := c.AskDraftReview(ctx, "Plan Draft", "Review the plan", planContent)
 
 		require.Error(t, err)
 	})
@@ -510,7 +524,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 		var stdout bytes.Buffer
 		c := &TerminalCollector{stdin: strings.NewReader("1\n"), stdout: &stdout, noColor: false}
 
-		action, _, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		action, _, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.NoError(t, err)
 		assert.Equal(t, ActionAccept, action)
@@ -533,11 +547,11 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 			},
 		}
 
-		action, feedback, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		action, feedback, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.NoError(t, err)
 		assert.Equal(t, ActionRevise, action)
-		assert.Contains(t, feedback, "user reviewed the plan in an editor and made changes")
+		assert.Contains(t, feedback, "user reviewed the draft in an editor and made changes")
 		assert.Contains(t, feedback, "added lines (+)")
 		assert.Contains(t, feedback, "--- original")
 		assert.Contains(t, feedback, "+++ annotated")
@@ -558,7 +572,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 			},
 		}
 
-		action, feedback, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		action, feedback, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.NoError(t, err)
 		assert.Equal(t, ActionAccept, action)
@@ -580,7 +594,7 @@ func TestTerminalCollector_AskDraftReview(t *testing.T) {
 			},
 		}
 
-		action, feedback, err := c.AskDraftReview(context.Background(), "Review the plan", planContent)
+		action, feedback, err := c.AskDraftReview(context.Background(), "Plan Draft", "Review the plan", planContent)
 
 		require.NoError(t, err)
 		assert.Equal(t, ActionAccept, action)

@@ -17,8 +17,9 @@ import (
 const PlanStateVersion = 1
 
 // PlanState keeps what a plan creation must show the user again after a restart. at most one of
-// Question, Draft and PlanFile is set. it holds no session id: the session record is the guard of
-// a session continuation.
+// Question, Draft and PlanFile is set. a design creation also keeps the revision that its next draft
+// must apply. the state holds no session id: the session record is the guard of a session
+// continuation.
 type PlanState struct {
 	Version  int       `json:"version"`
 	TaskHash string    `json:"task_hash"` // sha256 of the plan description
@@ -27,6 +28,19 @@ type PlanState struct {
 	Options  []string  `json:"options,omitempty"`
 	Draft    string    `json:"draft,omitempty"`
 	PlanFile string    `json:"plan_file,omitempty"` // base name only
+
+	// Revision waits for a new draft. it can stand beside an open question, never beside an open
+	// draft or a written file.
+	Revision *PlanRevision `json:"revision,omitempty"`
+}
+
+// PlanRevision is a change that the session still has to make to a draft. no draft of it has reached
+// the user yet, so a restart does not show Draft: it sends the revision to the session.
+type PlanRevision struct {
+	Draft     string   `json:"draft"`                // the draft that the feedback and the problems refer to
+	Feedback  string   `json:"feedback,omitempty"`   // revision feedback of the user
+	Problems  []string `json:"problems,omitempty"`   // check problems of the draft
+	SendBacks int      `json:"send_backs,omitempty"` // times that problems went back since the user saw a draft
 }
 
 // PlanStatePath returns the plan state path that belongs to a progress file, in the same directory:
@@ -98,6 +112,10 @@ func (st PlanState) validate() error {
 		return errors.New("more than one open item")
 	case st.Question != "" && len(st.Options) == 0:
 		return errors.New("question without options")
+	case st.Revision != nil && st.Revision.Draft == "":
+		return errors.New("revision without a draft")
+	case st.Revision != nil && (st.Draft != "" || st.PlanFile != ""):
+		return errors.New("revision beside a draft or a plan file")
 	case st.PlanFile != "" && !isBaseName(st.PlanFile):
 		// ralphex resolves the name inside the plans directory only, so the file cannot select another path.
 		// a name outside UTF-8 cannot round-trip through JSON, so it is refused here too.

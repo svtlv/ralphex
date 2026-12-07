@@ -458,7 +458,7 @@ func TestPlanCreationPhase_Run_TimeoutSkipsOutputParsing(t *testing.T) {
 	require.NoError(t, err)
 	assert.Len(t, exec.RunCalls(), 2)
 	assert.Empty(t, inputCollector.AskQuestionCalls())
-	assertLogContains(t, log, "plan creation session timed out")
+	assertLine(t, log, "plan creation session timed out, retrying iteration...")
 }
 
 func TestPlanCreationPhase_Run_TimeoutPreservesRevisionFeedback(t *testing.T) {
@@ -499,6 +499,8 @@ type planWorld struct {
 	noStore     bool // the phases get no session store
 	states      *session.PlanStateStore
 	plansDir    string
+	kind        PlanKind  // kind of the phases, a plan by default
+	epics       EpicStore // epic store of the phases of a design world
 }
 
 func newPlanWorld(t *testing.T) *planWorld {
@@ -527,13 +529,14 @@ func (w *planWorld) phase(t *testing.T, exec Executor, log PlanCreationLogger, c
 	t.Helper()
 	deps := &Deps{
 		Branch: planBranches{t: t, w: w}, InputCollector: collector,
-		PlanState: w.states, PlanFinder: plan.NewSelector(w.plansDir, nil),
+		PlanState: w.states, PlanFinder: plan.NewSelector(w.plansDir, nil), Epics: w.epics,
 		Git: &gitCheckerMock{HeadHashFunc: func() (string, error) { return w.head, nil }},
 	}
 	if !w.noStore {
 		deps.Sessions = w.store
 	}
 	return NewPlanCreationPhase(PlanCreationPhaseOpts{
+		Kind: w.kind,
 		// the base ref is set on purpose: plan creation must keep none in its record
 		Cfg: Config{PlanDescription: w.description, MaxIterations: 50, BaseRef: "main", AppConfig: w.appCfg},
 		Log: log, Exec: exec, Policy: newScriptedTestPolicy(log), Prompts: testPrompts{}, Deps: deps,

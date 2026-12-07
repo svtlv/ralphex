@@ -1116,7 +1116,7 @@ func TestRunner_SetInputCollector_ReachesConcretePlanPhase(t *testing.T) {
 			assert.Equal(t, []string{"sqlite", "postgres"}, options)
 			return "sqlite", nil
 		},
-		AskDraftReviewFunc: func(_ context.Context, _ string, _ string) (string, string, error) {
+		AskDraftReviewFunc: func(_ context.Context, _ string, _ string, _ string) (string, string, error) {
 			return "accept", "", nil
 		},
 	}

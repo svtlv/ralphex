@@ -106,7 +106,7 @@ type Logger interface {
 // InputCollector provides interactive input collection for plan creation.
 type InputCollector interface {
 	AskQuestion(ctx context.Context, question string, options []string) (string, error)
-	AskDraftReview(ctx context.Context, question string, planContent string) (action string, feedback string, err error)
+	AskDraftReview(ctx context.Context, title, question, draft string) (action string, feedback string, err error)
 }
 
 // GitChecker provides git state inspection for the review loop.

@@ -1428,6 +1428,7 @@ type askQuestionCall struct {
 
 type askDraftReviewCall struct {
 	Ctx         context.Context
+	Title       string
 	Question    string
 	PlanContent string
 }
@@ -1490,9 +1491,9 @@ func (m *inputCollectorMock) AskQuestion(ctx context.Context, question string, o
 	return fn(ctx, question, options)
 }
 
-func (m *inputCollectorMock) AskDraftReview(ctx context.Context, question, planContent string) (string, string, error) {
+func (m *inputCollectorMock) AskDraftReview(ctx context.Context, title, question, planContent string) (string, string, error) {
 	m.mu.Lock()
-	m.askDraftCalls = append(m.askDraftCalls, askDraftReviewCall{Ctx: ctx, Question: question, PlanContent: planContent})
+	m.askDraftCalls = append(m.askDraftCalls, askDraftReviewCall{Ctx: ctx, Title: title, Question: question, PlanContent: planContent})
 	fn := m.AskDraftReviewFunc
 	m.mu.Unlock()
 
@@ -1573,6 +1574,7 @@ func (testPrompts) CustomReviewPrompt(_ bool, _ string) string {
 }
 func (testPrompts) CustomEvaluationPrompt(output string) string { return "custom eval: " + output }
 func (testPrompts) PlanPrompt() string                          { return "plan prompt" }
+func (testPrompts) DesignPrompt() string                        { return "design prompt" }
 func (testPrompts) FinalizePrompt() string                      { return "finalize prompt" }
 
 type testLocator struct {
