@@ -18,8 +18,9 @@ type planState struct {
 
 // loadPlanState returns the saved state of the plan creation with this description. when there is none,
 // or the saved one belongs to another description, it starts a new state and saves it at once: a run
-// that dies after the planner wrote the plan needs the first start time to find that file.
-func loadPlanState(store PlanStateStore, log Logger, description string) *planState {
+// that dies after the planner wrote the plan needs the first start time to find that file. noun is the
+// word for the creation, "plan" or "design".
+func loadPlanState(store PlanStateStore, log Logger, noun, description string) *planState {
 	s := &planState{store: store, log: log, data: session.PlanState{TaskHash: textHash([]byte(description))}}
 	if store != nil {
 		saved, ok, err := store.Read()
@@ -29,6 +30,10 @@ func loadPlanState(store PlanStateStore, log Logger, description string) *planSt
 		case ok && saved.TaskHash == s.data.TaskHash:
 			s.data = saved
 			return s
+		case ok:
+			// make_plan.txt and make_design.txt read this line: a progress file that was kept can hold
+			// the draft decisions of the other task text, for example of a story that was edited
+			log.Print("saved %s state belongs to another task text, starting %s creation again", noun, noun)
 		}
 	}
 	s.reset()

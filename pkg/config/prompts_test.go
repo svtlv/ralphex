@@ -329,7 +329,7 @@ func TestPromptLoader_loadPromptFromEmbedFS_MakePlanDraftDecisionRules(t *testin
 	tests := []struct{ name, want string }{
 		{name: "last line wins", want: "The last DRAFT REVIEW line is the current decision."},
 		{name: "reject of an earlier run", want: `a reject with a "--- restarted at" line after it belongs to an earlier run. Ignore that reject.`},
-		{name: "decision for a removed plan", want: `a DRAFT REVIEW line with a "starting plan creation again" line after it belongs to a plan that was removed.`},
+		{name: "decision for a removed plan", want: `a DRAFT REVIEW line with a "starting plan creation again" line after it belongs to a plan that was removed or to an earlier task text.`},
 		{name: "accept rule", want: `If user ACCEPTS (the last DRAFT REVIEW line is "DRAFT REVIEW: accept")`},
 		{name: "revise rule", want: `If user requests REVISION (the last DRAFT REVIEW line is "DRAFT REVIEW: revise")`},
 		{name: "reject rule", want: `If user REJECTS (the last DRAFT REVIEW line is "DRAFT REVIEW: reject" and no "--- restarted at" line`},
@@ -914,7 +914,7 @@ func TestPromptLoader_loadPromptFromEmbedFS_MakeDesignRules(t *testing.T) {
 		{name: "one question at a time", want: "Ask ONE question at a time"},
 		{name: "last line wins", want: "The last DRAFT REVIEW line is the current decision."},
 		{name: "reject of an earlier run", want: `a reject with a "--- restarted at" line after it belongs to an earlier run. Ignore that reject.`},
-		{name: "decision for a removed design", want: `a DRAFT REVIEW line with a "starting design creation again" line after it belongs to a design that was removed.`},
+		{name: "decision for a removed design", want: `a DRAFT REVIEW line with a "starting design creation again" line after it belongs to a design that was removed or to an earlier task text.`},
 		{name: "no failure without a current reject", want: "Do not send TASK_FAILED for it"},
 		{name: "revise rule", want: `If user requests REVISION (the last DRAFT REVIEW line is "DRAFT REVIEW: revise")`},
 		{name: "reject rule", want: `If user REJECTS (the last DRAFT REVIEW line is "DRAFT REVIEW: reject" and no "--- restarted at" line`},

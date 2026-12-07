@@ -334,6 +334,28 @@ func TestDesignCreation_RestartSendsPendingRevision(t *testing.T) {
 	}
 }
 
+// a pending revision that a restart sends again is no new reply: a session that timed out before the
+// restart gets no second resume, so one more timeout starts a new session.
+func TestDesignCreation_RestartWithPendingRevisionKeepsTimeout(t *testing.T) {
+	w := newDesignWorld(t)
+	w.stopAfter(t, nil, designOutput(invalidDesign))
+	pending := readPlanState(t, w.states).Revision
+	require.NotNil(t, pending)
+	rec := w.record(t)
+	rec.TimedOut = true
+	require.NoError(t, w.store.Write(rec))
+
+	log := newMockLogger("")
+	sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{}, designOutput(validDesign))
+	phase := w.phase(t, sessions, log, planCollector(nil, planDraftReply{action: "accept"}))
+	phase.policy = newScriptedTestPolicy(log, ExecutionResult{TimedOut: true})
+	require.NoError(t, phase.Run(t.Context()))
+
+	require.Len(t, *calls, 2)
+	assertDesignContinuation(t, (*calls)[0], "", pending)
+	assertNewSession(t, (*calls)[1], idB, "design prompt"+designRevisionBlock(pending))
+}
+
 func TestDesignCreation_RestartShowsOpenItemWithoutASession(t *testing.T) {
 	t.Run("question", func(t *testing.T) {
 		w := newDesignWorld(t)

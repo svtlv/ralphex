@@ -87,7 +87,7 @@ The progress file keeps every draft decision as a "[timestamp] DRAFT REVIEW: <ac
 
 Two exceptions:
 - a reject with a "--- restarted at" line after it belongs to an earlier run. Ignore that reject.
-- a DRAFT REVIEW line with a "starting plan creation again" line after it belongs to a plan that was removed. Ignore that line.
+- a DRAFT REVIEW line with a "starting plan creation again" line after it belongs to a plan that was removed or to an earlier task text. Ignore that line.
 
 In both cases there is no current decision. Do not write the plan file and do not send TASK_FAILED for it - create the plan and present a draft as usual.
 

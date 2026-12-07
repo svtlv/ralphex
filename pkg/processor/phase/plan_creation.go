@@ -100,7 +100,7 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 	p.log.Print("%s request: %s", noun, p.cfg.PlanDescription)
 
 	p.planFile = ""
-	p.state = loadPlanState(p.deps.PlanState, p.log, p.cfg.PlanDescription)
+	p.state = loadPlanState(p.deps.PlanState, p.log, noun, p.cfg.PlanDescription)
 	if p.useWrittenFile() {
 		return nil
 	}
@@ -130,6 +130,9 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 
 		if !keepRound {
 			round = p.newRound(ctx, p.kind.continuation(reply, p.state.data.Revision))
+			// with no reply in the first iteration, a continuation holds only the revision that an earlier
+			// process saved. that is no new turn, so the restart grants no second resume after a timeout
+			round.keepTimedOut = i == 1 && reply == (planUserReply{})
 		}
 		outcome, err := p.runIteration(ctx, round, reply, i == maxPlanIterations)
 		if err != nil {
@@ -177,17 +180,24 @@ func (p *PlanCreationPhase) replayOpenItem(ctx context.Context) (planIterationOu
 	if !ok {
 		return planIterationOutcome{}, nil
 	}
+	// no session ran yet, so the round only deletes the record after a reject or an accept
+	return p.answerItem(ctx, item, p.newRound(ctx, ""))
+}
+
+// answerItem shows a saved open item to the user and acts on the reply. round holds the session that
+// produced the item: a rejected draft and an accepted design end it. done means that the epic is
+// written, and every other reply goes to the next iteration.
+func (p *PlanCreationPhase) answerItem(ctx context.Context, item planOpenItem,
+	round *sessionRound) (planIterationOutcome, error) {
 	reply, err := p.askUser(ctx, item)
 	if err != nil {
 		if errors.Is(err, ErrUserRejectedPlan) {
-			// no round ran yet, so one is built only to delete the record of the session that asked
-			p.reject(p.newRound(ctx, ""))
+			p.reject(round)
 		}
 		return planIterationOutcome{}, err
 	}
 	if reply.accepted {
-		// as for a rejected draft, the round only deletes the record
-		if err := p.writeEpic(item.draft, p.newRound(ctx, "")); err != nil {
+		if err := p.writeEpic(item.draft, round); err != nil {
 			return planIterationOutcome{}, err
 		}
 		return planIterationOutcome{done: true}, nil
@@ -310,21 +320,7 @@ func (p *PlanCreationPhase) runIteration(ctx context.Context, round *sessionRoun
 
 	// saved before the user is asked, so a restart shows it again
 	p.state.setOpenItem(item)
-	reply, err := p.askUser(ctx, item)
-	if err != nil {
-		if errors.Is(err, ErrUserRejectedPlan) {
-			p.reject(round)
-		}
-		return planIterationOutcome{}, err
-	}
-	if reply.accepted {
-		if err := p.writeEpic(item.draft, round); err != nil {
-			return planIterationOutcome{}, err
-		}
-		return planIterationOutcome{done: true}, nil
-	}
-	p.settle(reply)
-	return planIterationOutcome{reply: reply}, nil
+	return p.answerItem(ctx, item, round)
 }
 
 // sendBack keeps a draft with check problems from the user: it saves the problems as the pending

@@ -4125,8 +4125,7 @@ func TestRunPlanMode_RestartResumesPlanSession(t *testing.T) {
 	assert.NotContains(t, string(logData), rec.SessionID, "the progress log never holds a session id")
 }
 
-// a plan that the earlier process wrote reaches the plan review and then the continue question,
-// whether that process died before or after PLAN_READY.
+// Ctrl+C at the continue question keeps the plan state, so a restart asks again for the written plan.
 func TestRunPlanMode_InterruptedContinueQuestionKeepsPlanState(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fakes")
@@ -4166,6 +4165,8 @@ func TestRunPlanMode_InterruptedContinueQuestionKeepsPlanState(t *testing.T) {
 	assert.Equal(t, 1, strings.Count(string(data), "call"), "the restart starts no planner session")
 }
 
+// a plan that the earlier process wrote reaches the plan review and then the continue question,
+// whether that process died before or after PLAN_READY.
 func TestRunPlanMode_RestartUsesWrittenPlan(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fakes")
@@ -5034,6 +5035,62 @@ func TestRunDesignMode_StartQuestion(t *testing.T) {
 			assert.Equal(t, []string{"progress-story-" + stem + "-" + tc.wantStory + ".txt"}, storyLogs)
 		})
 	}
+}
+
+// a story that starts from the design run takes every flag except the design flags into the
+// implementation, with the written epic as the file that goes with the plan.
+func TestRunDesignMode_StartedStoryReachesImplementation(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupDesignFixture(t, nil)
+	stubDesignCollector(t, "accept", func() (string, error) { return "Start now", nil })
+	stubContinue(t, true)
+	var gotOpts opts
+	var gotReq executePlanRequest
+	var gotPlan string
+	runImplementation = func(_ context.Context, o opts, req executePlanRequest, planFile string) error {
+		gotOpts, gotReq, gotPlan = o, req, planFile
+		return nil
+	}
+	o := opts{Design: "add report export", DesignModel: "haiku", TaskModel: "sonnet", ReviewModel: "opus",
+		NoColor: true, MaxIterations: 10}
+
+	var err error
+	captureStdout(t, func() {
+		err = runDesignMode(t.Context(), o, fx.req, plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+	})
+	require.NoError(t, err)
+
+	assert.Equal(t, "sonnet", gotOpts.TaskModel)
+	assert.Equal(t, "opus", gotOpts.ReviewModel)
+	assert.Equal(t, "1", gotOpts.Story)
+	assert.Empty(t, gotOpts.Design)
+	assert.Empty(t, gotOpts.DesignModel)
+	assert.Equal(t, processor.ModePlan, gotReq.Mode)
+	assert.Equal(t, "created.md", filepath.Base(gotPlan))
+	epics := fx.files(t, "docs/designs", "*-export-reports.md")
+	require.Len(t, epics, 1)
+	assert.Equal(t, epics[0], filepath.Base(gotReq.EpicFile))
+}
+
+// the design log is closed before the story starts, so a failed story does not fail the design.
+func TestRunDesignMode_FailedStoryKeepsCompletedDesign(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupDesignFixture(t, nil)
+	stubDesignCollector(t, "accept", func() (string, error) { return "Start now", nil })
+	stubContinue(t, true)
+	runImplementation = func(context.Context, opts, executePlanRequest, string) error {
+		return errors.New("story failed")
+	}
+
+	_, err := fx.run(t.Context(), t)
+	require.ErrorContains(t, err, "story failed")
+
+	assert.Contains(t, fx.designLog(t), "Completed:")
+	assert.NotContains(t, fx.designLog(t), "Failed:")
 }
 
 func TestRunDesignMode_AcceptedDraftWithProblems(t *testing.T) {

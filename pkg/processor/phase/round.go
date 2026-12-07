@@ -420,6 +420,9 @@ type sessionRound struct {
 
 	id       string // session id, empty when no session is known
 	timedOut bool   // the current session already timed out once
+	// keepTimedOut is set by the phase when the continuation holds no new reply: the restored session
+	// then keeps the timeout flag of its record
+	keepTimedOut bool
 
 	// HEAD when the current session started ("" when unknown). the phase sets it when it creates the
 	// round, and a replacement session started after a moved HEAD updates it, so the phase judges
@@ -753,9 +756,9 @@ func (r *sessionRound) restore() {
 
 	r.id = rec.SessionID
 	if r.continuation != "" {
-		// the user replied to the session, so the timeout of an earlier turn does not count
+		// a new reply starts a new turn, so the timeout of an earlier turn does not count (see keepTimedOut)
 		r.logf("continuing the %s session", r.phaseName)
-		r.timedOut = false
+		r.timedOut = r.keepTimedOut && rec.TimedOut
 	} else {
 		r.logf("resuming the interrupted %s session of the previous run", r.phaseName)
 		r.timedOut = rec.TimedOut

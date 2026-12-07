@@ -205,7 +205,7 @@ The progress file keeps every draft decision as a "[timestamp] DRAFT REVIEW: <ac
 
 Two exceptions:
 - a reject with a "--- restarted at" line after it belongs to an earlier run. Ignore that reject.
-- a DRAFT REVIEW line with a "starting design creation again" line after it belongs to a design that was removed. Ignore that line.
+- a DRAFT REVIEW line with a "starting design creation again" line after it belongs to a design that was removed or to an earlier task text. Ignore that line.
 
 In both cases there is no current decision. Do not send TASK_FAILED for it - create the design and present a draft as usual.
 
