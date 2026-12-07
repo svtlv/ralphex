@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -4626,9 +4627,11 @@ func TestContinueWithImplementation_EpicGoesWithStory(t *testing.T) {
 	tests := []struct {
 		name     string
 		worktree bool
+		override string // --branch value
 	}{
 		{name: "branch mode"},
 		{name: "worktree mode", worktree: true},
+		{name: "worktree mode with branch override", worktree: true, override: "story-x"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4637,6 +4640,8 @@ func TestContinueWithImplementation_EpicGoesWithStory(t *testing.T) {
 			fx.req.Config.WorktreeEnabled = tc.worktree
 			fx.req.WtCleanup = &worktreeCleanupFn{}
 			fx.req.EpicFile = fx.epicFile
+			fx.req.BranchOverride = tc.override
+			branch := cmp.Or(tc.override, "feature")
 			head := gitOut(t, fx.dir, "rev-parse", "master")
 
 			// a canceled context stops the execution right after the git setup, before any model session
@@ -4645,7 +4650,7 @@ func TestContinueWithImplementation_EpicGoesWithStory(t *testing.T) {
 			err := continueWithImplementation(ctx, opts{MaxIterations: 1, NoColor: true}, fx.req, fx.planFile)
 			require.ErrorIs(t, err, context.Canceled)
 
-			files := gitOut(t, fx.dir, "ls-tree", "-r", "--name-only", "feature")
+			files := gitOut(t, fx.dir, "ls-tree", "-r", "--name-only", branch)
 			assert.Contains(t, files, planPath)
 			assert.Contains(t, files, epicPath)
 			assert.Equal(t, head, gitOut(t, fx.dir, "rev-parse", "master"), "no commit on the default branch")

@@ -356,6 +356,23 @@ func TestDesignCreation_RestartWithPendingRevisionKeepsTimeout(t *testing.T) {
 	assertNewSession(t, (*calls)[1], idB, "design prompt"+designRevisionBlock(pending))
 }
 
+// a send-back is a new turn: a timeout of the turn before does not count against it.
+func TestDesignCreation_SendBackResetsTimeout(t *testing.T) {
+	w := newDesignWorld(t)
+	log := newMockLogger("")
+	sessions, calls := scriptedSessions(t, true, []string{idA, idB},
+		executor.Result{}, designOutput(invalidDesign), executor.Result{}, designOutput(validDesign))
+	phase := w.phase(t, sessions, log, planCollector(nil, planDraftReply{action: "accept"}))
+	phase.policy = newScriptedTestPolicy(log, ExecutionResult{TimedOut: true},
+		ExecutionResult{Result: designOutput(invalidDesign)}, ExecutionResult{TimedOut: true})
+	require.NoError(t, phase.Run(t.Context()))
+
+	require.Len(t, *calls, 4)
+	pending := &session.PlanRevision{Draft: invalidDesign, Problems: []string{designProblem}, SendBacks: 1}
+	assertDesignContinuation(t, (*calls)[2], "", pending)
+	assertDesignContinuation(t, (*calls)[3], "", pending)
+}
+
 func TestDesignCreation_RestartShowsOpenItemWithoutASession(t *testing.T) {
 	t.Run("question", func(t *testing.T) {
 		w := newDesignWorld(t)

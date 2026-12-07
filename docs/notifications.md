@@ -247,5 +247,5 @@ The custom script channel receives structured JSON instead of this text format (
 - Misconfigured channels (missing required fields) are detected at startup and cause an immediate error. However, channels that require a live API call during initialization (e.g., Telegram's bot token verification) are gracefully skipped with a warning if the call fails, since notifications are best-effort.
 - Telegram initialization verifies the bot token via a synchronous API call (up to 30s timeout). If the API is unreachable or the token is invalid, the channel is disabled with a warning. Note that this verification blocks startup for the duration of the attempt.
 - The hostname in the message is resolved once at startup. If resolution fails, "unknown" is used.
-- Notifications are not sent for plan or design creation (`--plan`, `--story`, `--design`). If the run continues to implementation, the notification fires after execution completes.
+- Notifications are not sent for plan or design creation or review (`--plan`, `--story`, `--plan-review`, `--design`, `--design-review`). If the run continues to implementation, the notification fires after execution completes.
 - Built-in channels (telegram, email, slack, webhook) use [go-pkgz/notify](https://github.com/go-pkgz/notify) under the hood. Refer to that library for advanced channel-specific behavior.

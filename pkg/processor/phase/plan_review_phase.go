@@ -221,11 +221,11 @@ func (p *PlanReviewPhase) runRound(ctx context.Context, req PlanReviewRequest, r
 // guardedReview runs the reviewer between two repo snapshots and returns its stdout.
 // ok is false when the review must end without findings (warning already logged).
 func (p *PlanReviewPhase) guardedReview(ctx context.Context, req PlanReviewRequest, reviewer string) (output string, ok bool, err error) {
-	before, snapErr := snapshotRepo(p.deps.RepoState, req.PlanFile)
+	before, snapErr := snapshotRepo(p.deps.RepoState, req.PlanFile, p.kind.file)
 	if snapErr != nil {
 		if before.plan == nil {
 			p.log.Print("warning: cannot read %s file for %s review: %s",
-				p.kind.file, p.kind.noun, p.kind.guardError(snapErr))
+				p.kind.file, p.kind.noun, snapErr)
 			return "", false, nil
 		}
 		p.log.Print("warning: repo state unavailable, read-only guard checks the %s file only: %v", p.kind.file, snapErr)
@@ -235,7 +235,7 @@ func (p *PlanReviewPhase) guardedReview(ctx context.Context, req PlanReviewReque
 
 	// the guard check runs first: a reviewer that edited files and then failed still has to be reported
 	// and the plan file restored. a pattern error (limit, quota) is still returned after that.
-	after, afterErr := snapshotRepo(p.deps.RepoState, req.PlanFile)
+	after, afterErr := snapshotRepo(p.deps.RepoState, req.PlanFile, p.kind.file)
 	if afterErr != nil && before.hasRepo && !after.hasRepo {
 		p.log.Print("warning: repo state unreadable after %s review, read-only guard checks the %s file only: %v",
 			p.kind.noun, p.kind.file, afterErr)
@@ -278,7 +278,7 @@ func (p *PlanReviewPhase) guardTripped(before, after repoSnapshot) bool {
 	if planEdited {
 		if err := restorePlan(before); err != nil {
 			p.log.Print("warning: %s review changed the %s file and it could not be restored: %s",
-				p.kind.noun, p.kind.file, p.kind.guardError(err))
+				p.kind.noun, p.kind.file, err)
 		} else {
 			p.log.Print("warning: %s review changed the %s file, restored it from the saved copy", p.kind.noun, p.kind.file)
 		}

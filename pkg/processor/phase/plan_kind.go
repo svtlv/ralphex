@@ -2,7 +2,6 @@ package phase
 
 import (
 	"fmt"
-	"strings"
 
 	"github.com/svtlv/ralphex/pkg/design"
 	"github.com/svtlv/ralphex/pkg/session"
@@ -130,9 +129,4 @@ func newReviewKind(kind PlanKind, prompts PlanReviewPrompts) reviewKind {
 		noun: "plan", file: "plan", question: planReviewerQuestion,
 		reviewPrompt: prompts.PlanReviewPrompt, revisionPrompt: prompts.PlanRevisionPrompt,
 	}
-}
-
-// guardError names the reviewed file in an error of the read-only guard, which words it for a plan.
-func (k reviewKind) guardError(err error) string {
-	return strings.Replace(err.Error(), "plan file", k.file+" file", 1)
 }

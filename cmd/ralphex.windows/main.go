@@ -1074,6 +1074,22 @@ func validateFlags(o opts) error {
 	return nil
 }
 
+// flagConflict is a flag or argument that a mode flag cannot be combined with.
+type flagConflict struct {
+	set  bool
+	flag string
+}
+
+// checkFlagConflicts returns an error for the first set conflict of the mode flag name.
+func checkFlagConflicts(name string, conflicts []flagConflict) error {
+	for _, c := range conflicts {
+		if c.set {
+			return fmt.Errorf("%s flag conflicts with %s; use one or the other", name, c.flag)
+		}
+	}
+	return nil
+}
+
 // validateDesignFlags checks --design for an empty value, and for conflicts with other mode flags and
 // with a file argument.
 func validateDesignFlags(o opts) error {
@@ -1083,10 +1099,7 @@ func validateDesignFlags(o opts) error {
 	if strings.TrimSpace(o.Design) == "" {
 		return errors.New(`--design needs a task, for example --design="add data export"`)
 	}
-	conflicts := []struct {
-		set  bool
-		flag string
-	}{
+	return checkFlagConflicts("--design", []flagConflict{
 		{o.PlanDescription != "", "--plan"},
 		{o.storySet || o.Story != "", "--story"},
 		{o.PlanReview, "--plan-review"},
@@ -1095,13 +1108,7 @@ func validateDesignFlags(o opts) error {
 		{o.CodexOnly, "--codex-only"},
 		{o.TasksOnly, "--tasks-only"},
 		{o.PlanFile != "", "a file argument"},
-	}
-	for _, c := range conflicts {
-		if c.set {
-			return fmt.Errorf("--design flag conflicts with %s; use one or the other", c.flag)
-		}
-	}
-	return nil
+	})
 }
 
 // validateDesignReviewFlags checks --design-review for conflicts with other mode flags.
@@ -1109,10 +1116,7 @@ func validateDesignReviewFlags(o opts) error {
 	if !o.DesignReview {
 		return nil
 	}
-	conflicts := []struct {
-		set  bool
-		flag string
-	}{
+	return checkFlagConflicts("--design-review", []flagConflict{
 		{o.designSet || o.Design != "", "--design"},
 		{o.PlanDescription != "", "--plan"},
 		{o.storySet || o.Story != "", "--story"},
@@ -1121,13 +1125,7 @@ func validateDesignReviewFlags(o opts) error {
 		{o.ExternalOnly, "--external-only"},
 		{o.CodexOnly, "--codex-only"},
 		{o.TasksOnly, "--tasks-only"},
-	}
-	for _, c := range conflicts {
-		if c.set {
-			return fmt.Errorf("--design-review flag conflicts with %s; use one or the other", c.flag)
-		}
-	}
-	return nil
+	})
 }
 
 // validatePlanReviewFlags checks --plan-review for conflicts with other mode flags.
@@ -1135,22 +1133,13 @@ func validatePlanReviewFlags(o opts) error {
 	if !o.PlanReview {
 		return nil
 	}
-	conflicts := []struct {
-		set  bool
-		flag string
-	}{
+	return checkFlagConflicts("--plan-review", []flagConflict{
 		{o.PlanDescription != "", "--plan"},
 		{o.Review, "--review"},
 		{o.ExternalOnly, "--external-only"},
 		{o.CodexOnly, "--codex-only"},
 		{o.TasksOnly, "--tasks-only"},
-	}
-	for _, c := range conflicts {
-		if c.set {
-			return fmt.Errorf("--plan-review flag conflicts with %s; use one or the other", c.flag)
-		}
-	}
-	return nil
+	})
 }
 
 // validateStoryFlags checks --story for an empty value and for conflicts with other mode flags.
@@ -1161,23 +1150,14 @@ func validateStoryFlags(o opts) error {
 	if strings.TrimSpace(o.Story) == "" {
 		return errors.New("--story needs a story id, for example --story=1")
 	}
-	conflicts := []struct {
-		set  bool
-		flag string
-	}{
+	return checkFlagConflicts("--story", []flagConflict{
 		{o.PlanDescription != "", "--plan"},
 		{o.PlanReview, "--plan-review"},
 		{o.Review, "--review"},
 		{o.ExternalOnly, "--external-only"},
 		{o.CodexOnly, "--codex-only"},
 		{o.TasksOnly, "--tasks-only"},
-	}
-	for _, c := range conflicts {
-		if c.set {
-			return fmt.Errorf("--story flag conflicts with %s; use one or the other", c.flag)
-		}
-	}
-	return nil
+	})
 }
 
 // createRunner creates a processor.Runner with the given configuration.

@@ -276,6 +276,9 @@ This is a test plan.
 	assert.Len(t, exec.RunCalls(), 2)
 	assert.Len(t, inputCollector.AskDraftReviewCalls(), 1)
 	assert.Contains(t, inputCollector.AskDraftReviewCalls()[0].PlanContent, "# Test Plan")
+	// drivers such as autopilot read these two texts
+	assert.Equal(t, "Plan Draft", inputCollector.AskDraftReviewCalls()[0].Title)
+	assert.Equal(t, "Review the plan draft", inputCollector.AskDraftReviewCalls()[0].Question)
 }
 
 func TestPlanCreationPhase_Run_PlanDraftReviseFlow(t *testing.T) {
@@ -1113,6 +1116,27 @@ func TestPlanCreationPhase_RestartShowsSavedItem(t *testing.T) {
 			assert.Empty(t, st.Draft)
 		})
 	}
+}
+
+// a reply to a saved question is a new turn, also after a restart: the timeout of the earlier turn
+// does not count, so a timed-out reply still resumes the same session.
+func TestPlanCreationPhase_RestartReplyResetsTimeout(t *testing.T) {
+	w := newPlanWorld(t)
+	w.leaveOpen(t, planQuestionSignal)
+	rec := w.record(t)
+	rec.TimedOut = true
+	require.NoError(t, w.store.Write(rec))
+
+	log := newMockLogger("")
+	sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{}, executor.Result{Signal: status.PlanReady})
+	phase := w.phase(t, sessions, log, planCollector(nil))
+	phase.policy = newScriptedTestPolicy(log, ExecutionResult{TimedOut: true})
+	require.NoError(t, phase.Run(t.Context()))
+
+	require.Len(t, *calls, 2)
+	answer := planAnswerPrompt("Which cache backend?", "Redis")
+	assertContinuedPlanSession(t, (*calls)[0], answer)
+	assertContinuedPlanSession(t, (*calls)[1], answer)
 }
 
 // the reply to a saved draft also reaches a session that cannot be continued, in the full prompt
