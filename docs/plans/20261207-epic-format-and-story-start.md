@@ -145,15 +145,15 @@ This plan implements Story 2 of `docs/designs/20261207-native-design-step.md`.
 **Files:**
 - Modify: `cmd/ralphex.windows/main.go`, `cmd/ralphex.windows/main_test.go`
 
-- [ ] add `--story` (`opts.Story`), reject an empty value, and reject it together with `--plan`, `--plan-review`, `--review`, `--external-only`, `--codex-only`, `--tasks-only`; exclude it from watch-only mode
-- [ ] add `--story` to `isResetOnly`, so that `ralphex --reset --story=2` starts the story after the reset
-- [ ] add `runStoryMode`: select the epic, check it, stop with the problem list or the list of story ids and what to do, print the story and its `Depends on` line, build the task text, then call `runPlanMode`
-- [ ] add `EpicFile` and `ProgressStem` to `executePlanRequest`; in `runPlanMode` pass only the stem to the progress logger
-- [ ] in `runStoryMode`, make `EpicFile` absolute before any directory change, because `runWithWorktree` changes directory before `CommitPlanFile`
-- [ ] leave `EpicFile` empty for an epic outside the repository, so that no git call gets it (`toRelative` returns an error for an outside path)
-- [ ] route `--story` from `run` (mode `plan`, so `plan_model`, the banner and the session record work as for `--plan`)
-- [ ] write tests: flag conflicts; check problems and unknown id stop before any executor call and create no progress file; `--story=2` with a fake claude gets a prompt with the epic path, scope, dependencies and `Done when`; progress file name; selector without a file; `--reset` with `--story` is not reset-only; a relative epic path gives an absolute `EpicFile`; an epic outside the repository gives an empty `EpicFile` and no commit
-- [ ] run `go test ./cmd/...` - must pass before task 7
+- [x] add `--story` (`opts.Story`), reject an empty value, and reject it together with `--plan`, `--plan-review`, `--review`, `--external-only`, `--codex-only`, `--tasks-only`; exclude it from watch-only mode
+- [x] add `--story` to `isResetOnly`, so that `ralphex --reset --story=2` starts the story after the reset
+- [x] add `runStoryMode`: select the epic, check it, stop with the problem list or the list of story ids and what to do, print the story and its `Depends on` line, build the task text, then call `runPlanMode`
+- [x] add `EpicFile` and `ProgressStem` to `executePlanRequest`; in `runPlanMode` pass only the stem to the progress logger
+- [x] in `runStoryMode`, make `EpicFile` absolute before any directory change, because `runWithWorktree` changes directory before `CommitPlanFile`
+- [x] leave `EpicFile` empty for an epic outside the repository, so that no git call gets it (`toRelative` returns an error for an outside path)
+- [x] route `--story` from `run` (mode `plan`, so `plan_model`, the banner and the session record work as for `--plan`)
+- [x] write tests: flag conflicts; check problems and unknown id stop before any executor call and create no progress file; `--story=2` with a fake claude gets a prompt with the epic path, scope, dependencies and `Done when`; progress file name; selector without a file; `--reset` with `--story` is not reset-only; a relative epic path gives an absolute `EpicFile`; an epic outside the repository gives an empty `EpicFile` and no commit
+- [x] run `go test ./cmd/...` - must pass before task 7
 
 ### Task 7: The epic goes with the story into the implementation
 

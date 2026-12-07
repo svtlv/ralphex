@@ -20,6 +20,7 @@ import (
 	"github.com/jessevdk/go-flags"
 
 	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/design"
 	"github.com/svtlv/ralphex/pkg/git"
 	"github.com/svtlv/ralphex/pkg/input"
 	"github.com/svtlv/ralphex/pkg/notify"
@@ -59,6 +60,7 @@ type opts struct {
 	Branch                  string        `long:"branch" description:"override branch name for worktree/branch creation (default: derived from plan filename)"`
 	PlanDescription         string        `long:"plan" description:"create plan interactively (enter plan description)"`
 	PlanReview              bool          `long:"plan-review" description:"review an existing plan file before implementation (plan file as argument, optional)"`
+	Story                   string        `long:"story" description:"plan one story of an epic (story id; epic file as argument, optional)"`
 	Debug                   bool          `short:"d" long:"debug" description:"enable debug logging"`
 	NoColor                 bool          `long:"no-color" description:"disable color output"`
 	Version                 bool          `short:"v" long:"version" description:"print version and exit"`
@@ -71,7 +73,7 @@ type opts struct {
 	DumpDefaults            string        `long:"dump-defaults" description:"extract raw embedded defaults to specified directory"`
 	ConfigDir               string        `long:"config-dir" env:"RALPHEX_CONFIG_DIR" description:"custom config directory"`
 
-	PlanFile string `positional-arg-name:"plan-file" description:"path to plan file (optional, uses fzf if omitted)"`
+	PlanFile string `positional-arg-name:"plan-file" description:"path to plan file (optional, uses fzf if omitted); the epic file with --story"`
 
 	// set by markFlagsSet after parsing; true when the flag was explicitly provided on the CLI
 	waitSet           bool
@@ -82,6 +84,7 @@ type opts struct {
 	claudeArgsSet         bool
 	externalReviewToolSet bool
 	customReviewScriptSet bool
+	storySet              bool
 }
 
 // markFlagsSet detects which duration flags were explicitly provided on the CLI
@@ -97,6 +100,7 @@ func (o *opts) markFlagsSet(parser *flags.Parser) {
 	o.claudeArgsSet = isFlagSet(parser, "claude-args")
 	o.externalReviewToolSet = isFlagSet(parser, "external-review-tool")
 	o.customReviewScriptSet = isFlagSet(parser, "custom-review-script")
+	o.storySet = isFlagSet(parser, "story")
 }
 
 var revision = "unknown"
@@ -165,6 +169,8 @@ type executePlanRequest struct {
 	WtPreserve     *atomic.Bool        // set on archive failure to keep the worktree; nil when not in worktree mode
 	ProgressLog    *progress.Logger    // pre-created logger (worktree mode); nil in normal mode
 	PhaseHolder    *status.PhaseHolder // pre-created holder (worktree mode); nil in normal mode
+	EpicFile       string              // absolute path of the epic of a --story run; empty without one or outside the repository
+	ProgressStem   string              // progress filename stem of plan creation; empty = derive from the description
 }
 
 // worktreeCleanupFn holds a worktree cleanup function with mutex for safe cross-goroutine access.
@@ -324,9 +330,14 @@ func run(ctx context.Context, o opts) error {
 	// create plan selector for use by plan selection and plan mode
 	selector := plan.NewSelector(cfg.PlansDir, colors)
 
-	// plan mode has different flow - doesn't require plan file selection
+	// plan mode has different flow - doesn't require plan file selection.
+	// --story is plan mode too: it only builds the plan description from an epic.
 	if mode == processor.ModePlan {
-		return runPlanMode(ctx, o, executePlanRequest{
+		runMode := runPlanMode
+		if o.Story != "" {
+			runMode = runStoryMode
+		}
+		return runMode(ctx, o, executePlanRequest{
 			Mode:           processor.ModePlan,
 			GitSvc:         gitSvc,
 			Config:         cfg,
@@ -921,7 +932,8 @@ func checkCodexDep(cfg *config.Config) error {
 // isWatchOnlyMode returns true if running in watch-only mode.
 // watch-only mode runs the web dashboard without executing any plan.
 func isWatchOnlyMode(o opts, configWatchDirs []string) bool {
-	return o.Serve && o.PlanFile == "" && o.PlanDescription == "" && (len(o.Watch) > 0 || len(configWatchDirs) > 0)
+	return o.Serve && o.PlanFile == "" && o.PlanDescription == "" && o.Story == "" &&
+		(len(o.Watch) > 0 || len(configWatchDirs) > 0)
 }
 
 // runWatchOnly starts the web dashboard in watch-only mode without plan execution.
@@ -941,7 +953,7 @@ func runWatchOnly(ctx context.Context, o opts, cfg *config.Config, colors *progr
 // determineMode returns the execution mode based on CLI flags.
 func determineMode(o opts) processor.Mode {
 	switch {
-	case o.PlanDescription != "":
+	case o.PlanDescription != "" || o.Story != "":
 		return processor.ModePlan
 	case o.PlanReview:
 		return processor.ModePlanReview
@@ -1028,6 +1040,9 @@ func shouldMovePlan(req executePlanRequest) bool {
 
 // validateFlags checks for conflicting CLI flags.
 func validateFlags(o opts) error {
+	if err := validateStoryFlags(o); err != nil {
+		return err
+	}
 	if o.PlanDescription != "" && o.PlanFile != "" {
 		return errors.New("--plan flag conflicts with plan file argument; use one or the other")
 	}
@@ -1067,6 +1082,33 @@ func validatePlanReviewFlags(o opts) error {
 	for _, c := range conflicts {
 		if c.set {
 			return fmt.Errorf("--plan-review flag conflicts with %s; use one or the other", c.flag)
+		}
+	}
+	return nil
+}
+
+// validateStoryFlags checks --story for an empty value and for conflicts with other mode flags.
+func validateStoryFlags(o opts) error {
+	if !o.storySet && o.Story == "" {
+		return nil
+	}
+	if strings.TrimSpace(o.Story) == "" {
+		return errors.New("--story needs a story id, for example --story=1")
+	}
+	conflicts := []struct {
+		set  bool
+		flag string
+	}{
+		{o.PlanDescription != "", "--plan"},
+		{o.PlanReview, "--plan-review"},
+		{o.Review, "--review"},
+		{o.ExternalOnly, "--external-only"},
+		{o.CodexOnly, "--codex-only"},
+		{o.TasksOnly, "--tasks-only"},
+	}
+	for _, c := range conflicts {
+		if c.set {
+			return fmt.Errorf("--story flag conflicts with %s; use one or the other", c.flag)
 		}
 	}
 	return nil
@@ -1279,6 +1321,69 @@ func codexPlanBanner(o opts, cfg *config.Config) codexBannerInfo {
 	return codexBannerForSpec(resolvePlanSpec(o, cfg), cfg)
 }
 
+// runStoryMode plans one story of an epic (--story). it selects and checks the epic, builds the task
+// text of the story and then runs plan mode with it. a bad epic or an unknown story id stops here,
+// before a progress file or a model session exists.
+func runStoryMode(ctx context.Context, o opts, req executePlanRequest, selector *plan.Selector) error {
+	// the path comes back absolute, so it stays valid after the chdir into a worktree
+	epicFile, err := selector.SelectEpic(ctx, o.PlanFile, filepath.Join(req.GitSvc.Root(), design.Dir))
+	if err != nil {
+		return fmt.Errorf("select epic: %w", err)
+	}
+	data, err := os.ReadFile(epicFile) //nolint:gosec // the epic path is the user's own argument
+	if err != nil {
+		return fmt.Errorf("read epic: %w", err)
+	}
+
+	// an epic outside the repository keeps its absolute path in the task text and is never committed
+	epicName := epicFile
+	if rel, inside := repoRelPath(req.GitSvc.Root(), epicFile); inside {
+		epicName, req.EpicFile = rel, epicFile
+	}
+
+	epic := design.Parse(data)
+	if problems := epic.Check(); len(problems) > 0 {
+		return fmt.Errorf("epic %s is not ready, fix these problems and run the command again:\n- %s",
+			epicName, strings.Join(problems, "\n- "))
+	}
+	story, ok := epic.Story(o.Story)
+	if !ok {
+		ids := make([]string, 0, len(epic.Stories))
+		for _, s := range epic.Stories {
+			ids = append(ids, s.ID)
+		}
+		return fmt.Errorf("epic %s has no story %q, pass one of these ids with --story: %s",
+			epicName, o.Story, strings.Join(ids, ", "))
+	}
+
+	// ralphex keeps no story states, so the dependencies are information only
+	deps := "none"
+	if len(story.DependsOn) > 0 {
+		deps = strings.Join(story.DependsOn, ", ")
+	}
+	req.Colors.Info().Printf("story %s: %s\n", story.ID, story.Title)
+	req.Colors.Info().Printf("depends on: %s\n", deps)
+
+	o.PlanDescription, _ = epic.Brief(story.ID, epicName) // the story exists, checked above
+	// the full epic file name keeps its date, so two epics with the same slug never share a file
+	req.ProgressStem = fmt.Sprintf("story-%s-%s", strings.TrimSuffix(filepath.Base(epicFile), ".md"), story.ID)
+	return runPlanMode(ctx, o, req, selector)
+}
+
+// repoRelPath returns path relative to the repository root, with forward slashes. inside is false for
+// a path outside the repository, which no git call accepts. symlinks in the directory of path are
+// resolved, as the git service does, because its root has them resolved.
+func repoRelPath(root, path string) (rel string, inside bool) {
+	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
+		path = filepath.Join(dir, filepath.Base(path))
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
 // runPlanMode executes interactive plan creation mode.
 // creates input collector, progress logger, and runs the plan creation loop.
 // after plan creation, prompts user to continue with implementation or exit.
@@ -1299,6 +1404,7 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 		Branch:          branch,
 		Params:          runHeaderParams(o, req.Config, processor.ModePlan),
 		NoColor:         o.NoColor,
+		Stem:            req.ProgressStem,
 	}, req.Colors, holder)
 	if err != nil {
 		return fmt.Errorf("create progress logger: %w", err)
@@ -1698,6 +1804,7 @@ func isResetOnly(o opts) bool {
 		!o.CodexOnly &&
 		!o.TasksOnly &&
 		!o.PlanReview &&
+		o.Story == "" &&
 		!o.Serve &&
 		o.PlanDescription == "" &&
 		len(o.Watch) == 0 &&
