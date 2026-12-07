@@ -4109,6 +4109,75 @@ func TestRunPlanMode_RestartResumesPlanSession(t *testing.T) {
 	assert.NotContains(t, string(logData), rec.SessionID, "the progress log never holds a session id")
 }
 
+// a plan that the earlier process wrote reaches the plan review and then the continue question,
+// whether that process died before or after PLAN_READY.
+func TestRunPlanMode_RestartUsesWrittenPlan(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	const readyEvent = `{"type":"assistant","message":{"content":` +
+		`[{"type":"text","text":"<<<RALPHEX:PLAN_READY>>>"}]}}`
+	tests := []struct {
+		name         string
+		diesAtReview bool // the first run ends at the review question, after PLAN_READY
+		wantCalls    int  // planner sessions of both runs
+	}{
+		{name: "died before PLAN_READY", wantCalls: 2},
+		{name: "died after PLAN_READY", diesAtReview: true, wantCalls: 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupPlanModeFixture(t)
+			fx.req.Mode = processor.ModePlan
+			newPlan := filepath.Join(fx.dir, "docs", "plans", "created.md")
+			callsFile := filepath.Join(t.TempDir(), "calls")
+			// the first call writes the plan. it then reports PLAN_READY or dies. later calls only report
+			firstEnd := "exit 1"
+			if tc.diesAtReview {
+				firstEnd = "echo '" + readyEvent + "'; exit 0"
+			}
+			fakeClaude := filepath.Join(t.TempDir(), "claude")
+			writeExecutable(t, fakeClaude, "#!/bin/sh\ncat > /dev/null\n"+
+				"if [ ! -f '"+callsFile+"' ]; then echo call >> '"+callsFile+"'; sleep 0.1; "+
+				"printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'; "+firstEnd+"; fi\n"+
+				"echo call >> '"+callsFile+"'\necho '"+readyEvent+"'\n")
+			fx.req.Config.ClaudeCommand = fakeClaude
+
+			origCollector := newInputCollector
+			t.Cleanup(func() { newInputCollector = origCollector })
+			reviewOffers := 0
+			newInputCollector = func(bool) processor.InputCollector {
+				return &mocks.InputCollectorMock{
+					AskQuestionFunc: func(context.Context, string, []string) (string, error) {
+						reviewOffers++
+						if tc.diesAtReview && reviewOffers == 1 {
+							return "", errors.New("terminal closed")
+						}
+						return "Skip review", nil
+					},
+				}
+			}
+			impl := stubContinue(t, true)
+			o := opts{PlanDescription: "make a thing", NoColor: true, MaxIterations: 2}
+			selector := plan.NewSelector(fx.req.Config.PlansDir, testColors())
+
+			require.Error(t, runPlanMode(t.Context(), o, fx.req, selector))
+			require.Empty(t, *impl)
+			require.NoError(t, runPlanMode(t.Context(), o, fx.req, selector))
+
+			wantOffers := 1
+			if tc.diesAtReview {
+				wantOffers = 2
+			}
+			assert.Equal(t, wantOffers, reviewOffers, "the restart offers the plan review")
+			assert.Equal(t, "created.md", filepath.Base(*impl), "the restart asks to continue with the written plan")
+			data, err := os.ReadFile(callsFile) //nolint:gosec // test reads its own temp file
+			require.NoError(t, err)
+			assert.Len(t, strings.Fields(string(data)), tc.wantCalls)
+		})
+	}
+}
+
 // --plan-review keeps no session record, also with a command that can resume
 func TestRunPlanReviewMode_KeepsNoSessionRecord(t *testing.T) {
 	if runtime.GOOS == "windows" {

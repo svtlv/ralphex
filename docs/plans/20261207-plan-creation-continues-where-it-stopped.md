@@ -142,14 +142,14 @@ type PlanState struct {
 - Modify: `pkg/processor/runner.go`, `pkg/processor/runner_test.go`
 - Modify: `cmd/ralphex.windows/main.go`, `cmd/ralphex.windows/main_test.go`
 
-- [ ] add the `PlanStateStore` interface and `Deps.PlanState`, and a helper that loads, updates and clears the state (nil store keeps it in memory)
-- [ ] save the question or draft before ralphex asks the user, and remove it after the answer is in the progress file
-- [ ] at the start of `Run`, show a saved question or draft with no executor call, then continue with the continuation prompt
-- [ ] add `Find(name)` to `plan.Selector` and `PlanFinder`: it returns the plan with this base name in the plans directory, or an empty string; regenerate the mock
-- [ ] move the plan file lookup into the phase: `FindRecent(state.Started)` after `PLAN_READY`, save the name, expose `PlanFile()`; a saved plan that exists skips creation and logs `plan already written by the previous run: <path>`
-- [ ] make `Runner.runPlan` use `PlanFile()`, add `Runner.SetPlanStateStore` and `Runner.PlanFile()`; in `runPlanMode` wire the store and remove the second `FindRecent` call
-- [ ] write tests: a restart shows a saved question and a saved draft with no executor call; a state of another task is ignored; a plan written before a crash (before and after `PLAN_READY`) reaches the plan review and then `Continue with plan implementation?`
-- [ ] run `make test` - must pass before task 5
+- [x] add the `PlanStateStore` interface and `Deps.PlanState`, and a helper that loads, updates and clears the state (nil store keeps it in memory)
+- [x] save the question or draft before ralphex asks the user, and remove it after the answer is in the progress file
+- [x] at the start of `Run`, show a saved question or draft with no executor call, then continue with the continuation prompt
+- [x] add `Find(name)` to `plan.Selector` and `PlanFinder`: it returns the plan with this base name in the plans directory, or an empty string; regenerate the mock
+- [x] move the plan file lookup into the phase: `FindRecent(state.Started)` after `PLAN_READY`, save the name, expose `PlanFile()`; a saved plan that exists skips creation and logs `plan already written by the previous run: <path>`
+- [x] make `Runner.runPlan` use `PlanFile()`, add `Runner.SetPlanStateStore` and `Runner.PlanFile()`; in `runPlanMode` wire the store and remove the second `FindRecent` call
+- [x] write tests: a restart shows a saved question and a saved draft with no executor call; a state of another task is ignored; a plan written before a crash (before and after `PLAN_READY`) reaches the plan review and then `Continue with plan implementation?`
+- [x] run `make test` - must pass before task 5
 
 ### Task 5: Draft decision rule in the plan prompt
 

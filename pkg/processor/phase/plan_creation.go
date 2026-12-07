@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"time"
 
 	"github.com/svtlv/ralphex/pkg/status"
@@ -39,6 +40,9 @@ type PlanCreationPhase struct {
 	git            *GitState // reads HEAD for the session record
 	phaseHolder    *status.PhaseHolder
 	iterationDelay time.Duration
+
+	state    *planState // loaded by Run, because the store is late bound
+	planFile string     // plan file of the last Run, empty when none is known
 }
 
 // PlanCreationPhaseOpts contains dependencies for PlanCreationPhase.
@@ -62,7 +66,15 @@ func NewPlanCreationPhase(opts PlanCreationPhaseOpts) *PlanCreationPhase {
 	}
 }
 
+// PlanFile returns the plan file of the last Run: the one the planner wrote, in this run or in an
+// earlier one. it is empty when Run failed or no file was found.
+func (p *PlanCreationPhase) PlanFile() string {
+	return p.planFile
+}
+
 // Run executes interactive plan creation until PLAN_READY, user rejection, or iteration exhaustion.
+// a restarted run first uses what the previous run saved: a written plan ends it at once, and an open
+// question or draft is shown again before any session runs.
 func (p *PlanCreationPhase) Run(ctx context.Context) error {
 	if p.cfg.PlanDescription == "" {
 		return errors.New("plan description required for plan mode")
@@ -77,8 +89,18 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 	p.log.PrintRaw("starting interactive plan creation\n")
 	p.log.Print("plan request: %s", p.cfg.PlanDescription)
 
+	p.planFile = ""
+	p.state = loadPlanState(p.deps.PlanState, p.log, p.cfg.PlanDescription)
+	if p.useWrittenPlan() {
+		return nil
+	}
+	reply, err := p.replayOpenItem(ctx)
+	if err != nil {
+		return err
+	}
+
 	maxPlanIterations := max(minPlanIterations, p.cfg.MaxIterations/planIterationDivisor)
-	var lastRevisionFeedback string
+	lastRevisionFeedback := reply.feedback
 
 	// one round per plan iteration. a timed-out iteration keeps its round, so the retry resumes the
 	// same session instead of repeating the research. after a question or a draft the session record
@@ -86,7 +108,7 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 	// executor error, a canceled context, an input error and an interrupted sleep also keep the
 	// record, so a restarted ralphex can resume the session.
 	var round *sessionRound
-	var continuation string
+	continuation := reply.continuation
 	var keepRound bool
 	for i := 1; i <= maxPlanIterations; i++ {
 		select {
@@ -120,6 +142,63 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 		round.Done()
 	}
 	return fmt.Errorf("max plan iterations (%d) reached without completion", maxPlanIterations)
+}
+
+// useWrittenPlan reports whether an earlier run already wrote the plan. a saved plan file that no
+// longer exists starts the plan creation again.
+func (p *PlanCreationPhase) useWrittenPlan() bool {
+	name := p.state.data.PlanFile
+	if name == "" {
+		return false
+	}
+	if p.deps.PlanFinder != nil {
+		if path := p.deps.PlanFinder.Find(name); path != "" {
+			p.planFile = path
+			p.log.Print("plan already written by the previous run: %s", path)
+			return true
+		}
+	}
+	p.state.reset()
+	return false
+}
+
+// replayOpenItem shows the question or draft that the previous run saved and did not get a reply to.
+// no session runs for it. the zero reply means that there was none.
+func (p *PlanCreationPhase) replayOpenItem(ctx context.Context) (planUserReply, error) {
+	item, ok := p.state.openItem()
+	if !ok {
+		return planUserReply{}, nil
+	}
+	reply, err := p.askUser(ctx, item)
+	if err != nil {
+		if errors.Is(err, ErrUserRejectedPlan) {
+			// no round ran yet, so one is built only to delete the record of the session that asked
+			p.reject(p.newRound(ctx, ""))
+		}
+		return planUserReply{}, err
+	}
+	p.state.closeOpenItem()
+	return reply, nil
+}
+
+// reject ends a plan creation with no plan: the session record and the saved state are deleted.
+func (p *PlanCreationPhase) reject(round *sessionRound) {
+	round.Done()
+	p.state.clear()
+}
+
+// recordPlanFile finds the plan that the planner wrote and saves its name. the search starts at the
+// first start of this plan creation, so a plan written by a run that died before PLAN_READY is found.
+func (p *PlanCreationPhase) recordPlanFile() {
+	if p.deps.PlanFinder == nil {
+		return
+	}
+	path := p.deps.PlanFinder.FindRecent(p.state.data.Started)
+	if path == "" {
+		return
+	}
+	p.planFile = path
+	p.state.setPlanFile(filepath.Base(path))
 }
 
 // newRound creates the session helper of one plan iteration. continuation is the reply of the user
@@ -156,13 +235,14 @@ func (p *PlanCreationPhase) runIteration(ctx context.Context, round *sessionRoun
 	}
 
 	if result.Signal == SignalFailed {
-		round.Done()
+		p.reject(round)
 		return planIterationOutcome{}, errors.New("plan creation failed (FAILED signal received)")
 	}
 
 	if IsPlanReady(result.Signal) {
 		round.Done()
 		p.log.Print("plan creation completed")
+		p.recordPlanFile()
 		return planIterationOutcome{done: true}, nil
 	}
 
@@ -185,13 +265,16 @@ func (p *PlanCreationPhase) runIteration(ctx context.Context, round *sessionRoun
 		return planIterationOutcome{}, nil
 	}
 
+	// saved before the user is asked, so a restart shows it again
+	p.state.setOpenItem(item)
 	reply, err := p.askUser(ctx, item)
 	if err != nil {
 		if errors.Is(err, ErrUserRejectedPlan) {
-			round.Done()
+			p.reject(round)
 		}
 		return planIterationOutcome{}, err
 	}
+	p.state.closeOpenItem()
 	return planIterationOutcome{feedback: reply.feedback, continuation: reply.continuation}, nil
 }
 

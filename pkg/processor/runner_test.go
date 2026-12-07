@@ -158,8 +158,11 @@ func (p testFinalizePhase) RunOutcome(ctx context.Context) (phase.FinalizeOutcom
 }
 
 type testPlanCreationPhase struct {
-	runFunc func(ctx context.Context) error
+	runFunc  func(ctx context.Context) error
+	planFile string
 }
+
+func (p testPlanCreationPhase) PlanFile() string { return p.planFile }
 
 func (p testPlanCreationPhase) Run(ctx context.Context) error {
 	if p.runFunc == nil {
@@ -1196,8 +1199,10 @@ func TestRunner_Setters_NilDeps(t *testing.T) {
 	r.SetRepoState(&phasemocks.RepoStateReaderMock{})
 	r.SetSessionStore(&phasemocks.SessionStoreMock{})
 	r.SetBranchReader(branchReaderFunc(func() (string, error) { return "", nil }))
+	r.SetPlanStateStore(&phasemocks.PlanStateStoreMock{})
 
 	require.NotNil(t, r.deps)
+	assert.NotNil(t, r.deps.PlanState)
 	assert.NotNil(t, r.deps.PlanFinder)
 	assert.NotNil(t, r.deps.RepoState)
 	assert.NotNil(t, r.deps.Sessions)
@@ -1685,14 +1690,9 @@ func TestRunner_PlanMode_Review(t *testing.T) {
 	t.Run("runs review after plan creation with found plan file", func(t *testing.T) {
 		var order []string
 		var got phase.PlanReviewRequest
-		finder := &phasemocks.PlanFinderMock{FindRecentFunc: func(time.Time) string {
-			order = append(order, "find")
-			return "docs/plans/x.md"
-		}}
 		r := NewWithExecutors(Config{Mode: ModePlan, PlanDescription: "add feature", AppConfig: testAppConfig(t)},
 			newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
-		r.SetPlanFinder(finder)
-		r.phases.planCreation = testPlanCreationPhase{runFunc: func(context.Context) error {
+		r.phases.planCreation = testPlanCreationPhase{planFile: "docs/plans/x.md", runFunc: func(context.Context) error {
 			order = append(order, "create")
 			return nil
 		}}
@@ -1704,7 +1704,8 @@ func TestRunner_PlanMode_Review(t *testing.T) {
 
 		require.NoError(t, r.Run(t.Context()))
 
-		assert.Equal(t, []string{"create", "find", "review"}, order)
+		assert.Equal(t, []string{"create", "review"}, order)
+		assert.Equal(t, "docs/plans/x.md", r.PlanFile())
 		assert.Equal(t, phase.PlanReviewRequest{PlanFile: "docs/plans/x.md", Description: "add feature"}, got)
 	})
 
@@ -1712,8 +1713,7 @@ func TestRunner_PlanMode_Review(t *testing.T) {
 		called := false
 		r := NewWithExecutors(Config{Mode: ModePlan, AppConfig: testAppConfig(t)},
 			newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
-		r.SetPlanFinder(&phasemocks.PlanFinderMock{FindRecentFunc: func(time.Time) string { return "x.md" }})
-		r.phases.planCreation = testPlanCreationPhase{runFunc: func(context.Context) error { return ErrUserRejectedPlan }}
+		r.phases.planCreation = testPlanCreationPhase{planFile: "x.md", runFunc: func(context.Context) error { return ErrUserRejectedPlan }}
 		r.phases.planReview = testPlanReviewPhase{runFunc: func(context.Context, phase.PlanReviewRequest) error {
 			called = true
 			return nil
@@ -1726,21 +1726,6 @@ func TestRunner_PlanMode_Review(t *testing.T) {
 	})
 
 	t.Run("no plan file found skips review", func(t *testing.T) {
-		called := false
-		r := NewWithExecutors(Config{Mode: ModePlan, AppConfig: testAppConfig(t)},
-			newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
-		r.SetPlanFinder(&phasemocks.PlanFinderMock{FindRecentFunc: func(time.Time) string { return "" }})
-		r.phases.planCreation = testPlanCreationPhase{}
-		r.phases.planReview = testPlanReviewPhase{runFunc: func(context.Context, phase.PlanReviewRequest) error {
-			called = true
-			return nil
-		}}
-
-		require.NoError(t, r.Run(t.Context()))
-		assert.False(t, called)
-	})
-
-	t.Run("no finder configured skips review", func(t *testing.T) {
 		called := false
 		r := NewWithExecutors(Config{Mode: ModePlan, AppConfig: testAppConfig(t)},
 			newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
@@ -1767,8 +1752,7 @@ func TestRunner_PlanMode_Review(t *testing.T) {
 	t.Run("review error is wrapped", func(t *testing.T) {
 		r := NewWithExecutors(Config{Mode: ModePlan, AppConfig: testAppConfig(t)},
 			newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
-		r.SetPlanFinder(&phasemocks.PlanFinderMock{FindRecentFunc: func(time.Time) string { return "x.md" }})
-		r.phases.planCreation = testPlanCreationPhase{}
+		r.phases.planCreation = testPlanCreationPhase{planFile: "x.md"}
 		r.phases.planReview = testPlanReviewPhase{runFunc: func(context.Context, phase.PlanReviewRequest) error {
 			return errors.New("limit")
 		}}
@@ -1852,8 +1836,7 @@ func TestRunner_PlanReview_SameLoopInBothModes(t *testing.T) {
 		cfg := Config{Mode: ModePlan, PlanDescription: "desc", AppConfig: testAppConfig(t)}
 		r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
 		r.SetInputCollector(newCollector(&questions))
-		r.SetPlanFinder(&phasemocks.PlanFinderMock{FindRecentFunc: func(time.Time) string { return "x.md" }})
-		r.phases.planCreation = testPlanCreationPhase{}
+		r.phases.planCreation = testPlanCreationPhase{planFile: "x.md"}
 
 		require.NoError(t, r.Run(t.Context()))
 		assert.Equal(t, []string{"Review the plan before implementation?"}, questions)

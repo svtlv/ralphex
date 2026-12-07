@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/svtlv/ralphex/pkg/config"
 	"github.com/svtlv/ralphex/pkg/executor"
+	"github.com/svtlv/ralphex/pkg/plan"
 	"github.com/svtlv/ralphex/pkg/progress"
 	"github.com/svtlv/ralphex/pkg/session"
 	"github.com/svtlv/ralphex/pkg/status"
@@ -495,11 +497,14 @@ type planWorld struct {
 	appCfg      *config.Config
 	description string
 	noStore     bool // the phases get no session store
+	states      *session.PlanStateStore
+	plansDir    string
 }
 
 func newPlanWorld(t *testing.T) *planWorld {
 	t.Helper()
-	return &planWorld{roundWorld: newRoundWorld(t), appCfg: testAppConfig(t), description: "add caching layer"}
+	return &planWorld{roundWorld: newRoundWorld(t), appCfg: testAppConfig(t), description: "add caching layer",
+		states: newTestPlanStateStore(t), plansDir: t.TempDir()}
 }
 
 // planBranches is the BranchReader of a planWorld. plan creation keeps no base ref, so it must never
@@ -522,6 +527,7 @@ func (w *planWorld) phase(t *testing.T, exec Executor, log PlanCreationLogger, c
 	t.Helper()
 	deps := &Deps{
 		Branch: planBranches{t: t, w: w}, InputCollector: collector,
+		PlanState: w.states, PlanFinder: plan.NewSelector(w.plansDir, nil),
 		Git: &gitCheckerMock{HeadHashFunc: func() (string, error) { return w.head, nil }},
 	}
 	if !w.noStore {
@@ -1044,4 +1050,203 @@ func TestPlanCreationPhase_MaxIterationsAfterTimeoutClearsRecord(t *testing.T) {
 	assertResumedPlanSession(t, (*calls)[3], idB)
 	assertNewSession(t, (*calls)[4], idC, "plan prompt")
 	w.noRecord(t)
+}
+
+// writePlan writes a plan file in the plans directory, as the planner does.
+func (w *planWorld) writePlan(t *testing.T, name string) string {
+	t.Helper()
+	path := filepath.Join(w.plansDir, name)
+	require.NoError(t, os.WriteFile(path, []byte("# Plan\n"), 0o600))
+	return path
+}
+
+// failingCollector is a user who leaves before the reply.
+func failingCollector() *inputCollectorMock {
+	return &inputCollectorMock{
+		AskQuestionFunc: func(context.Context, string, []string) (string, error) { return "", errors.New("EOF") },
+		AskDraftReviewFunc: func(context.Context, string, string) (string, string, error) {
+			return "", "", errors.New("EOF")
+		},
+	}
+}
+
+// leaveOpen runs a plan creation that stops while output waits for the user.
+func (w *planWorld) leaveOpen(t *testing.T, output string) {
+	t.Helper()
+	sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Output: output})
+	require.ErrorContains(t, w.phase(t, sessions, newMockLogger(""), failingCollector()).Run(t.Context()), "EOF")
+}
+
+func TestPlanCreationPhase_RestartShowsSavedItem(t *testing.T) {
+	tests := []struct {
+		name         string
+		output       string
+		continuation string
+	}{
+		{name: "question", output: planQuestionSignal, continuation: planAnswerPrompt("Which cache backend?", "Redis")},
+		{name: "draft", output: planDraftSignal, continuation: planRevisePrompt("add a test task")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t)
+			w.leaveOpen(t, tc.output)
+
+			sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Signal: status.PlanReady})
+			asked := 0
+			collector := planCollector(func() {
+				asked++
+				assert.Empty(t, *calls, "the saved item is shown with no executor call")
+			}, planDraftReply{action: "revise", feedback: "add a test task"})
+
+			require.NoError(t, w.phase(t, sessions, newMockLogger(""), collector).Run(t.Context()))
+
+			assert.Equal(t, 1, asked)
+			require.Len(t, *calls, 1)
+			assertContinuedPlanSession(t, (*calls)[0], tc.continuation)
+			st := readPlanState(t, w.states)
+			assert.Empty(t, st.Question)
+			assert.Empty(t, st.Draft)
+		})
+	}
+}
+
+// the reply to a saved draft also reaches a session that cannot be continued, in the full prompt
+func TestPlanCreationPhase_RestartReplyStartsNewSessionAfterMismatch(t *testing.T) {
+	w := newPlanWorld(t)
+	w.leaveOpen(t, planDraftSignal)
+	w.head = "head-2"
+
+	sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Signal: status.PlanReady})
+	collector := planCollector(nil, planDraftReply{action: "revise", feedback: "add a test task"})
+	require.NoError(t, w.phase(t, sessions, newMockLogger(""), collector).Run(t.Context()))
+
+	require.Len(t, *calls, 1)
+	assert.Equal(t, executor.SessionSpec{ID: idB}, (*calls)[0].spec)
+	assert.Contains(t, (*calls)[0].prompt, "PREVIOUS DRAFT FEEDBACK")
+	assert.Contains(t, (*calls)[0].prompt, "add a test task")
+}
+
+func TestPlanCreationPhase_RestartRejectClearsRecordAndState(t *testing.T) {
+	w := newPlanWorld(t)
+	w.leaveOpen(t, planDraftSignal)
+
+	sessions, calls := scriptedSessions(t, true, nil)
+	phase := w.phase(t, sessions, newMockLogger(""), planCollector(nil, planDraftReply{action: "reject"}))
+	require.ErrorIs(t, phase.Run(t.Context()), ErrUserRejectedPlan)
+
+	assert.Empty(t, *calls)
+	w.noRecord(t)
+	_, ok, err := w.states.Read()
+	require.NoError(t, err)
+	assert.False(t, ok)
+}
+
+func TestPlanCreationPhase_StateOfAnotherTaskIsIgnored(t *testing.T) {
+	w := newPlanWorld(t)
+	w.leaveOpen(t, planQuestionSignal)
+	w.description = "add auth"
+
+	sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Signal: status.PlanReady})
+	collector := newPlanInputCollector(nil)
+	require.NoError(t, w.phase(t, sessions, newMockLogger(""), collector).Run(t.Context()))
+
+	assert.Empty(t, collector.AskQuestionCalls())
+	require.Len(t, *calls, 1)
+	assertNewSession(t, (*calls)[0], idB, "plan prompt")
+	assert.Equal(t, textHash([]byte("add auth")), readPlanState(t, w.states).TaskHash)
+}
+
+func TestPlanCreationPhase_EndsOfAnIterationUpdateTheState(t *testing.T) {
+	tests := []struct {
+		name       string
+		result     executor.Result
+		wantErr    string
+		wantNoFile bool
+		wantDraft  bool
+	}{
+		{name: "FAILED signal deletes the state", result: executor.Result{Signal: status.Failed}, wantErr: "FAILED signal", wantNoFile: true},
+		{name: "executor error changes nothing", result: executor.Result{Error: errors.New("boom")}, wantErr: "boom"},
+		{name: "input error keeps the draft", result: executor.Result{Output: planDraftSignal}, wantErr: "EOF", wantDraft: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newPlanWorld(t)
+			sessions, _ := scriptedSessions(t, true, []string{idA}, tc.result)
+
+			require.ErrorContains(t, w.phase(t, sessions, newMockLogger(""), failingCollector()).Run(t.Context()), tc.wantErr)
+
+			st, ok, err := w.states.Read()
+			require.NoError(t, err)
+			assert.Equal(t, !tc.wantNoFile, ok)
+			assert.Equal(t, tc.wantDraft, st.Draft != "")
+		})
+	}
+}
+
+// the planner wrote the plan and the process died before PLAN_READY: the restarted run searches from
+// the first start time, so it finds the file although this process did not write it.
+func TestPlanCreationPhase_PlanWrittenBeforePlanReady(t *testing.T) {
+	w := newPlanWorld(t)
+	w.interrupted(t)
+	path := w.writePlan(t, "cache.md")
+	st := readPlanState(t, w.states)
+	st.Started = time.Now().Add(-time.Hour)
+	require.NoError(t, w.states.Write(st))
+	written := time.Now().Add(-time.Minute)
+	require.NoError(t, os.Chtimes(path, written, written))
+
+	sessions, _ := scriptedSessions(t, true, []string{idB}, executor.Result{Signal: status.PlanReady})
+	phase := w.phase(t, sessions, newMockLogger(""), newPlanInputCollector(nil))
+	require.NoError(t, phase.Run(t.Context()))
+
+	assert.Equal(t, path, phase.PlanFile())
+	assert.Equal(t, "cache.md", readPlanState(t, w.states).PlanFile)
+}
+
+func TestPlanCreationPhase_WrittenPlan(t *testing.T) {
+	// firstRun writes the plan and ends with PLAN_READY
+	firstRun := func(t *testing.T, w *planWorld) string {
+		t.Helper()
+		var path string
+		sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Signal: status.PlanReady})
+		inner := sessions.RunSessionFunc
+		sessions.RunSessionFunc = func(ctx context.Context, prompt string, spec executor.SessionSpec) executor.Result {
+			path = w.writePlan(t, "cache.md")
+			later := time.Now().Add(time.Second) // the file system clock can run behind time.Now
+			require.NoError(t, os.Chtimes(path, later, later))
+			return inner(ctx, prompt, spec)
+		}
+		phase := w.phase(t, sessions, newMockLogger(""), newPlanInputCollector(nil))
+		require.NoError(t, phase.Run(t.Context()))
+		require.Equal(t, path, phase.PlanFile())
+		return path
+	}
+
+	t.Run("restart skips creation", func(t *testing.T) {
+		w := newPlanWorld(t)
+		path := firstRun(t, w)
+
+		log := newMockLogger("")
+		sessions, calls := scriptedSessions(t, true, nil)
+		phase := w.phase(t, sessions, log, newPlanInputCollector(nil))
+		require.NoError(t, phase.Run(t.Context()))
+
+		assert.Empty(t, *calls)
+		assert.Equal(t, path, phase.PlanFile())
+		assertLine(t, log, "plan already written by the previous run: "+path)
+	})
+
+	t.Run("a missing saved plan runs plan creation again", func(t *testing.T) {
+		w := newPlanWorld(t)
+		require.NoError(t, os.Remove(firstRun(t, w)))
+
+		sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Signal: status.PlanReady})
+		phase := w.phase(t, sessions, newMockLogger(""), newPlanInputCollector(nil))
+		require.NoError(t, phase.Run(t.Context()))
+
+		require.Len(t, *calls, 1)
+		assertNewSession(t, (*calls)[0], idB, "plan prompt")
+		assert.Empty(t, phase.PlanFile())
+		assert.Empty(t, readPlanState(t, w.states).PlanFile)
+	})
 }

@@ -14,6 +14,9 @@ import (
 //
 //		// make and configure a mocked phase.PlanFinder
 //		mockedPlanFinder := &PlanFinderMock{
+//			FindFunc: func(name string) string {
+//				panic("mock out the Find method")
+//			},
 //			FindRecentFunc: func(startTime time.Time) string {
 //				panic("mock out the FindRecent method")
 //			},
@@ -24,18 +27,59 @@ import (
 //
 //	}
 type PlanFinderMock struct {
+	// FindFunc mocks the Find method.
+	FindFunc func(name string) string
+
 	// FindRecentFunc mocks the FindRecent method.
 	FindRecentFunc func(startTime time.Time) string
 
 	// calls tracks calls to the methods.
 	calls struct {
+		// Find holds details about calls to the Find method.
+		Find []struct {
+			// Name is the name argument value.
+			Name string
+		}
 		// FindRecent holds details about calls to the FindRecent method.
 		FindRecent []struct {
 			// StartTime is the startTime argument value.
 			StartTime time.Time
 		}
 	}
+	lockFind       sync.RWMutex
 	lockFindRecent sync.RWMutex
+}
+
+// Find calls FindFunc.
+func (mock *PlanFinderMock) Find(name string) string {
+	if mock.FindFunc == nil {
+		panic("PlanFinderMock.FindFunc: method is nil but PlanFinder.Find was just called")
+	}
+	callInfo := struct {
+		Name string
+	}{
+		Name: name,
+	}
+	mock.lockFind.Lock()
+	mock.calls.Find = append(mock.calls.Find, callInfo)
+	mock.lockFind.Unlock()
+	return mock.FindFunc(name)
+}
+
+// FindCalls gets all the calls that were made to Find.
+// Check the length with:
+//
+//	len(mockedPlanFinder.FindCalls())
+func (mock *PlanFinderMock) FindCalls() []struct {
+	Name string
+} {
+	var calls []struct {
+		Name string
+	}
+	mock.lockFind.RLock()
+	calls = mock.calls.Find
+	mock.lockFind.RUnlock()
+	return calls
 }
 
 // FindRecent calls FindRecentFunc.

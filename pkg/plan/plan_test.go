@@ -105,6 +105,32 @@ func TestSelector_SelectWithFzf(t *testing.T) {
 	})
 }
 
+func TestSelector_Find(t *testing.T) {
+	dir := t.TempDir()
+	plansDir := filepath.Join(dir, "plans")
+	require.NoError(t, os.MkdirAll(filepath.Join(plansDir, "completed"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(plansDir, "feature.md"), []byte("# x"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "outside.md"), []byte("# x"), 0o600))
+	sel := NewSelector(plansDir, nil)
+
+	tests := []struct {
+		name string
+		file string
+		want string
+	}{
+		{name: "existing plan", file: "feature.md", want: filepath.Join(plansDir, "feature.md")},
+		{name: "missing plan", file: "other.md"},
+		{name: "directory", file: "completed"},
+		{name: "empty name", file: ""},
+		{name: "parent path", file: filepath.Join("..", "outside.md")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, sel.Find(tc.file))
+		})
+	}
+}
+
 func TestSelector_FindRecent(t *testing.T) {
 	colors := progress.NewColors(config.ColorConfig{
 		Task: "0,255,0", Review: "255,255,0", Codex: "255,165,0",

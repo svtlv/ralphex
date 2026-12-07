@@ -1324,15 +1324,14 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 	// create input collector
 	collector := newInputCollector(o.NoColor)
 
-	// record start time for finding the created plan
-	startTime := time.Now()
-
 	r := newPlanRunner(o, req, processor.Config{
 		PlanDescription: o.PlanDescription,
 		ProgressPath:    baseLog.Path(),
 		Mode:            processor.ModePlan,
 		MaxIterations:   maxIter,
 	}, baseLog, holder, collector, selector)
+	// a restart shows the saved question or draft, or reviews the plan that is already written
+	r.SetPlanStateStore(session.NewPlanStateStore(baseLog.Path()))
 	if req.GitSvc != nil {
 		// plan creation resumes the session of an interrupted iteration after a restart. the record
 		// sits beside the progress file, whose lock the run holds. --plan-review keeps no record
@@ -1348,8 +1347,7 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 		return wrapped
 	}
 
-	// find the newly created plan file
-	planFile := selector.FindRecent(startTime)
+	planFile := r.PlanFile()
 	elapsed := baseLog.Elapsed()
 
 	// print completion message with plan file path if found

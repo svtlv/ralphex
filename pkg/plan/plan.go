@@ -155,6 +155,19 @@ func (s *Selector) FindRecent(startTime time.Time) string {
 	return recentPlan
 }
 
+// Find returns the path of the plan file with this base name in the plans directory, or "" when
+// there is none. a name with a directory part finds nothing, so it cannot select another path.
+func (s *Selector) Find(name string) string {
+	if name != filepath.Base(name) {
+		return ""
+	}
+	path := filepath.Join(s.PlansDir, name)
+	if info, err := os.Stat(path); err != nil || info.IsDir() {
+		return ""
+	}
+	return path
+}
+
 // ExtractBranchName derives a branch name from a plan file path.
 // removes the .md extension and strips any leading date prefix (e.g., "2024-01-15-").
 func ExtractBranchName(planFile string) string {
