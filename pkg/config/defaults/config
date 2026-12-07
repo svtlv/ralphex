@@ -31,6 +31,12 @@ claude_args = --dangerously-skip-permissions --output-format stream-json --verbo
 # model/effort, resolved against codex_model/codex_reasoning_effort.
 # plan_model =
 
+# design_model: model to use for design creation (--design)
+# same model[:effort] syntax as plan_model.
+# falls back to plan_model when empty, then to task_model.
+# under the codex executor this selects the codex design-creation model/effort.
+# design_model =
+
 # task_model: model to use for task execution
 # same model[:effort] syntax as plan_model. leave empty to use Claude CLI's defaults.
 # under the codex executor this selects the codex task-phase model/effort.
@@ -47,7 +53,7 @@ claude_args = --dangerously-skip-permissions --output-format stream-json --verbo
 # codex executor
 # ------------------------------------------------------------------------------
 
-# executor: primary executor for task, review, and finalize phases
+# executor: primary executor for plan and design creation, task, review, and finalize phases
 # empty/default uses Claude Code; "codex" runs the full pipeline through codex
 # and skips the external review phase
 # executor =
@@ -66,7 +72,7 @@ codex_enabled = true
 # codex_command: the command to run openai codex
 # a wrapper command must forward `exec <options> resume <id> -` to codex, because the codex
 # executor (executor = codex) and the external codex review resume retried and restarted sessions.
-# plan creation also resumes after each user reply. ralphex does not check this
+# plan and design creation also resume after each user reply. ralphex does not check this
 # default: "codex"
 codex_command = codex
 

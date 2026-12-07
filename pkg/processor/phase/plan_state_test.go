@@ -2,7 +2,9 @@ package phase
 
 import (
 	"errors"
+	"fmt"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -45,7 +47,19 @@ func TestLoadPlanState(t *testing.T) {
 			}
 			before := time.Now()
 
-			s := loadPlanState(store, newMockLogger(""), "add cache")
+			log := newMockLogger("")
+			s := loadPlanState(store, log, "plan", "add cache")
+
+			logged := make([]string, 0, len(log.PrintCalls()))
+			for _, c := range log.PrintCalls() {
+				logged = append(logged, fmt.Sprintf(c.Format, c.Args...))
+			}
+			if tc.saved != "" && !tc.wantSaved {
+				// the prompts ignore the draft decisions before this text
+				assert.Contains(t, strings.Join(logged, "\n"), "starting plan creation again")
+			} else {
+				assert.Empty(t, logged)
+			}
 
 			item, open := s.openItem()
 			st := readPlanState(t, store)
@@ -65,14 +79,14 @@ func TestLoadPlanState(t *testing.T) {
 
 func TestPlanState_Transitions(t *testing.T) {
 	store := newTestPlanStateStore(t)
-	s := loadPlanState(store, newMockLogger(""), "add cache")
+	s := loadPlanState(store, newMockLogger(""), "plan", "add cache")
 	started := readPlanState(t, store).Started
 
 	s.setOpenItem(planOpenItem{question: &QuestionPayload{Question: "which?", Options: []string{"a", "b"}}})
 	st := readPlanState(t, store)
 	assert.Equal(t, "which?", st.Question)
 	assert.Equal(t, []string{"a", "b"}, st.Options)
-	item, ok := loadPlanState(store, newMockLogger(""), "add cache").openItem()
+	item, ok := loadPlanState(store, newMockLogger(""), "plan", "add cache").openItem()
 	require.True(t, ok)
 	assert.Equal(t, &QuestionPayload{Question: "which?", Options: []string{"a", "b"}}, item.question)
 
@@ -96,9 +110,51 @@ func TestPlanState_Transitions(t *testing.T) {
 	assert.False(t, ok)
 }
 
+// a pending revision stays until a draft reaches the user, the file is written or the creation starts again
+func TestPlanState_Revision(t *testing.T) {
+	rev := &session.PlanRevision{Draft: "# old", Feedback: "shorter", SendBacks: 1}
+	tests := []struct {
+		name     string
+		change   func(s *planState)
+		wantKept bool
+	}{
+		{name: "a question keeps it", wantKept: true, change: func(s *planState) {
+			s.setOpenItem(planOpenItem{question: &QuestionPayload{Question: "which?", Options: []string{"a"}}})
+		}},
+		{name: "the reply to a question keeps it", wantKept: true, change: func(s *planState) { s.closeOpenItem() }},
+		{name: "a draft ends it", change: func(s *planState) { s.setOpenItem(planOpenItem{draft: "# new"}) }},
+		{name: "a written file ends it", change: func(s *planState) { s.setPlanFile("x.md") }},
+		{name: "a new start ends it", change: func(s *planState) { s.reset() }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			store := newTestPlanStateStore(t)
+			s := loadPlanState(store, newMockLogger(""), "plan", "add cache")
+			s.setOpenItem(planOpenItem{draft: "# old"})
+
+			s.revise(rev)
+
+			st := readPlanState(t, store)
+			assert.Equal(t, rev, st.Revision)
+			assert.Empty(t, st.Draft, "the revised draft is no open item")
+			_, open := s.openItem()
+			assert.False(t, open)
+
+			tc.change(s)
+
+			st = readPlanState(t, store)
+			if tc.wantKept {
+				assert.Equal(t, rev, st.Revision)
+				return
+			}
+			assert.Nil(t, st.Revision)
+		})
+	}
+}
+
 func TestPlanState_NilStoreKeepsMemoryOnly(t *testing.T) {
 	log := newMockLogger("")
-	s := loadPlanState(nil, log, "add cache")
+	s := loadPlanState(nil, log, "plan", "add cache")
 
 	s.setOpenItem(planOpenItem{draft: "# draft"})
 	item, ok := s.openItem()
@@ -118,7 +174,7 @@ func TestPlanState_StoreFailuresOnlyWarn(t *testing.T) {
 	}
 	log := newMockLogger("")
 
-	s := loadPlanState(store, log, "add cache")
+	s := loadPlanState(store, log, "plan", "add cache")
 	s.setOpenItem(planOpenItem{draft: "# draft"})
 	s.clear()
 

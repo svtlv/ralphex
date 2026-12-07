@@ -297,6 +297,29 @@ func TestEpicStory(t *testing.T) {
 	assert.False(t, ok)
 }
 
+func TestEpicFirstStory(t *testing.T) {
+	needs := func(id, deps string) string {
+		return "### Story " + id + " — T\n**Depends on:** " + deps + "\n**Done when:** it works\n"
+	}
+	tests := []struct {
+		name, data string
+		want       string // id of the expected story, empty for none
+	}{
+		{name: "first story", data: needs("1", "none") + needs("2", "1"), want: "1"},
+		{name: "later story needs nothing", data: needs("1", "2") + needs("2", "none"), want: "2"},
+		{name: "first of two free stories", data: needs("3", "none") + needs("1", "none"), want: "3"},
+		{name: "each story needs another", data: needs("1", "2") + needs("2", "1")},
+		{name: "no story", data: "# Epic\n"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, ok := Parse([]byte(tt.data)).FirstStory()
+			assert.Equal(t, tt.want != "", ok)
+			assert.Equal(t, tt.want, got.ID)
+		})
+	}
+}
+
 func TestHeadings(t *testing.T) {
 	lines := []string{"# A", "text", "```", "## code", "```", "### B ##", "## ", "####### seven"}
 	assert.Equal(t, []heading{{index: 0, level: 1, title: "A"}, {index: 5, level: 3, title: "B"}}, headings(lines))

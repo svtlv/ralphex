@@ -5,8 +5,10 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/design"
 	"github.com/svtlv/ralphex/pkg/processor/phase"
 )
 
@@ -52,6 +54,56 @@ func TestPromptBuilder_NilConfigDependencies(t *testing.T) {
 		assert.Empty(t, builder.CodexEvaluationPrompt("findings"))
 		assert.Empty(t, builder.FinalizePrompt())
 	})
+}
+
+func TestPromptBuilder_DesignPrompt(t *testing.T) {
+	tests := []struct {
+		name        string
+		description string
+		trailer     string
+		want        string
+	}{
+		{name: "base variables and description", description: "add feature",
+			want: "design add feature from progress.txt on main"},
+		{name: "placeholders in the description stay literal", description: "use {{PROGRESS_FILE}} and {{PLAN_DESCRIPTION}}",
+			want: "design use {{PROGRESS_FILE}} and {{PLAN_DESCRIPTION}} from progress.txt on main"},
+		{name: "no commit trailer", description: "add feature", trailer: "Co-authored-by: x <x@y>",
+			want: "design add feature from progress.txt on main"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			appCfg := &config.Config{
+				MakeDesignPrompt: "design {{PLAN_DESCRIPTION}} from {{PROGRESS_FILE}} on {{DEFAULT_BRANCH}}",
+				CommitTrailer:    tc.trailer,
+			}
+			cfg := Config{ProgressPath: "progress.txt", PlanDescription: tc.description, DefaultBranch: "main", AppConfig: appCfg}
+			builder := newPromptBuilder(promptBuilderOpts{cfg: cfg, log: newMockLogger()})
+
+			assert.Equal(t, tc.want, builder.DesignPrompt())
+		})
+	}
+}
+
+// the model copies the template of the prompt, so the template itself must pass the epic check.
+func TestPromptBuilder_DesignPrompt_EmbeddedTemplatePassesCheck(t *testing.T) {
+	cfg := Config{ProgressPath: "progress.txt", PlanDescription: "add feature", AppConfig: testAppConfig(t)}
+	builder := newPromptBuilder(promptBuilderOpts{cfg: cfg, log: newMockLogger()})
+
+	prompt := builder.DesignPrompt()
+	assert.NotContains(t, prompt, "{{", "every variable of the embedded prompt is replaced")
+
+	draft, err := phase.ParsePlanDraftPayload(prompt)
+	require.NoError(t, err)
+	epic := design.Parse([]byte(draft))
+	assert.Empty(t, epic.Check())
+	assert.Equal(t, "<Epic title>", epic.Title)
+
+	deps := make(map[string][]string, len(epic.Stories))
+	for _, s := range epic.Stories {
+		deps[s.ID] = s.DependsOn
+	}
+	assert.Equal(t, map[string][]string{"1": nil, "2": {"1"}, "3": {"1"}, "4": {"2", "3"}}, deps)
 }
 
 func TestPromptBuilder_CodexTaskGuidance(t *testing.T) {

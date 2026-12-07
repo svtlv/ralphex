@@ -70,6 +70,13 @@ func (b *promptBuilder) PlanPrompt() string {
 	return b.appendCommitTrailerInstruction(result)
 }
 
+// DesignPrompt renders the design creation prompt. the description is substituted after the base variables,
+// so placeholders in it stay literal. it has no commit trailer: the design session makes no commit.
+func (b *promptBuilder) DesignPrompt() string {
+	prompt := b.replaceBaseVariables(b.cfg.AppConfig.MakeDesignPrompt)
+	return strings.ReplaceAll(prompt, "{{PLAN_DESCRIPTION}}", b.cfg.PlanDescription)
+}
+
 // PlanReviewPrompt renders the plan review prompt for the given plan file.
 // the plan path is explicit because the locator has no plan file in plan mode.
 // the description is substituted after the base variables, so placeholders in it stay literal.

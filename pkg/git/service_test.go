@@ -2222,6 +2222,21 @@ func TestService_CreateWorktreeForPlan_companions(t *testing.T) {
 		assert.Equal(t, head, revOf(t, wtPath, "HEAD"))
 	})
 
+	t.Run("existing branch without the epic gets it", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "branch", "story")
+
+		wtPath, needsCommit, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+		require.NoError(t, err)
+		defer r.svc.RemoveWorktree(wtPath) //nolint:errcheck // test cleanup
+		assert.True(t, needsCommit)
+
+		wtSvc, err := NewService(wtPath, r.log)
+		require.NoError(t, err)
+		require.NoError(t, wtSvc.CommitPlanFile(r.plan, r.svc.Root(), r.epic))
+		assert.Equal(t, []string{companionEpic, companionPlan}, headFiles(t, wtPath))
+	})
+
 	t.Run("existing branch keeps its own epic", func(t *testing.T) {
 		r := setupCompanionRepo(t, "untracked")
 		runGit(t, r.dir, "checkout", "-b", "story")

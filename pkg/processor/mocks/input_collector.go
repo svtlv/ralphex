@@ -14,7 +14,7 @@ import (
 //
 //		// make and configure a mocked processor.InputCollector
 //		mockedInputCollector := &InputCollectorMock{
-//			AskDraftReviewFunc: func(ctx context.Context, question string, planContent string) (string, string, error) {
+//			AskDraftReviewFunc: func(ctx context.Context, title string, question string, draft string) (string, string, error) {
 //				panic("mock out the AskDraftReview method")
 //			},
 //			AskQuestionFunc: func(ctx context.Context, question string, options []string) (string, error) {
@@ -28,7 +28,7 @@ import (
 //	}
 type InputCollectorMock struct {
 	// AskDraftReviewFunc mocks the AskDraftReview method.
-	AskDraftReviewFunc func(ctx context.Context, question string, planContent string) (string, string, error)
+	AskDraftReviewFunc func(ctx context.Context, title string, question string, draft string) (string, string, error)
 
 	// AskQuestionFunc mocks the AskQuestion method.
 	AskQuestionFunc func(ctx context.Context, question string, options []string) (string, error)
@@ -39,10 +39,12 @@ type InputCollectorMock struct {
 		AskDraftReview []struct {
 			// Ctx is the ctx argument value.
 			Ctx context.Context
+			// Title is the title argument value.
+			Title string
 			// Question is the question argument value.
 			Question string
-			// PlanContent is the planContent argument value.
-			PlanContent string
+			// Draft is the draft argument value.
+			Draft string
 		}
 		// AskQuestion holds details about calls to the AskQuestion method.
 		AskQuestion []struct {
@@ -59,23 +61,25 @@ type InputCollectorMock struct {
 }
 
 // AskDraftReview calls AskDraftReviewFunc.
-func (mock *InputCollectorMock) AskDraftReview(ctx context.Context, question, planContent string) (string, string, error) {
+func (mock *InputCollectorMock) AskDraftReview(ctx context.Context, title string, question string, draft string) (string, string, error) {
 	if mock.AskDraftReviewFunc == nil {
 		panic("InputCollectorMock.AskDraftReviewFunc: method is nil but InputCollector.AskDraftReview was just called")
 	}
 	callInfo := struct {
-		Ctx         context.Context
-		Question    string
-		PlanContent string
+		Ctx      context.Context
+		Title    string
+		Question string
+		Draft    string
 	}{
-		Ctx:         ctx,
-		Question:    question,
-		PlanContent: planContent,
+		Ctx:      ctx,
+		Title:    title,
+		Question: question,
+		Draft:    draft,
 	}
 	mock.lockAskDraftReview.Lock()
 	mock.calls.AskDraftReview = append(mock.calls.AskDraftReview, callInfo)
 	mock.lockAskDraftReview.Unlock()
-	return mock.AskDraftReviewFunc(ctx, question, planContent)
+	return mock.AskDraftReviewFunc(ctx, title, question, draft)
 }
 
 // AskDraftReviewCalls gets all the calls that were made to AskDraftReview.
@@ -83,14 +87,16 @@ func (mock *InputCollectorMock) AskDraftReview(ctx context.Context, question, pl
 //
 //	len(mockedInputCollector.AskDraftReviewCalls())
 func (mock *InputCollectorMock) AskDraftReviewCalls() []struct {
-	Ctx         context.Context
-	Question    string
-	PlanContent string
+	Ctx      context.Context
+	Title    string
+	Question string
+	Draft    string
 } {
 	var calls []struct {
-		Ctx         context.Context
-		Question    string
-		PlanContent string
+		Ctx      context.Context
+		Title    string
+		Question string
+		Draft    string
 	}
 	mock.lockAskDraftReview.RLock()
 	calls = mock.calls.AskDraftReview

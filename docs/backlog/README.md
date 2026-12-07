@@ -32,6 +32,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
   Do not remove the guard as routine cleanup.
 - [Uncommitted epic blocks a later plan run](20261207-story-epic-blocks-later-plan-run.md).
   Decide how a plain plan run learns which epic belongs to the plan.
+- [Copilot wrapper and the design prompt](20261207-copilot-wrapper-design-prompt.md).
+  Decide whether Copilot must support the design step.
 
 ## Features (`worth: yes`)
 

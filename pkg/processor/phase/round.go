@@ -65,6 +65,66 @@ func planRevisePrompt(feedback string) string {
 		planContinuationStart, feedback, planContinuationEnd)
 }
 
+// resumeDesignPrompt is sent when a design creation iteration resumes its session.
+const resumeDesignPrompt = `Your previous session for this design creation step was interrupted before it finished.
+Continue where you stopped. Do not repeat research or file reads that already finished.
+Read the progress file named in the original instructions for the answers to your questions and for draft review feedback.
+Finish the step ` + resumeCompletionRules
+
+// the design continuation carries to the design session what it has not applied yet: the answer to
+// its question, the pending revision, or both. a restart sends it too, so it fits a session that
+// ended its turn and a session that was stopped.
+const (
+	designContinuationStart = `Your design creation session goes on.
+Continue where you stopped. Do not repeat research or file reads that already finished.
+The progress file named in the original instructions also records each answer and draft review.
+`
+	designContinuationEnd = `
+Continue the design creation ` + resumeCompletionRules
+)
+
+// designAnswer is the part of a design continuation that carries the answer to a question.
+func designAnswer(question, answer string) string {
+	return fmt.Sprintf("You asked this question:\n%s\n\nThe user gave this answer:\n%s\n", question, answer)
+}
+
+// designRevision is the part of a prompt that carries a pending revision: the feedback of the user,
+// the check problems or both.
+func designRevision(rev *session.PlanRevision) string {
+	var b strings.Builder
+	if rev.Feedback != "" {
+		fmt.Fprintf(&b, "The user asked for a revision of your design draft with this feedback:\n%s\n\n", rev.Feedback)
+	}
+	if len(rev.Problems) > 0 {
+		fmt.Fprintf(&b, "The check of your design draft found these problems:\n- %s\n\n", strings.Join(rev.Problems, "\n- "))
+	}
+	b.WriteString("Apply all of this and present the whole epic again as PLAN_DRAFT, as the original instructions describe.\n")
+	return b.String()
+}
+
+// designContinuation builds the continuation of a design session from the answer part and the pending
+// revision. it returns "" when there is neither, so a resume sends the resume prompt.
+func designContinuation(answer string, pending *session.PlanRevision) string {
+	parts := make([]string, 0, 2)
+	if answer != "" {
+		parts = append(parts, answer)
+	}
+	if pending != nil {
+		parts = append(parts, designRevision(pending))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return designContinuationStart + "\n" + strings.Join(parts, "\n") + designContinuationEnd
+}
+
+// designRevisionBlock is appended to the full design prompt for a session that cannot continue: it
+// has not seen the draft, so the block holds the draft too.
+func designRevisionBlock(rev *session.PlanRevision) string {
+	return fmt.Sprintf("\n\n---\nPENDING REVISION:\nAn earlier session presented a design draft that is not final.\n%s\n"+
+		"--- previous draft start ---\n%s\n--- previous draft end ---", designRevision(rev), rev.Draft)
+}
+
 // resumeCodexReviewPrompt is sent when the external codex review step resumes its session.
 const resumeCodexReviewPrompt = `Your previous session for this external review was interrupted before it finished.
 Continue where you stopped. Do not repeat research or file reads that already finished.
@@ -85,6 +145,7 @@ Finish the step ` + resumeCompletionRules
 // in review.go. a key names one place where a phase runs a session round.
 const (
 	stepPlanIteration    = "iteration"          // one plan creation iteration
+	stepDesignIteration  = "design-iteration"   // one design creation iteration
 	stepCodexReview      = "codex-review"       // the external codex review call
 	stepClaudeEval       = "claude-eval"        // claude evaluates the findings of codex
 	stepClaudeEvalCustom = "claude-eval-custom" // claude evaluates the findings of a custom script
@@ -359,6 +420,9 @@ type sessionRound struct {
 
 	id       string // session id, empty when no session is known
 	timedOut bool   // the current session already timed out once
+	// keepTimedOut is set by the phase when the continuation holds no new reply: the restored session
+	// then keeps the timeout flag of its record
+	keepTimedOut bool
 
 	// HEAD when the current session started ("" when unknown). the phase sets it when it creates the
 	// round, and a replacement session started after a moved HEAD updates it, so the phase judges
@@ -692,9 +756,9 @@ func (r *sessionRound) restore() {
 
 	r.id = rec.SessionID
 	if r.continuation != "" {
-		// the user replied to the session, so the timeout of an earlier turn does not count
+		// a new reply starts a new turn, so the timeout of an earlier turn does not count (see keepTimedOut)
 		r.logf("continuing the %s session", r.phaseName)
-		r.timedOut = false
+		r.timedOut = r.keepTimedOut && rec.TimedOut
 	} else {
 		r.logf("resuming the interrupted %s session of the previous run", r.phaseName)
 		r.timedOut = rec.TimedOut

@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/design"
 	"github.com/svtlv/ralphex/pkg/executor"
 	"github.com/svtlv/ralphex/pkg/processor/mocks"
 	"github.com/svtlv/ralphex/pkg/processor/phase"
@@ -1116,7 +1117,7 @@ func TestRunner_SetInputCollector_ReachesConcretePlanPhase(t *testing.T) {
 			assert.Equal(t, []string{"sqlite", "postgres"}, options)
 			return "sqlite", nil
 		},
-		AskDraftReviewFunc: func(_ context.Context, _ string, _ string) (string, string, error) {
+		AskDraftReviewFunc: func(_ context.Context, _ string, _ string, _ string) (string, string, error) {
 			return "accept", "", nil
 		},
 	}
@@ -1200,6 +1201,7 @@ func TestRunner_Setters_NilDeps(t *testing.T) {
 	r.SetSessionStore(&phasemocks.SessionStoreMock{})
 	r.SetBranchReader(branchReaderFunc(func() (string, error) { return "", nil }))
 	r.SetPlanStateStore(&phasemocks.PlanStateStoreMock{})
+	r.SetEpicStore(&phasemocks.EpicStoreMock{})
 
 	require.NotNil(t, r.deps)
 	assert.NotNil(t, r.deps.PlanState)
@@ -1207,6 +1209,7 @@ func TestRunner_Setters_NilDeps(t *testing.T) {
 	assert.NotNil(t, r.deps.RepoState)
 	assert.NotNil(t, r.deps.Sessions)
 	assert.NotNil(t, r.deps.Branch)
+	assert.NotNil(t, r.deps.Epics)
 }
 
 // the setters run after NewWithExecutors built the phases, so each phase that keeps a session record
@@ -1761,6 +1764,99 @@ func TestRunner_PlanMode_Review(t *testing.T) {
 
 		require.ErrorContains(t, err, "plan review phase: limit")
 	})
+}
+
+// runnerDesign is a small epic that the design check accepts.
+const runnerDesign = `# Cache design
+
+| | |
+|---|---|
+| Status | Not started. |
+
+## 1. Goal
+
+Faster reads.
+
+### Non-goals
+
+- A distributed cache.
+
+## 2. Today
+
+Each read goes to the store.
+
+## 3. Target architecture
+
+A cache in front of the store.
+
+## 4. Implementation stories
+
+` + "```\n1\n```" + `
+**Note:** one story.
+
+### Story 1 — Add the cache
+**Depends on:** none
+- **Done when:** a second read does not reach the store
+
+## 5. Open questions
+
+| # | Story | Question | Proposed default |
+|---|---|---|---|
+
+## 6. Decision log
+
+| Decision | Alternatives considered | Why | Decided by |
+|---|---|---|---|`
+
+func TestRunner_DesignMode(t *testing.T) {
+	t.Run("writes the accepted epic and starts no plan review", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "docs", "designs")
+		exec := newMockExecutor([]executor.Result{{Output: "<<<RALPHEX:PLAN_DRAFT>>>\n" + runnerDesign + "\n<<<RALPHEX:END>>>"}})
+		// AskQuestionFunc stays nil: a plan review would ask for its reviewer and panic the mock
+		collector := &mocks.InputCollectorMock{
+			AskDraftReviewFunc: func(context.Context, string, string, string) (string, string, error) {
+				return "accept", "", nil
+			},
+		}
+		cfg := Config{Mode: ModeDesign, PlanDescription: "add a read cache", MaxIterations: 5, AppConfig: testAppConfig(t)}
+		holder := &status.PhaseHolder{}
+		r := NewWithExecutors(cfg, newRunnerMockLogger("progress.txt"), Executors{Task: exec}, holder)
+		r.SetInputCollector(collector)
+		r.SetEpicStore(design.NewStore(dir))
+
+		require.NoError(t, r.Run(t.Context()))
+
+		assert.Equal(t, dir, filepath.Dir(r.PlanFile()))
+		written, err := os.ReadFile(r.PlanFile())
+		require.NoError(t, err)
+		assert.Equal(t, runnerDesign+"\n", string(written), "the draft passes the check and is written as is")
+		require.Len(t, exec.RunCalls(), 1)
+		assert.Contains(t, exec.RunCalls()[0].Prompt, "add a read cache")
+		require.Len(t, collector.AskDraftReviewCalls(), 1)
+		assert.Equal(t, "Design Draft", collector.AskDraftReviewCalls()[0].Title)
+		assert.Equal(t, status.PhasePlan, holder.Get())
+	})
+
+	errTests := []struct {
+		name    string
+		err     error
+		wantErr string
+	}{
+		{name: "rejection keeps the sentinel", err: ErrUserRejectedPlan, wantErr: ErrUserRejectedPlan.Error()},
+		{name: "creation error names the design", err: errors.New("boom"), wantErr: "design creation phase: boom"},
+	}
+	for _, tc := range errTests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewWithExecutors(Config{Mode: ModeDesign, AppConfig: testAppConfig(t)},
+				newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
+			r.phases.planCreation = testPlanCreationPhase{runFunc: func(context.Context) error { return tc.err }}
+
+			err := r.Run(t.Context())
+
+			require.ErrorIs(t, err, tc.err)
+			assert.EqualError(t, err, tc.wantErr)
+		})
+	}
 }
 
 func TestRunner_PlanReviewMode(t *testing.T) {

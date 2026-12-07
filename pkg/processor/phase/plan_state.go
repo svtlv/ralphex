@@ -7,8 +7,9 @@ import (
 )
 
 // planState is the plan state of one plan creation, mirrored to the store. it keeps what a restarted
-// run must show the user again: the open question, the open draft or the written plan. persistence is
-// best effort, so a failure only warns and the state stays in memory.
+// run must show the user again: the open question, the open draft or the written plan, and for a
+// design the revision that no draft has applied yet. persistence is best effort, so a failure only
+// warns and the state stays in memory.
 type planState struct {
 	store PlanStateStore // nil keeps the state in memory only
 	log   Logger
@@ -17,8 +18,9 @@ type planState struct {
 
 // loadPlanState returns the saved state of the plan creation with this description. when there is none,
 // or the saved one belongs to another description, it starts a new state and saves it at once: a run
-// that dies after the planner wrote the plan needs the first start time to find that file.
-func loadPlanState(store PlanStateStore, log Logger, description string) *planState {
+// that dies after the planner wrote the plan needs the first start time to find that file. noun is the
+// word for the creation, "plan" or "design".
+func loadPlanState(store PlanStateStore, log Logger, noun, description string) *planState {
 	s := &planState{store: store, log: log, data: session.PlanState{TaskHash: textHash([]byte(description))}}
 	if store != nil {
 		saved, ok, err := store.Read()
@@ -28,6 +30,10 @@ func loadPlanState(store PlanStateStore, log Logger, description string) *planSt
 		case ok && saved.TaskHash == s.data.TaskHash:
 			s.data = saved
 			return s
+		case ok:
+			// make_plan.txt and make_design.txt read this line: a progress file that was kept can hold
+			// the draft decisions of the other task text, for example of a story that was edited
+			log.Print("saved %s state belongs to another task text, starting %s creation again", noun, noun)
 		}
 	}
 	s.reset()
@@ -45,13 +51,14 @@ func (s *planState) openItem() (item planOpenItem, ok bool) {
 	return planOpenItem{}, false
 }
 
-// setOpenItem saves the question or draft that ralphex is about to show the user.
+// setOpenItem saves the question or draft that ralphex is about to show the user. a draft that
+// reaches the user ends the pending revision, a question keeps it.
 func (s *planState) setOpenItem(item planOpenItem) {
 	s.empty()
 	if item.question != nil {
 		s.data.Question, s.data.Options = item.question.Question, item.question.Options
 	} else {
-		s.data.Draft = item.draft
+		s.data.Draft, s.data.Revision = item.draft, nil
 	}
 	s.save()
 }
@@ -62,17 +69,24 @@ func (s *planState) closeOpenItem() {
 	s.save()
 }
 
-// setPlanFile saves the base name of the plan file that the planner wrote.
-func (s *planState) setPlanFile(name string) {
+// revise replaces the open item with a revision that the next draft must apply, in one write.
+func (s *planState) revise(rev *session.PlanRevision) {
 	s.empty()
-	s.data.PlanFile = name
+	s.data.Revision = rev
 	s.save()
 }
 
-// reset starts the plan creation again: nothing is open and the start time is now.
+// setPlanFile saves the base name of the plan file or epic that was written.
+func (s *planState) setPlanFile(name string) {
+	s.empty()
+	s.data.PlanFile, s.data.Revision = name, nil
+	s.save()
+}
+
+// reset starts the plan creation again: nothing is open or pending and the start time is now.
 func (s *planState) reset() {
 	s.empty()
-	s.data.Started = time.Now()
+	s.data.Started, s.data.Revision = time.Now(), nil
 	s.save()
 }
 

@@ -125,6 +125,12 @@ func TestNewLogger_HeaderRunParams(t *testing.T) {
 		{
 			name:        "no params set omits all lines",
 			params:      RunParams{},
+			absentLines: []string{"Executor: ", "Design model: ", "Plan model: ", "Task model: ", "Review model: "},
+		},
+		{
+			name:        "design model only",
+			params:      RunParams{DesignModel: "opus:max"},
+			wantLines:   []string{"Design model: opus:max\n"},
 			absentLines: []string{"Executor: ", "Plan model: ", "Task model: ", "Review model: "},
 		},
 		{
@@ -1771,6 +1777,10 @@ func TestGetProgressFilename(t *testing.T) {
 		{"plan mode with complex description", "", "Add User Authentication!", "plan", "", filepath.Join(progressDir, "progress-plan-add-user-authentication.txt")},
 		{"plan mode no description", "", "", "plan", "", filepath.Join(progressDir, "progress-plan.txt")},
 		{"plan mode with special chars", "", "fix: bug #123", "plan", "", filepath.Join(progressDir, "progress-plan-fix-bug-123.txt")},
+		{"design mode with description", "", "implement caching", "design", "", filepath.Join(progressDir, "progress-design-implement-caching.txt")},
+		{"design mode with complex description", "", "Add User Authentication!", "design", "", filepath.Join(progressDir, "progress-design-add-user-authentication.txt")},
+		{"design mode no description", "", "", "design", "", filepath.Join(progressDir, "progress-design.txt")},
+		{"design mode ignores branch override", "", "implement caching", "design", "my-feature", filepath.Join(progressDir, "progress-design-implement-caching.txt")},
 		{"branch override full mode", "docs/plans/tasks.md", "", "full", "my-feature", filepath.Join(progressDir, "progress-my-feature.txt")},
 		{"branch override review mode", "docs/plans/tasks.md", "", "review", "my-feature", filepath.Join(progressDir, "progress-my-feature-review.txt")},
 		{"branch override codex-only mode", "docs/plans/tasks.md", "", "codex-only", "my-feature", filepath.Join(progressDir, "progress-my-feature-codex.txt")},
@@ -2294,6 +2304,12 @@ func TestLogger_PlanModeFilename(t *testing.T) {
 			cfg:         Config{Mode: "plan", Branch: "main"},
 			wantBase:    "progress-plan.txt",
 			wantContent: "Mode: plan",
+		},
+		{
+			name:        "design mode with the description of a plan run",
+			cfg:         Config{Mode: "design", PlanDescription: "implement caching", Branch: "main"},
+			wantBase:    "progress-design-implement-caching.txt",
+			wantContent: "Mode: design",
 		},
 	}
 

@@ -166,8 +166,8 @@ type Logger struct {
 type Config struct {
 	PlanFile         string    // plan filename (used to derive progress filename)
 	WorktreePlanFile string    // absolute path of the plan copy the run ticks inside the worktree; empty outside worktree mode
-	PlanDescription  string    // plan description for plan mode (used for filename)
-	Mode             string    // execution mode: full, review, codex-only, plan, plan-review
+	PlanDescription  string    // plan description for plan mode, task text for design mode (used for filename)
+	Mode             string    // execution mode: full, review, codex-only, plan, plan-review, design
 	Branch           string    // current git branch
 	BranchOverride   string    // explicit branch name override (--branch flag); when set, used as filename stem instead of plan file
 	Stem             string    // optional filename stem; when set, it replaces every other source of the progress filename
@@ -180,6 +180,7 @@ type Config struct {
 // configured parameters appear in the dashboard.
 type RunParams struct {
 	Executor    string // executor name when not the default claude (e.g. "codex")
+	DesignModel string // model[:effort] spec for design creation
 	PlanModel   string // model[:effort] spec for plan creation
 	TaskModel   string // model[:effort] spec for task execution
 	ReviewModel string // model[:effort] spec for review phases
@@ -323,6 +324,9 @@ func (l *Logger) writeHeader(cfg Config) {
 	l.writeFileLocked("Mode: %s\n", cfg.Mode)
 	if cfg.Params.Executor != "" {
 		l.writeFileLocked("Executor: %s\n", cfg.Params.Executor)
+	}
+	if cfg.Params.DesignModel != "" {
+		l.writeFileLocked("Design model: %s\n", cfg.Params.DesignModel)
 	}
 	if cfg.Params.PlanModel != "" {
 		l.writeFileLocked("Plan model: %s\n", cfg.Params.PlanModel)
@@ -954,10 +958,10 @@ func filenameWithStem(stem, mode string) string {
 
 // progressFilename returns progress file path based on plan and mode.
 func progressFilename(planFile, planDescription, mode, branchOverride string) string {
-	// plan mode uses sanitized plan description
-	if mode == "plan" && planDescription != "" {
-		sanitized := sanitizePlanName(planDescription)
-		return filepath.Join(progressDir, fmt.Sprintf("progress-plan-%s.txt", sanitized))
+	// plan and design modes use the sanitized description. the mode is part of the name, so a plan
+	// run and a design run of one text keep separate files
+	if (mode == "plan" || mode == "design") && planDescription != "" {
+		return filepath.Join(progressDir, fmt.Sprintf("progress-%s-%s.txt", mode, sanitizePlanName(planDescription)))
 	}
 
 	// explicit branch override takes precedence over plan filename as stem
@@ -974,8 +978,8 @@ func progressFilename(planFile, planDescription, mode, branchOverride string) st
 		return filepath.Join(progressDir, "progress"+modeSuffix(mode)+".txt")
 	case "review":
 		return filepath.Join(progressDir, "progress"+modeSuffix(mode)+".txt")
-	case "plan":
-		return filepath.Join(progressDir, "progress-plan.txt")
+	case "plan", "design":
+		return filepath.Join(progressDir, "progress-"+mode+".txt")
 	default:
 		return filepath.Join(progressDir, "progress.txt")
 	}

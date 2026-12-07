@@ -49,6 +49,8 @@ func TestPlanStateStore_RoundTrip(t *testing.T) {
 	withDraft, withPlan := base, base
 	withDraft.Draft = "# Plan\n\n### Task 1: add <cache> & \"tests\"\n"
 	withPlan.PlanFile = "20261207-add-cache.md"
+	withRevision := testPlanState() // a revision can wait beside a question
+	withRevision.Revision = &PlanRevision{Draft: "# Design\n", Feedback: "shorter", Problems: []string{"no goal"}, SendBacks: 2}
 
 	tests := []struct {
 		name  string
@@ -58,6 +60,7 @@ func TestPlanStateStore_RoundTrip(t *testing.T) {
 		{name: "draft", state: withDraft},
 		{name: "plan file", state: withPlan},
 		{name: "no open item", state: base},
+		{name: "question and revision", state: withRevision},
 	}
 
 	for _, tc := range tests {
@@ -124,6 +127,14 @@ func TestPlanStateStore_Write(t *testing.T) {
 		{name: "zero start time", change: func(st *PlanState) { st.Started = time.Time{} }, want: "zero start time"},
 		{name: "two open items", change: func(st *PlanState) { st.Draft = "d" }, want: "more than one open item"},
 		{name: "question without options", change: func(st *PlanState) { st.Options = nil }, want: "question without options"},
+		{name: "revision without a draft", change: func(st *PlanState) { st.Revision = &PlanRevision{Feedback: "f"} },
+			want: "revision without a draft"},
+		{name: "revision and draft", change: func(st *PlanState) {
+			st.Question, st.Draft, st.Revision = "", "d", &PlanRevision{Draft: "d"}
+		}, want: "revision beside a draft or a plan file"},
+		{name: "revision and plan file", change: func(st *PlanState) {
+			st.Question, st.PlanFile, st.Revision = "", "x.md", &PlanRevision{Draft: "d"}
+		}, want: "revision beside a draft or a plan file"},
 		{name: "plan path", change: func(st *PlanState) { st.Question, st.PlanFile = "", "../x.md" }, want: "not a base name"},
 		{name: "plan name outside UTF-8", change: func(st *PlanState) { st.Question, st.PlanFile = "", "a\xff.md" },
 			want: "not a base name"},
@@ -183,6 +194,11 @@ func TestPlanStateStore_Read(t *testing.T) {
 			cause: "more than one open item"},
 		{name: "draft and plan file", content: head + `,"draft":"d","plan_file":"a.md"}`, cause: "more than one open item"},
 		{name: "question without options", content: head + `,"question":"q"}`, cause: "question without options"},
+		{name: "revision without a draft", content: head + `,"revision":{"feedback":"f"}}`, cause: "revision without a draft"},
+		{name: "revision and draft", content: head + `,"draft":"d","revision":{"draft":"d"}}`,
+			cause: "revision beside a draft or a plan file"},
+		{name: "unknown revision key", content: head + `,"revision":{"draft":"d","session_id":"x"}}`, cause: "invalid content"},
+		{name: "repeated revision key", content: head + `,"revision":{"draft":"a","Draft":"b"}}`, cause: "invalid content"},
 		{name: "plan file with a directory", content: head + `,"plan_file":"sub/a.md"}`, cause: "not a base name"},
 		{name: "absolute plan file", content: head + `,"plan_file":"/etc/passwd"}`, cause: "not a base name"},
 		{name: "plan file parent", content: head + `,"plan_file":".."}`, cause: "not a base name"},
