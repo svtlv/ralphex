@@ -24,11 +24,13 @@ type Story struct {
 	Scope     string   // the rest of the story section
 }
 
-// Epic is a parsed epic document.
+// Epic is a parsed epic document. Check returns its problems.
 type Epic struct {
-	Title    string   // text of the first level 1 heading, empty when there is none
-	Stories  []Story  // in file order, duplicate ids included
-	Problems []string // problems of the story headings and fields
+	Title   string  // text of the first level 1 heading, empty when there is none
+	Stories []Story // in file order, duplicate ids included
+
+	lines         []string // the document, one entry per line
+	storyProblems []string // problems of the story headings and fields
 }
 
 // Story returns the first story with the given id, ignoring case.
@@ -42,11 +44,11 @@ func (e *Epic) Story(id string) (Story, bool) {
 }
 
 // Parse reads the title and the stories of an epic. it never fails: what it cannot read is
-// reported in Epic.Problems.
+// reported by Epic.Check.
 func Parse(data []byte) *Epic {
 	lines := splitLines(decode(data))
 	stories, problems := parseStories(lines)
-	return &Epic{Title: titleOf(lines), Stories: stories, Problems: problems}
+	return &Epic{Title: titleOf(lines), Stories: stories, lines: lines, storyProblems: problems}
 }
 
 var (

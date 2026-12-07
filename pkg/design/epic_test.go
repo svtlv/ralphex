@@ -22,7 +22,7 @@ func TestParse(t *testing.T) {
 	e := Parse([]byte(data))
 
 	assert.Equal(t, "My epic", e.Title)
-	assert.Empty(t, e.Problems)
+	assert.Empty(t, e.storyProblems)
 	assert.Equal(t, []Story{
 		{ID: "1", Keyword: "Story", Title: "First", Line: 5, DoneWhen: "a test shows it",
 			Scope: "- do a thing\n- do more"},
@@ -85,15 +85,15 @@ func TestParseStoryHeadings(t *testing.T) {
 				assert.Equal(t, tt.keyword, e.Stories[0].Keyword)
 				assert.Equal(t, tt.id, e.Stories[0].ID)
 				assert.Equal(t, tt.text, e.Stories[0].Title)
-				assert.Empty(t, e.Problems)
+				assert.Empty(t, e.storyProblems)
 			case tt.problem:
 				assert.Empty(t, e.Stories)
-				require.Len(t, e.Problems, 1)
-				assert.Contains(t, e.Problems[0], "line 1: ")
-				assert.Contains(t, e.Problems[0], "is not a step heading")
+				require.Len(t, e.storyProblems, 1)
+				assert.Contains(t, e.storyProblems[0], "line 1: ")
+				assert.Contains(t, e.storyProblems[0], "is not a step heading")
 			default:
 				assert.Empty(t, e.Stories)
-				assert.Empty(t, e.Problems)
+				assert.Empty(t, e.storyProblems)
 			}
 		})
 	}
@@ -101,10 +101,10 @@ func TestParseStoryHeadings(t *testing.T) {
 
 func TestParseNearMissProblemText(t *testing.T) {
 	e := Parse([]byte("x\n###  Story " + strings.Repeat("é", 100) + "  "))
-	require.Len(t, e.Problems, 1)
+	require.Len(t, e.storyProblems, 1)
 	want := `line 2: "###  Story ` + strings.Repeat("é", 69) + `" is not a step heading: ` +
 		`write "### Story <id> — <title>" (id: a number with an optional letter, for example 6a)`
-	assert.Equal(t, want, e.Problems[0])
+	assert.Equal(t, want, e.storyProblems[0])
 }
 
 func TestParseStorySectionEnds(t *testing.T) {
@@ -114,7 +114,7 @@ func TestParseStorySectionEnds(t *testing.T) {
 			require.Len(t, e.Stories, 1)
 			assert.Equal(t, "kept", e.Stories[0].Scope)
 			assert.Empty(t, e.Stories[0].DependsOn)
-			assert.Empty(t, e.Problems)
+			assert.Empty(t, e.storyProblems)
 		})
 	}
 }
@@ -153,7 +153,7 @@ func TestParseFencedFieldsStayInScope(t *testing.T) {
 	require.Len(t, e.Stories, 1)
 	assert.Equal(t, "real", e.Stories[0].DoneWhen)
 	assert.Equal(t, "```\n**Done when:** code\n```\nafter", e.Stories[0].Scope)
-	assert.Empty(t, e.Problems)
+	assert.Empty(t, e.storyProblems)
 }
 
 func TestParseDoneWhenContinuation(t *testing.T) {
@@ -175,7 +175,7 @@ func TestParseDoneWhenContinuation(t *testing.T) {
 			require.Len(t, e.Stories, 1)
 			assert.Equal(t, tt.doneWhen, e.Stories[0].DoneWhen)
 			assert.Equal(t, tt.scope, e.Stories[0].Scope)
-			assert.Empty(t, e.Problems)
+			assert.Empty(t, e.storyProblems)
 		})
 	}
 }
@@ -186,7 +186,7 @@ func TestParseDependsOnHasNoContinuation(t *testing.T) {
 	assert.Equal(t, "a", e.Stories[0].DoneWhen)
 	assert.Equal(t, []string{"2"}, e.Stories[0].DependsOn)
 	assert.Equal(t, "b", e.Stories[0].Scope)
-	assert.Empty(t, e.Problems)
+	assert.Empty(t, e.storyProblems)
 }
 
 func TestParseFieldProblems(t *testing.T) {
@@ -215,17 +215,17 @@ func TestParseFieldProblems(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			assert.Equal(t, tt.want, Parse([]byte("### Story 1 — T\n"+tt.body)).Problems)
+			assert.Equal(t, tt.want, Parse([]byte("### Story 1 — T\n"+tt.body)).storyProblems)
 		})
 	}
 }
 
 func TestParseProblemOrder(t *testing.T) {
 	e := Parse([]byte("### Story 1 — T\n### Story x\n" + story("### Story 2 — T")))
-	require.Len(t, e.Problems, 3, "heading problems come first, then the field problems per story")
-	assert.Contains(t, e.Problems[0], "line 2:")
-	assert.Contains(t, e.Problems[1], "Story 1 has no **Depends on:**")
-	assert.Contains(t, e.Problems[2], "Story 1 has no **Done when:**")
+	require.Len(t, e.storyProblems, 3, "heading problems come first, then the field problems per story")
+	assert.Contains(t, e.storyProblems[0], "line 2:")
+	assert.Contains(t, e.storyProblems[1], "Story 1 has no **Depends on:**")
+	assert.Contains(t, e.storyProblems[2], "Story 1 has no **Done when:**")
 }
 
 func TestParseDependsOn(t *testing.T) {
@@ -280,7 +280,7 @@ func TestParseCRLFAndInvalidUTF8(t *testing.T) {
 	data := "# E\r\n### Story 1 — T\xff\r\n**Depends on:** none\r\n\r\none\r\ntwo\r\n**Done when:** x\r\n"
 	e := Parse([]byte(data))
 	assert.Equal(t, "E", e.Title)
-	assert.Empty(t, e.Problems)
+	assert.Empty(t, e.storyProblems)
 	require.Len(t, e.Stories, 1)
 	assert.Equal(t, "T\ufffd", e.Stories[0].Title)
 	assert.Equal(t, "one\ntwo", e.Stories[0].Scope)

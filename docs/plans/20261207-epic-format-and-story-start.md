@@ -96,11 +96,11 @@ This plan implements Story 2 of `docs/designs/20261207-native-design-step.md`.
 **Files:**
 - Create: `pkg/design/check.go`, `pkg/design/check_test.go`
 
-- [ ] port `section_problems` (status table, the seven required sections, graph code block and `**Note:**` under it)
-- [ ] port `check_design` and `cycles`: no steps, duplicate ids, unknown dependencies, cycles, in the same problem order with messages of the same meaning
-- [ ] write a table test with one minimal valid epic and one mutation per problem class: each missing part, each bad heading or field, duplicate id, unknown dependency, self cycle and longer cycle
-- [ ] write a test that `../../docs/designs/completed/20261203-persistent-session-resume.md` has no problems
-- [ ] run `go test ./pkg/design/...` - must pass before task 3
+- [x] port `section_problems` (status table, the seven required sections, graph code block and `**Note:**` under it)
+- [x] port `check_design` and `cycles`: no steps, duplicate ids, unknown dependencies, cycles, in the same problem order with messages of the same meaning
+- [x] write a table test with one minimal valid epic and one mutation per problem class: each missing part, each bad heading or field, duplicate id, unknown dependency, self cycle and longer cycle
+- [x] write a test that `../../docs/designs/completed/20261203-persistent-session-resume.md` has no problems
+- [x] run `go test ./pkg/design/...` - must pass before task 3
 
 ### Task 3: Open questions and task text of one story
 
