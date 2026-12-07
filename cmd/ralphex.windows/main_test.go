@@ -5009,11 +5009,16 @@ func TestRunDesignMode_StartQuestion(t *testing.T) {
 			assert.Equal(t, head, gitOut(t, fx.dir, "rev-parse", "HEAD"), "the design run makes no commit")
 			assert.Empty(t, *impl)
 			assert.Contains(t, fx.designLog(t), "Completed:")
+			assert.Contains(t, fx.designLog(t), "Design model: haiku\n")
 
 			calls := fx.calls(t)
 			require.GreaterOrEqual(t, len(calls), 2)
 			assert.Contains(t, calls[0], "--model haiku")
 			assert.Contains(t, calls[1], "--model haiku")
+			_, after, found := strings.Cut(calls[0], "--session-id ")
+			require.True(t, found, calls[0])
+			id, _, _ := strings.Cut(after, " ")
+			assert.Contains(t, calls[1], "--resume "+id, "the answer continues the same session")
 
 			storyLogs := fx.files(t, ".ralphex/progress", "progress-story-*.txt")
 			if tc.wantStory == "" {
@@ -5106,24 +5111,47 @@ func TestRunDesignMode_RejectedDraft(t *testing.T) {
 	assert.Contains(t, fx.designLog(t), "Failed:")
 }
 
+// the model and effort of each session follow design_model, plan_model, task_model, in this order
 func TestRunRoutesDesignMode(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fakes")
 	}
+	claudeModels := "design_model = haiku:low\nplan_model = opus:high\ntask_model = sonnet:medium\n"
+	codexModels := "design_model = gpt-design:low\nplan_model = gpt-plan:xhigh\ntask_model = gpt-task:medium\n"
 	tests := []struct {
-		name      string
-		flag      string // --design-model value
-		wantModel string // empty when claude must get no --model flag
+		name    string
+		codex   bool
+		config  string // model options of the config file
+		flag    string // --design-model value
+		want    []string
+		notWant []string
 	}{
-		{name: "design_model option", wantModel: "--model haiku"},
-		{name: "colon keeps the claude defaults", flag: ":"},
+		{name: "claude design_model", config: claudeModels, want: []string{"--model haiku", "--effort low"}},
+		{name: "claude plan_model", config: "plan_model = opus:high\ntask_model = sonnet:medium\n",
+			want: []string{"--model opus", "--effort high"}},
+		{name: "claude task_model", config: "task_model = sonnet:medium\n",
+			want: []string{"--model sonnet", "--effort medium"}},
+		{name: "claude colon keeps the claude defaults", config: claudeModels, flag: ":",
+			notWant: []string{"--model", "--effort"}},
+		{name: "codex design_model", codex: true, config: codexModels,
+			want: []string{`model="gpt-design"`, "model_reasoning_effort=low"}},
+		{name: "codex plan_model", codex: true, config: "plan_model = gpt-plan:xhigh\ntask_model = gpt-task:medium\n",
+			want: []string{`model="gpt-plan"`, "model_reasoning_effort=xhigh"}},
+		{name: "codex task_model", codex: true, config: "task_model = gpt-task:medium\n",
+			want: []string{`model="gpt-task"`, "model_reasoning_effort=medium"}},
+		{name: "codex colon keeps the codex defaults", codex: true, config: codexModels, flag: ":",
+			want: []string{`model="gpt-default"`, "model_reasoning_effort=high"}},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			fx := setupDesignFixture(t, nil)
 			stubDesignCollector(t, "accept", func() (string, error) { return "Stop here", nil })
+			cfgText := "claude_command = " + fx.command + "\niteration_delay_ms = 1\n" + tc.config
+			if tc.codex {
+				cfgText += "executor = codex\ncodex_command = " + writeFakeCodexDesigner(t, fx) +
+					"\ncodex_model = gpt-default\ncodex_reasoning_effort = high\n"
+			}
 			configDir := t.TempDir()
-			cfgText := "claude_command = " + fx.command + "\ndesign_model = haiku\nplan_model = opus\niteration_delay_ms = 1\n"
 			require.NoError(t, os.WriteFile(filepath.Join(configDir, "config"), []byte(cfgText), 0o600))
 
 			require.NoError(t, run(t.Context(), opts{Design: "add report export", DesignModel: tc.flag,
@@ -5131,12 +5159,25 @@ func TestRunRoutesDesignMode(t *testing.T) {
 
 			assert.Len(t, fx.files(t, "docs/designs", "*-export-reports.md"), 1)
 			for _, call := range fx.calls(t) {
-				if tc.wantModel == "" {
-					assert.NotContains(t, call, "--model")
-					continue
+				for _, want := range tc.want {
+					assert.Contains(t, call, want)
 				}
-				assert.Contains(t, call, tc.wantModel)
+				for _, notWant := range tc.notWant {
+					assert.NotContains(t, call, notWant)
+				}
 			}
 		})
 	}
+}
+
+// writeFakeCodexDesigner writes a fake codex command for a design run. it records the arguments of
+// each call in the args file of the fixture and presents the epic as the draft.
+func writeFakeCodexDesigner(t *testing.T, fx designFixture) string {
+	t.Helper()
+	dir := t.TempDir()
+	draft := filepath.Join(dir, "draft.txt")
+	require.NoError(t, os.WriteFile(draft, []byte("<<<RALPHEX:PLAN_DRAFT>>>\n"+fx.epicText+"<<<RALPHEX:END>>>\n"), 0o600))
+	fake := filepath.Join(dir, "fake-codex")
+	writeExecutable(t, fake, "#!/bin/sh\ncat > /dev/null\necho \"$@\" >> '"+fx.argsFile+"'\ncat '"+draft+"'\n")
+	return fake
 }

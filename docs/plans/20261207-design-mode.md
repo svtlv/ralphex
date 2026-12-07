@@ -175,11 +175,11 @@ The design run uses the plan creation phase with a second kind. It keeps the que
 
 ### Task 6: Verify acceptance criteria
 
-- [ ] check each `Done when` item of story 3 against a test
-- [ ] run `make test`
-- [ ] run `make lint` and `make fmt`
-- [ ] run `GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] verify that the test coverage of the new code is 80% or more
+- [x] check each `Done when` item of story 3 against a test
+- [x] run `make test`
+- [x] run `make lint` and `make fmt`
+- [x] run `GOOS=windows GOARCH=amd64 go build ./...`
+- [x] verify that the test coverage of the new code is 80% or more
 
 ### Task 7: Update documentation
 
