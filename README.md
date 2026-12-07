@@ -56,8 +56,9 @@ ralphex solves both problems. Each task executes in a fresh Claude Code session 
 - **Docker support** - run in isolated container for safer autonomous execution
 - **Notifications** - optional alerts on completion/failure via Telegram, Email, Slack, Webhook, or custom script
 - **Worktree isolation** - run multiple plans in parallel via `--worktree` flag
-- **Multiple modes** - full execution, tasks-only, review-only, external-only, plan creation, or plan review
+- **Multiple modes** - full execution, tasks-only, review-only, external-only, plan creation, plan review, or design creation
 - **Plan review** - review a plan file before implementation with an external reviewer or the same agent, via `--plan-review` or after `--plan`
+- **Design mode** - write a design document (epic) for a large task through dialogue via `--design`
 - **Story start** - plan one story of a design document (epic) via `--story`
 
 ## Quick Start
@@ -219,7 +220,7 @@ ralphex --external-only docs/plans/feature.md
 
 ### Codex Executor Mode
 
-The `--codex` flag routes interactive plan creation (`--plan`), task execution, both review phases, and the optional finalize step through the codex CLI instead of Claude Code. The external review phase is automatically skipped because codex-reviewing-codex is a same-model self-review with weak signal; the cross-model independence between Claude and codex was the original reason that phase existed.
+The `--codex` flag routes interactive plan creation (`--plan`), design creation (`--design`), task execution, both review phases, and the optional finalize step through the codex CLI instead of Claude Code. The external review phase is automatically skipped because codex-reviewing-codex is a same-model self-review with weak signal; the cross-model independence between Claude and codex was the original reason that phase existed.
 
 **Why this exists:** users who prefer Codex can run the entire ralphex pipeline through the Codex CLI with one flag.
 
@@ -251,13 +252,13 @@ When `executor = codex` is set in config and the user has also set `external_rev
 
 **Requirements:** `--codex` requires the codex CLI version 0.130.0 or newer. The mode relies on `[features] multi_agent`, `[agents.<name>]` agent registration, and (with `--pass-claude-md`) `project_doc_fallback_filenames`, all supported in 0.130.0. Older codex versions silently ignore unknown `-c` overrides, so a misconfigured run will not error visibly. It will simply behave as if the overrides were absent. There is no runtime version check; verify your codex version with `codex --version` if behavior is unexpected.
 
-**Model selection under `--codex`:** under `--codex` the `--plan-model` / `--task-model` / `--review-model` flags (and their config equivalents `plan_model` / `task_model` / `review_model`) select the model and effort per phase. `--plan-model` sets plan creation and falls back to `--task-model` when unset. `--task-model` sets the task phase. `--review-model` sets the review phase and falls back to `--task-model` when unset. Codex builds a separate review executor when the resolved review model/effort differs from task, so tasks and reviews can run on different codex models. Each `model[:effort]` spec is resolved against `codex_model` / `codex_reasoning_effort` (default `gpt-5.6-sol` / `high`): an unset spec inherits those defaults, and each populated half overrides its default (`--task-model=:low` changes effort only). The `max` effort level is claude-only. A spec requesting it under `--codex` is warned about and ignored. So codex model selection is: `--plan-model` / `--task-model` / `--review-model` (CLI or config), then `codex_model` / `codex_reasoning_effort` in ralphex config, applied as `-c` overrides to the codex CLI; set either codex value to empty (e.g. `codex_model =`) in your user config to inherit that field from `~/.codex/config.toml` instead. Commenting the line out keeps the embedded default. The startup banner under `--codex` shows the resolved plan/task model/effort for the current mode, plus a separate `review model` / `review reasoning effort` line when the review phase resolves differently.
+**Model selection under `--codex`:** under `--codex` the `--plan-model` / `--task-model` / `--review-model` flags (and their config equivalents `plan_model` / `task_model` / `review_model`) select the model and effort per phase. `--plan-model` sets plan creation and falls back to `--task-model` when unset. `--design-model` (or `design_model`) sets design creation and falls back to `--plan-model`, then `--task-model`. `--task-model` sets the task phase. `--review-model` sets the review phase and falls back to `--task-model` when unset. Codex builds a separate review executor when the resolved review model/effort differs from task, so tasks and reviews can run on different codex models. Each `model[:effort]` spec is resolved against `codex_model` / `codex_reasoning_effort` (default `gpt-5.6-sol` / `high`): an unset spec inherits those defaults, and each populated half overrides its default (`--task-model=:low` changes effort only). The `max` effort level is claude-only. A spec requesting it under `--codex` is warned about and ignored. So codex model selection is: `--plan-model` / `--task-model` / `--review-model` (CLI or config), then `codex_model` / `codex_reasoning_effort` in ralphex config, applied as `-c` overrides to the codex CLI; set either codex value to empty (e.g. `codex_model =`) in your user config to inherit that field from `~/.codex/config.toml` instead. Commenting the line out keeps the embedded default. The startup banner under `--codex` shows the resolved plan/task model/effort for the current mode, plus a separate `review model` / `review reasoning effort` line when the review phase resolves differently.
 
 ### Worktree Isolation
 
 The `--worktree` flag runs plan execution in an isolated git worktree at `.ralphex/worktrees/<branch>`, enabling parallel execution of multiple plans on the same repo without branch conflicts.
 
-**Supported modes:** `--worktree` applies to full mode and `--tasks-only`. `--review`, `--external-only` and `--plan-review` ignore it for their own work and operate from the current directory. `--plan` and `--story` create the plan in the current directory; if you continue with the implementation, it runs in a worktree.
+**Supported modes:** `--worktree` applies to full mode and `--tasks-only`. `--review`, `--external-only` and `--plan-review` ignore it for their own work and operate from the current directory. `--plan` and `--story` create the plan in the current directory; if you continue with the implementation, it runs in a worktree. `--design` writes the epic in the current directory; a story that you start from it follows the `--story` rule.
 
 **Source checkout state:** Uncommitted files in the source checkout do not have to be stashed first. Ralphex lists them in a warning and does not copy them into the generated worktree. An uncommitted selected plan is copied so it can be committed on the feature branch. A [`--story`](#story-start) run also copies its uncommitted epic, unless the existing feature branch already has that file: then the branch version stays and ralphex prints a warning. A new feature branch starts at the current `HEAD`; an existing feature branch keeps its own tip. Project configuration, prompts, and agents are loaded from the `.ralphex/` of the checkout ralphex starts in, before the worktree is created, and govern the whole run; a different `.ralphex/` committed on the feature branch is not read. Commit any repository changes the plan needs before starting. An unfinished Git operation in the source checkout remains a hard error, because the worktree is forked from committed state and would carry none of that operation's staged or in-progress changes. In-place branch mode also requires a clean checkout because it creates the feature branch in that same working tree.
 
@@ -385,9 +386,65 @@ ralphex --plan-review docs/plans/feature.md
 
 Customize the review prompt with `plan_review.txt` (see [Custom prompts](#custom-prompts)). The review and its questions, answers and warnings are logged to the progress file. In `--plan-review` mode the file is `.ralphex/progress/progress-<plan-stem>-plan-review.txt`.
 
+### Design Mode
+
+A large task needs more than one plan. `--design` writes an epic for it: a design document with one story per future plan. [`--story`](#story-start) then plans one story at a time.
+
+```bash
+ralphex --design="add data export"
+```
+
+```
+--design="<task>"
+   |
+   v
+question <--> your answer
+   |
+   v
+draft --> format check --> problems go back to the session (max 2 times)
+   |
+   v
+"Review the design draft": Accept | Revise | Interactive review | Reject
+   |  Accept
+   v
+ralphex writes docs/designs/<YYYYMMDD>-<slug>.md
+   |
+   v
+"Start the first story now?": Start now | Stop here
+```
+
+**Note:** the model session never writes a file. ralphex checks each draft before you see it, and writes the draft that you accept.
+
+**Draft and check:** the model reads the code, asks one question at a time and presents the whole epic as a draft. ralphex checks the draft with the rules of the [epic format](#story-start). It sends the problems back to the session, at most 2 times for each draft that you see. After that, it shows the draft with a list of the problems. The last iteration never sends a draft back. You can accept a draft that still has problems: ralphex writes it, prints the problems, offers no story and ends with success.
+
+**The epic file:** ralphex writes the accepted draft with one final newline. The slug comes from the title of the draft. It has only `a-z`, `0-9` and `-`, at most 60 characters, and is `design` when nothing else is left. ralphex adds `-2`, `-3` when the slug exists in `docs/designs/` or `docs/designs/completed/`. It never replaces a file. When a file with this slug in `docs/designs/` already has the same content, ralphex uses that file. The folder is not configurable. A design run has no plan review and makes no commit.
+
+**End of the run:** ralphex prints two lines and then asks `Start the first story now?`. The proposed story is the first one in the file that depends on nothing.
+
+```
+design creation completed in <time>, created docs/designs/<file>.md
+start a story: ralphex --story=<id> docs/designs/<file>.md
+```
+
+| Answer | Result |
+|---|---|
+| `Start now` | Plans the proposed story in the same process, as `--story` does |
+| `Stop here` | Ends with success |
+| Other, with a story id of the epic | Plans that story |
+| Any other answer, or an input error | Ends with success, no story |
+| Ctrl+C, or Escape in fzf | The run ends as failed. Run the same command again to get the question again |
+
+A story that you start gets all flags of the design run, except `--design` and `--design-model`. Its plan uses `--plan-model`. The epic is not committed yet: the story run commits it with the plan on the story branch (see [Story Start](#story-start)).
+
+**Model:** `--design-model` or `design_model` sets the model and effort as `model[:effort]`. An empty value falls back to `--plan-model` / `plan_model`, then `--task-model` / `task_model`. A value of `:` is a set value: it stops the fallback and selects no model or effort. The startup banner and the progress file header show the value.
+
+**One session and restart:** the rules are those of [plan creation](#plan-creation). One session continues after each answer or revision. When a run stops or fails, run `--design` again with the same task. ralphex shows the saved question or draft with no model session. Check problems and revision feedback that no new draft has applied go to the session again. When the epic is already written, ralphex starts no model session and goes to the end of the run. When that file no longer exists, design creation starts again. A run that completed starts again from the beginning.
+
+Customize the prompt with `make_design.txt` (see [Custom prompts](#custom-prompts)). Progress is logged to `.ralphex/progress/progress-design-<task>.txt`. `--design` needs a task. It cannot be combined with `--plan`, `--story`, `--plan-review`, `--review`, `--external-only`, `--codex-only`, `--tasks-only` or a file argument.
+
 ### Story Start
 
-An epic is a design document that splits a large task into stories, one story per future plan. `--story` plans one story of an epic:
+An epic is a design document that splits a large task into stories, one story per future plan. You can write one with [`--design`](#design-mode) or by hand. `--story` plans one story of an epic:
 
 ```bash
 ralphex --story=2 docs/designs/20261207-native-design-step.md
@@ -851,6 +908,9 @@ ralphex --plan "add user authentication"
 # review an existing plan file before implementation
 ralphex --plan-review docs/plans/feature.md
 
+# write an epic for a large task, then optionally start its first story
+ralphex --design="add data export"
+
 # plan story 2 of an epic, then optionally implement it
 ralphex --story=2 docs/designs/20261207-native-design-step.md
 
@@ -901,12 +961,13 @@ ralphex --serve --port=3000 docs/plans/feature.md
 | `-r, --review` | Skip task execution, run full review pipeline | false |
 | `-e, --external-only` | Skip tasks and first review, run only external review loop | false |
 | `-c, --codex-only` | Alias for `--external-only` (deprecated) | false |
-| `--codex` | Use codex CLI as the executor for plan creation, task, review, and finalize phases. Skips the external review phase (codex-reviewing-codex is a same-model self-review with weak signal). Requires codex CLI ≥ 0.130.0 | false |
+| `--codex` | Use codex CLI as the executor for plan and design creation, task, review, and finalize phases. Skips the external review phase (codex-reviewing-codex is a same-model self-review with weak signal). Requires codex CLI ≥ 0.130.0 | false |
 | `--pass-claude-md` | Pass project `CLAUDE.md` to codex via `-c project_doc_fallback_filenames=["CLAUDE.md"]`. User-level `~/.claude/CLAUDE.md` is NOT auto-passed (a one-time setup hint is shown). Requires the codex executor (`--codex` or `executor = codex`) | false |
 | `-t, --tasks-only` | Run only task phase, skip all reviews | false |
 | `-b, --base-ref` | Override default branch for review diffs (branch name or commit hash) | auto-detect |
 | `--skip-finalize` | Skip finalize step even if enabled in config | false |
 | `--plan-model` | Model for plan creation as `model[:effort]` (falls back to `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex plan-creation model/effort | empty |
+| `--design-model` | Model for design creation as `model[:effort]` (falls back to `--plan-model`, then `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex design-creation model/effort | empty |
 | `--task-model` | Model for task execution as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Effort values: `low`, `medium`, `high`, `xhigh`, `max`. Appended as `--model <m>` and/or `--effort <e>` to `claude_command`; custom wrappers may ignore or implement the flags. Under `--codex`, selects the codex task-phase model/effort instead (see *Model selection under `--codex`*) | empty |
 | `--review-model` | Model for review phases as `model[:effort]` (falls back to `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex review-phase model/effort | empty |
 | `--claude-command` | Override the Claude-compatible command for this run | config/default |
@@ -914,12 +975,13 @@ ralphex --serve --port=3000 docs/plans/feature.md
 | `--external-review-tool` | Override external review tool for this run (`codex`, `custom`, or `none`) | config/default |
 | `--custom-review-script` | Override custom external review script for this run | config/default |
 | `--wait` | Wait duration before retrying on rate limit (e.g., `1h`, `30m`) | disabled |
-| `--session-timeout` | Per-session timeout for task/review executor (e.g., `30m`, `1h`). Applies to Claude calls in default executor mode and every executor call under `--codex`; external codex/custom review in Claude mode is not affected. A timed-out session is resumed once in the task phase, the review loop and plan creation, then dropped (see Transient retry) | disabled |
+| `--session-timeout` | Per-session timeout for task/review executor (e.g., `30m`, `1h`). Applies to Claude calls in default executor mode and every executor call under `--codex`; external codex/custom review in Claude mode is not affected. A timed-out session is resumed once in the task phase, the review loop and plan or design creation, then dropped (see Transient retry) | disabled |
 | `--idle-timeout` | Kill executor session when no output for specified duration (e.g., `5m`). Resets on each output line. Applies to the claude executor in default mode and to every executor call under `--codex`; external codex review in default-claude mode is NOT affected (preserves master behavior). Custom review is also not affected | disabled |
 | `--worktree` | Run in isolated git worktree (full and tasks-only modes only) | false |
 | `--preserve-anthropic-api-key` | Pass `ANTHROPIC_API_KEY` through to claude (for users authenticating Claude Code via API key rather than OAuth/keychain) | false |
 | `--plan` | Create plan interactively (provide description) | - |
 | `--plan-review` | Review an existing plan file (positional argument, or pick with the selector) and apply chosen findings; no branch or worktree is created | false |
+| `--design` | Write an epic interactively (provide the task) to `docs/designs/`. See [Design Mode](#design-mode) | - |
 | `--story` | Plan one story of an epic (story id; epic file as positional argument, or pick from `docs/designs/`). See [Story Start](#story-start) | - |
 | `-s, --serve` | Start web dashboard for real-time streaming | false |
 | `-p, --port` | Web dashboard port (used with `--serve`) | 8080 |
@@ -1012,7 +1074,7 @@ Custom prompt files support variable expansion. All variables use the `{{VARIABL
 | `{{PROGRESS_FILE}}` | Path to the progress log file | `.ralphex/progress/progress-feature.txt` |
 | `{{GOAL}}` | Human-readable goal description | `implementation of plan at docs/plans/feature.md` |
 | `{{DEFAULT_BRANCH}}` | Default branch name (overridable via `--base-ref` or `default_branch` config) | `main`, `master`, `origin/main` |
-| `{{PLAN_DESCRIPTION}}` | What the plan should achieve (plan creation and plan review prompts only) | `add health check endpoint` |
+| `{{PLAN_DESCRIPTION}}` | What the plan should achieve, or the task of a design (plan creation, design creation and plan review prompts only) | `add health check endpoint` |
 | `{{agent:name}}` | Expands to Task tool instructions for the named agent | (see below) |
 
 **Agent references:**
@@ -1052,6 +1114,7 @@ The entire system is designed for customization - both task execution and review
 - `custom_eval.txt` - custom evaluation prompt (Claude evaluates custom tool output)
 - `review_second.txt` - final review, critical/major issues only (default: 2 agents - quality, implementation; customizable)
 - `make_plan.txt` - interactive plan creation prompt
+- `make_design.txt` - interactive design creation prompt (holds the epic template and the story rules)
 - `plan_review.txt` - plan review prompt (sent to the plan reviewer; findings as `CRITICAL|MAJOR|MINOR: <section> - <text>`)
 - `finalize.txt` - optional finalize step prompt (disabled by default)
 
@@ -1118,6 +1181,7 @@ ralphex uses a configuration directory at `~/.config/ralphex/` (override with `-
 │   ├── custom_review.txt
 │   ├── custom_eval.txt
 │   ├── make_plan.txt
+│   ├── make_design.txt
 │   ├── plan_review.txt
 │   └── finalize.txt
 └── agents/             # custom review agents (*.txt files)
@@ -1160,13 +1224,14 @@ Provider-related CLI flags (`--claude-command`, `--claude-args`, `--external-rev
 |--------|-------------|---------|
 | `claude_command` | Claude CLI command | `claude` |
 | `claude_args` | Claude CLI arguments | `--dangerously-skip-permissions --output-format stream-json --verbose` |
-| `executor` | Executor for plan creation, task, review, and finalize phases. `""` (default) uses Claude Code; `codex` routes the full pipeline through the codex CLI and skips the external review phase. CLI flag `--codex` takes precedence | empty |
+| `executor` | Executor for plan and design creation, task, review, and finalize phases. `""` (default) uses Claude Code; `codex` routes the full pipeline through the codex CLI and skips the external review phase. CLI flag `--codex` takes precedence | empty |
 | `pass_claude_md` | When `executor = codex`, pass project `CLAUDE.md` to codex as `AGENTS.md` via `-c project_doc_fallback_filenames=["CLAUDE.md"]`. CLI flag `--pass-claude-md` takes precedence | `false` |
 | `plan_model` | Model for plan creation as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Falls back to `task_model` if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex plan-creation model/effort instead (see *Model selection under `--codex`*) | empty |
+| `design_model` | Model for design creation as `model[:effort]`. Falls back to `plan_model`, then `task_model`, if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex design-creation model/effort. CLI flag `--design-model` takes precedence | empty |
 | `task_model` | Model for task execution as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Effort: `low`, `medium`, `high`, `xhigh`, `max`. Appended as `--model <m>` and/or `--effort <e>` to `claude_command`; custom wrappers may ignore or implement the flags. Under `--codex`, selects the codex task-phase model/effort instead (see *Model selection under `--codex`*) | empty |
 | `review_model` | Model for review phases as `model[:effort]`. Falls back to `task_model` if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex review-phase model/effort | empty |
 | `codex_enabled` | Enable codex review phase | `true` |
-| `codex_command` | Codex CLI command; a wrapper must forward `exec <options> resume <id> -` to codex, because the codex executor (`--codex` or `executor = codex`) and the external codex review resume retried and restarted sessions (see Transient retry), and `--plan` resumes after each user reply | `codex` |
+| `codex_command` | Codex CLI command; a wrapper must forward `exec <options> resume <id> -` to codex, because the codex executor (`--codex` or `executor = codex`) and the external codex review resume retried and restarted sessions (see Transient retry), and `--plan` and `--design` resume after each user reply | `codex` |
 | `codex_model` | Codex model ID. Set to an empty value (`codex_model =`) in user config to inherit from `~/.codex/config.toml` instead | `gpt-5.6-sol` |
 | `codex_reasoning_effort` | Reasoning effort level. Set to an empty value (`codex_reasoning_effort =`) in user config to inherit from `~/.codex/config.toml` instead | `high` |
 | `codex_timeout_ms` | Codex timeout in ms | `3600000` |
@@ -1200,14 +1265,14 @@ Provider-related CLI flags (`--claude-command`, `--claude-args`, `--external-rev
 | `codex_limit_patterns` | Limit patterns for codex triggering wait+retry (comma-separated) | `Rate limit exceeded,rate limit reached,429 Too Many Requests,quota exceeded,insufficient_quota,You've hit your usage limit,Selected model is at capacity` |
 | `claude_retry_patterns` | Transient Claude/fya diagnostic or failed-run markers retried like executor timeouts (comma-separated) | `FYA_TRANSIENT_TIMEOUT,API Error: 529,API Error: 502,API Error: 503,API Error: 504` |
 | `wait_on_limit` | Wait duration before retrying on rate limit (e.g., `1h`, `30m`) | disabled |
-| `session_timeout` | Per-session timeout for task/review executor (e.g., `30m`, `1h`). Applies to Claude calls in default executor mode and every executor call under `executor = codex`; external codex/custom review in Claude mode is not affected. A timed-out session is resumed once in the task phase, the review loop and plan creation, then dropped (see Transient retry) | disabled |
+| `session_timeout` | Per-session timeout for task/review executor (e.g., `30m`, `1h`). Applies to Claude calls in default executor mode and every executor call under `executor = codex`; external codex/custom review in Claude mode is not affected. A timed-out session is resumed once in the task phase, the review loop and plan or design creation, then dropped (see Transient retry) | disabled |
 | `idle_timeout` | Kill executor session when no output for specified duration (e.g., `5m`). Resets on each output line. Applies to the claude executor in default mode and to every executor call under `--codex`; external codex review in default-claude mode is NOT affected (preserves master behavior). Custom review is also not affected | disabled |
 
 Colors use 24-bit RGB (true color), supported natively by all modern terminals (iTerm2, Kitty, Terminal.app, Windows Terminal, GNOME Terminal, Alacritty, Zed, VS Code, etc). Older terminals will degrade gracefully. Use `--no-color` to disable colors entirely.
 
 Patterns use case-insensitive substring matching, and multiple patterns are separated by commas with whitespace trimmed from each pattern. For Claude, successful assistant messages and successful result summaries are not pattern input: ralphex checks a bounded window of structured CLI diagnostics and non-JSON CLI lines. If the process exits non-zero or the stream fails (an idle timeout cancels the stream, so it counts), it also checks bounded recent surfaced output, which is what keeps limit detection working for wrapper scripts that report failures as ordinary text. A clean assistant response can therefore discuss or quote a configured phrase without being treated as a fresh CLI failure. Codex and custom executors keep their existing failed-exit checks. When an error pattern is detected, ralphex exits gracefully with an informative message suggesting how to check usage/status.
 
-**Transient retry:** Claude retry patterns (`claude_retry_patterns`) are checked before limit and error patterns. They cover wrapper-level stalls such as fya's `FYA_TRANSIENT_TIMEOUT` and transient server-side HTTP errors (`API Error: 529` Overloaded and the `502`/`503`/`504` gateway errors); matches are retried through the existing timeout-style phase path and do not use `wait_on_limit`, so they recover automatically without `--wait`. The task and review retry loops wait a short fixed backoff (5s) before re-running the failed iteration. `API Error: 500` is intentionally excluded — it can be a deterministic server failure and is caught by the enumerated `API Error: 500` error pattern instead. Retries in the same process resume the session of the step instead of repeating its research: a rate-limit wait retry, a transient retry and a session timeout (resumed once, then a new session). This covers the task, review, plan creation, external review (the codex review and the evaluation of its findings) and finalize steps; the evaluation and finalize start a new session after a timeout. It works for the real `claude` CLI, for `agrouter` running `exec claude`, and for the codex executor (`--codex` or `executor = codex`) with every `codex_command` (a wrapper must forward `exec <options> resume <id> -` to codex; ralphex does not check this, and a wrapper that drops these arguments starts a new session that gets only the short resume prompt); other `claude_command` wrappers, including every `*-as-claude` wrapper, start fresh with the full prompt. While a step runs, ralphex saves its session id in a `session-<stem>.json` record beside the progress file; the progress log never holds the id. A restarted ralphex resumes the interrupted step when the record matches the phase and step, the executor and command, the plan, the branch, the review base and HEAD. Any difference starts a new session and logs the reason without a session id. Every task starts its own session; only the same interrupted task resumes, and ticking a checkbox does not change the plan for this check. Finalize resumes only while HEAD is unchanged. The custom review script has no session.
+**Transient retry:** Claude retry patterns (`claude_retry_patterns`) are checked before limit and error patterns. They cover wrapper-level stalls such as fya's `FYA_TRANSIENT_TIMEOUT` and transient server-side HTTP errors (`API Error: 529` Overloaded and the `502`/`503`/`504` gateway errors); matches are retried through the existing timeout-style phase path and do not use `wait_on_limit`, so they recover automatically without `--wait`. The task and review retry loops wait a short fixed backoff (5s) before re-running the failed iteration. `API Error: 500` is intentionally excluded — it can be a deterministic server failure and is caught by the enumerated `API Error: 500` error pattern instead. Retries in the same process resume the session of the step instead of repeating its research: a rate-limit wait retry, a transient retry and a session timeout (resumed once, then a new session). This covers the task, review, plan and design creation, external review (the codex review and the evaluation of its findings) and finalize steps; the evaluation and finalize start a new session after a timeout. It works for the real `claude` CLI, for `agrouter` running `exec claude`, and for the codex executor (`--codex` or `executor = codex`) with every `codex_command` (a wrapper must forward `exec <options> resume <id> -` to codex; ralphex does not check this, and a wrapper that drops these arguments starts a new session that gets only the short resume prompt); other `claude_command` wrappers, including every `*-as-claude` wrapper, start fresh with the full prompt. While a step runs, ralphex saves its session id in a `session-<stem>.json` record beside the progress file; the progress log never holds the id. A restarted ralphex resumes the interrupted step when the record matches the phase and step, the executor and command, the plan, the branch, the review base and HEAD. Any difference starts a new session and logs the reason without a session id. Every task starts its own session; only the same interrupted task resumes, and ticking a checkbox does not change the plan for this check. Finalize resumes only while HEAD is unchanged. The custom review script has no session.
 
 **Rate limit retry:** Limit patterns (`claude_limit_patterns`, `codex_limit_patterns`) work similarly but support optional wait+retry behavior. When `--wait` is set (or `wait_on_limit` in config), a limit pattern match triggers a wait followed by automatic retry instead of exiting. Without `--wait`, limit patterns fall through to error pattern behavior. Limit patterns are checked before error patterns — if the same string matches both, the limit pattern takes priority when wait is enabled. After a `--wait`, the interrupted step (task, review, plan creation, external review evaluation or finalize) resumes its session when the executor supports it and HEAD did not move during the wait; otherwise a new session starts with the full prompt (see Transient retry).
 
@@ -1458,7 +1523,7 @@ Yes, two approaches depending on the situation:
 
 **What's the difference between progress file and plan file?**
 
-Progress file (`.ralphex/progress/progress-*.txt`) is a real-time execution log—tail it to monitor. The plan file holds the task state (`[ ]` vs `[x]`). Small files beside the progress file hold the rest of the restart state: `session-<stem>.json` holds the id of the running session, `phases-<stem>.json` holds the finished phases and, for `--plan`, `plan-state-<stem>.json` holds the open question, the open draft or the written plan. ralphex deletes them when it archives a completed log. To resume, re-run ralphex on the plan file; it finds incomplete tasks automatically.
+Progress file (`.ralphex/progress/progress-*.txt`) is a real-time execution log—tail it to monitor. The plan file holds the task state (`[ ]` vs `[x]`). Small files beside the progress file hold the rest of the restart state: `session-<stem>.json` holds the id of the running session, `phases-<stem>.json` holds the finished phases and, for `--plan` and `--design`, `plan-state-<stem>.json` holds the open question, the open draft or the written plan or epic. ralphex deletes them when it archives a completed log. To resume, re-run ralphex on the plan file; it finds incomplete tasks automatically.
 
 **Do I need to commit changes before running ralphex?**
 

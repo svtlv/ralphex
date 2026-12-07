@@ -187,10 +187,10 @@ The design run uses the plan creation phase with a second kind. It keeps the que
 - Modify: `README.md`, `llms.txt`, `CLAUDE.md`
 - Modify: `docs/backlog/20261207-plan-progress-name-collision.md`
 
-- [ ] describe `--design`, `--design-model`, `design_model`, `make_design.txt`, the progress file name and the flag conflicts in `README.md` (feature list, a short design mode section, flag table, option table, prompt file lists)
-- [ ] add the same commands and rules to `llms.txt`
-- [ ] add the design kind rules to `CLAUDE.md` (kind, check and send-back, epic write, end question, model order)
-- [ ] add to the backlog item that the progress name collision also applies to `--design`
+- [x] describe `--design`, `--design-model`, `design_model`, `make_design.txt`, the progress file name and the flag conflicts in `README.md` (feature list, a short design mode section, flag table, option table, prompt file lists)
+- [x] add the same commands and rules to `llms.txt`
+- [x] add the design kind rules to `CLAUDE.md` (kind, check and send-back, epic write, end question, model order)
+- [x] add to the backlog item that the progress name collision also applies to `--design`
 
 ## Post-Completion
 
