@@ -36,6 +36,7 @@ func Test_defaultsFS_PromptFiles(t *testing.T) {
 		{file: "defaults/prompts/codex.txt", contains: []string{"{{CODEX_OUTPUT}}", "RALPHEX:CODEX_REVIEW_DONE", "Codex reviewed"}},
 		{file: "defaults/prompts/codex_review.txt", contains: []string{"{{DIFF_INSTRUCTION}}", "{{PROGRESS_FILE}}", "{{PREVIOUS_REVIEW_CONTEXT}}", "{{PLAN_FILE}}"}},
 		{file: "defaults/prompts/plan_review.txt", contains: []string{"{{PLAN_FILE}}", "{{PLAN_DESCRIPTION}}", "{{PROGRESS_FILE}}", "{{DEFAULT_BRANCH}}", "NO ISSUES FOUND", "CRITICAL: <section> - <text>", "read-only", "### Task N:"}},
+		{file: "defaults/prompts/make_design.txt", contains: []string{"{{PLAN_DESCRIPTION}}", "{{PROGRESS_FILE}}", "RALPHEX:QUESTION", "RALPHEX:PLAN_DRAFT", "RALPHEX:END", "RALPHEX:TASK_FAILED", "### Story 1 —", "**Depends on:** none", "**Done when:**"}},
 	}
 
 	for _, tc := range testCases {
@@ -61,6 +62,7 @@ func Test_defaultsFS_AllFilesPresent(t *testing.T) {
 		"defaults/prompts/codex.txt",
 		"defaults/prompts/codex_review.txt",
 		"defaults/prompts/plan_review.txt",
+		"defaults/prompts/make_design.txt",
 	}
 
 	for _, file := range expectedFiles {
@@ -570,6 +572,7 @@ func TestLoad_AllUserValues(t *testing.T) {
 claude_command = /custom/claude
 claude_args = --custom
 plan_model = opus:high
+design_model = fable:max
 codex_enabled = false
 codex_command = /custom/codex
 codex_model = custom-model
@@ -589,6 +592,7 @@ plans_dir = my/plans
 	assert.Equal(t, "/custom/claude", cfg.ClaudeCommand)
 	assert.Equal(t, "--custom", cfg.ClaudeArgs)
 	assert.Equal(t, "opus:high", cfg.PlanModel)
+	assert.Equal(t, "fable:max", cfg.DesignModel)
 	assert.False(t, cfg.CodexEnabled)
 	assert.Equal(t, "/custom/codex", cfg.CodexCommand)
 	assert.Equal(t, "custom-model", cfg.CodexModel)
@@ -1479,6 +1483,7 @@ func TestConfig_JSONShape(t *testing.T) {
 		ClaudeCommand:           "claude",
 		ClaudeArgs:              "--foo",
 		PlanModel:               "opus:high",
+		DesignModel:             "fable:max",
 		TaskModel:               "sonnet:medium",
 		ReviewModel:             "sonnet:low",
 		CodexEnabled:            true,
@@ -1522,7 +1527,7 @@ func TestConfig_JSONShape(t *testing.T) {
 	require.NoError(t, json.Unmarshal(data, &got))
 
 	wantKeys := []string{
-		"claude_command", "claude_args", "plan_model", "task_model", "review_model",
+		"claude_command", "claude_args", "plan_model", "design_model", "task_model", "review_model",
 		"codex_enabled", "codex_command", "codex_model", "codex_reasoning_effort",
 		"codex_timeout_ms", "codex_sandbox", "external_review_tool", "custom_review_script",
 		"iteration_delay_ms", "task_retry_count", "max_iterations", "max_external_iterations",

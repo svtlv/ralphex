@@ -98,16 +98,16 @@ The design run uses the plan creation phase with a second kind. It keeps the que
 - Modify: `pkg/processor/prompt_builder.go`
 - Modify: the tests of these files
 
-- [ ] add `design_model` to `Values` (parse and merge), to `Config` and as a commented entry in `defaults/config` with the fallback `plan_model`, then `task_model`
-- [ ] write `make_design.txt` with `{{PLAN_DESCRIPTION}}` and `{{PROGRESS_FILE}}`: read the context files, the code, the epics and the backlog; ask one QUESTION at a time; present the whole epic as PLAN_DRAFT; never write or change a file; end with no ready signal
-- [ ] put the full epic template in the first PLAN_DRAFT block of the prompt, with concrete story ids and `Depends on` values, so the template itself passes the check
-- [ ] add the writing rules and the story rules from the autopilot design format
-- [ ] copy the SIGNALS and OUTPUT FORMAT rules of `make_plan.txt` into `make_design.txt`, with TASK_FAILED as the only marker that the SIGNALS rule names; a draft that quotes a full TASK_FAILED marker ends the run as failed (`detectSignal`)
-- [ ] add the draft decision rules: the last `DRAFT REVIEW` line is current; ignore a reject with a later `--- restarted at` line; ignore lines before `starting design creation again`; TASK_FAILED only for a current reject
-- [ ] load the prompt with the local, global and embedded fallback as `Config.MakeDesignPrompt`
-- [ ] add `promptBuilder.DesignPrompt()`: base variables first, then the description, as in `PlanPrompt`, with no commit trailer
-- [ ] write tests: option parse and local-over-global merge, prompt fallback chain, installed defaults list, placeholders in the description stay literal, the template in the embedded prompt passes `design.Parse(...).Check()`
-- [ ] run `make test` - must pass before task 3
+- [x] add `design_model` to `Values` (parse and merge), to `Config` and as a commented entry in `defaults/config` with the fallback `plan_model`, then `task_model`
+- [x] write `make_design.txt` with `{{PLAN_DESCRIPTION}}` and `{{PROGRESS_FILE}}`: read the context files, the code, the epics and the backlog; ask one QUESTION at a time; present the whole epic as PLAN_DRAFT; never write or change a file; end with no ready signal
+- [x] put the full epic template in the first PLAN_DRAFT block of the prompt, with concrete story ids and `Depends on` values, so the template itself passes the check
+- [x] add the writing rules and the story rules from the autopilot design format
+- [x] copy the SIGNALS and OUTPUT FORMAT rules of `make_plan.txt` into `make_design.txt`, with TASK_FAILED as the only marker that the SIGNALS rule names; a draft that quotes a full TASK_FAILED marker ends the run as failed (`detectSignal`)
+- [x] add the draft decision rules: the last `DRAFT REVIEW` line is current; ignore a reject with a later `--- restarted at` line; ignore lines before `starting design creation again`; TASK_FAILED only for a current reject
+- [x] load the prompt with the local, global and embedded fallback as `Config.MakeDesignPrompt`
+- [x] add `promptBuilder.DesignPrompt()`: base variables first, then the description, as in `PlanPrompt`, with no commit trailer
+- [x] write tests: option parse and local-over-global merge, prompt fallback chain, installed defaults list, placeholders in the description stay literal, the template in the embedded prompt passes `design.Parse(...).Check()`
+- [x] run `make test` - must pass before task 3
 
 ### Task 3: Design kind in the plan creation phase
 

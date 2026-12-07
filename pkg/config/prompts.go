@@ -23,6 +23,7 @@ type Prompts struct {
 	CustomEval   string
 	CodexReview  string
 	PlanReview   string
+	MakeDesign   string
 }
 
 // promptLoader implements PromptLoader with embedded filesystem fallback.
@@ -88,6 +89,11 @@ func (p *promptLoader) Load(localDir, globalDir string) (Prompts, error) {
 	prompts.PlanReview, err = p.loadPromptWithLocalFallback(localDir, globalDir, planReviewPromptFile)
 	if err != nil {
 		return Prompts{}, fmt.Errorf("load plan_review prompt: %w", err)
+	}
+
+	prompts.MakeDesign, err = p.loadPromptWithLocalFallback(localDir, globalDir, makeDesignPromptFile)
+	if err != nil {
+		return Prompts{}, fmt.Errorf("load make_design prompt: %w", err)
 	}
 
 	return prompts, nil

@@ -223,6 +223,11 @@ func TestIsWatchOnlyMode(t *testing.T) {
 }
 
 func TestPlanFlagConflict(t *testing.T) {
+	// run() installs the default config into the home folder, so keep it away from the real one
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home) // the home folder on Windows
+
 	t.Run("returns_error_when_plan_and_planfile_both_set", func(t *testing.T) {
 		o := opts{
 			PlanDescription: "add caching",
