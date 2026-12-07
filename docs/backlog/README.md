@@ -49,6 +49,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Orphan executor after a ralphex kill](20261206-orphan-executor-survives-ralphex-kill.md)
 - [Finalize restart after a moved HEAD](20261206-finalize-restart-after-head-moved.md)
 - [Evaluation timeout runs codex again](20261206-external-eval-timeout-reruns-codex.md)
+- [Plan restart can select another plan](20261207-plan-restart-can-select-another-plan.md)
+- [Plan progress name collision](20261207-plan-progress-name-collision.md)
 
 ## Existing plans
 

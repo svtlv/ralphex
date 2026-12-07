@@ -172,11 +172,11 @@ type PlanState struct {
 - Create: `docs/backlog/20261207-plan-progress-name-collision.md`
 - Modify: `docs/backlog/README.md`
 
-- [ ] record the known limit of the plan lookup as a backlog item
-- [ ] record as a backlog item that two plan descriptions with the same first 50 characters share one progress file and its answers
-- [ ] run `make test` and `make lint`, and fix all failures
-- [ ] run `GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] verify that coverage of the changed packages is 80% or more
+- [x] record the known limit of the plan lookup as a backlog item
+- [x] record as a backlog item that two plan descriptions with the same first 50 characters share one progress file and its answers
+- [x] run `make test` and `make lint`, and fix all failures
+- [x] run `GOOS=windows GOARCH=amd64 go build ./...`
+- [x] verify that coverage of the changed packages is 80% or more
 
 ### Task 7: Update documentation
 
