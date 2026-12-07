@@ -35,7 +35,7 @@ type backend interface {
 	diffFingerprint() (string, error)
 	isDirty() (bool, error)
 	fileHasChanges(path string) (bool, error)
-	hasChangesOtherThan(path string) ([]string, error)
+	hasChangesOtherThan(paths ...string) ([]string, error)
 	operationInProgress() (string, error)
 	add(path string) error
 	moveFile(src, dst string) error
@@ -193,7 +193,9 @@ func (s *Service) EffectiveBranchName(planFile, branchOverride string) string {
 // skip), and any uncommitted change other than the plan file is an error.
 // defaultBranch is the resolved default branch name (e.g. "main", "develop", "origin/main").
 // branchOverride, when non-empty, is used directly instead of deriving from planFile.
-func (s *Service) preparePlanBranch(planFile string, worktreeMode bool, defaultBranch, branchOverride string) (string, bool, error) {
+// companions are files that go with the plan, so their changes count like changes of the plan itself.
+func (s *Service) preparePlanBranch(planFile string, worktreeMode bool, defaultBranch, branchOverride string,
+	companions ...string) (string, bool, error) {
 	currentBranch, err := s.repo.currentBranch()
 	if err != nil {
 		return "", false, fmt.Errorf("check current branch: %w", err)
@@ -229,8 +231,8 @@ func (s *Service) preparePlanBranch(planFile string, worktreeMode bool, defaultB
 
 	branchName := s.EffectiveBranchName(planFile, branchOverride)
 
-	// check for uncommitted changes to files other than the plan
-	dirtyFiles, err := s.repo.hasChangesOtherThan(planFile)
+	// check for uncommitted changes to files other than the plan and its companions
+	dirtyFiles, err := s.repo.hasChangesOtherThan(append([]string{planFile}, companions...)...)
 	if err != nil {
 		return "", false, fmt.Errorf("check uncommitted files: %w", err)
 	}
@@ -268,14 +270,21 @@ func (s *Service) preparePlanBranch(planFile string, worktreeMode bool, defaultB
 // If plan file has uncommitted changes and is the only dirty file, auto-commits it.
 // defaultBranch is the resolved default branch name (e.g. "main", "develop").
 // branchOverride, when non-empty, is used directly instead of deriving the name from planFile.
-func (s *Service) CreateBranchForPlan(planFile, defaultBranch, branchOverride string) error {
+// companions are absolute paths of files that go with the plan, such as the epic of a story. their
+// changes do not block the branch and are committed with the plan, also on an existing feature branch.
+// a companion is never committed on the default branch or on a detached HEAD.
+func (s *Service) CreateBranchForPlan(planFile, defaultBranch, branchOverride string, companions ...string) error {
 	planFile = s.resolveFilesystemCase(planFile)
-	branchName, planHasChanges, err := s.preparePlanBranch(planFile, false, defaultBranch, branchOverride)
+	companions = s.resolveCompanions(companions)
+	branchName, planHasChanges, err := s.preparePlanBranch(planFile, false, defaultBranch, branchOverride, companions...)
 	if err != nil {
 		return err
 	}
-	if branchName == "" {
-		return nil // already on feature branch
+	if branchName == "" { // already on a feature branch, or detached
+		if len(companions) == 0 {
+			return nil
+		}
+		return s.commitOnFeatureBranch(planFile, branchOverride, companions)
 	}
 
 	// create or switch to branch
@@ -289,6 +298,19 @@ func (s *Service) CreateBranchForPlan(planFile, defaultBranch, branchOverride st
 		if err := s.repo.createBranch(branchName); err != nil {
 			return fmt.Errorf("create branch %s: %w", branchName, err)
 		}
+	}
+
+	// with companions the commit is restricted to its paths: a bare commit would take a staged
+	// companion even when the target is the default branch (--branch names it)
+	if len(companions) > 0 {
+		var files []string
+		if planHasChanges {
+			files = append(files, planFile)
+		}
+		if !s.matchesDefaultBranch(branchName, defaultBranch) {
+			files = append(files, companions...)
+		}
+		return s.commitChanged(branchName, branchName, files)
 	}
 
 	// auto-commit plan file if it was the only uncommitted file
@@ -315,8 +337,12 @@ func (s *Service) CreateBranchForPlan(planFile, defaultBranch, branchOverride st
 // branchOverride, when non-empty, is used directly instead of deriving the name from planFile.
 // ordinary uncommitted files in the source checkout are logged but do not block creation. an
 // uncommitted selected plan is copied into the worktree and committed on the feature branch.
-func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride string) (string, bool, error) {
+// companions are absolute paths of files that go with the plan. the uncommitted ones are copied too,
+// and planNeedsCommit is also true when only a companion was copied.
+func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride string,
+	companions ...string) (string, bool, error) {
 	planFile = s.resolveFilesystemCase(planFile)
+	companions = s.resolveCompanions(companions)
 
 	// an existing worktree directory means another instance may already be running this plan
 	earlyBranch := s.EffectiveBranchName(planFile, branchOverride)
@@ -332,9 +358,18 @@ func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride 
 		return "", false, fmt.Errorf("worktree already exists at %s, another instance may be running", wtPath)
 	}
 
-	branchName, planHasChanges, err := s.preparePlanBranch(planFile, true, defaultBranch, branchOverride)
+	branchName, planHasChanges, err := s.preparePlanBranch(planFile, true, defaultBranch, branchOverride, companions...)
 	if err != nil {
 		return "", false, err
+	}
+
+	// read before the worktree exists, so a failure leaves nothing to remove
+	toCopy, err := s.changedFiles(companions)
+	if err != nil {
+		return "", false, err
+	}
+	if planHasChanges {
+		toCopy = append([]string{planFile}, toCopy...)
 	}
 
 	// create worktree with branch
@@ -350,16 +385,16 @@ func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride 
 		}
 	}
 
-	// copy plan file into worktree so the caller can commit it on the feature branch.
-	// without this, the plan file only exists in main's working tree (not committed to HEAD).
-	if planHasChanges {
-		if cpErr := s.copyToWorktree(planFile, wtPath); cpErr != nil {
+	// copy the uncommitted files into the worktree so the caller can commit them on the feature branch.
+	// without this, they only exist in main's working tree (not committed to HEAD).
+	for _, file := range toCopy {
+		if cpErr := s.copyToWorktree(file, wtPath); cpErr != nil {
 			_ = s.repo.removeWorktree(wtPath)
-			return "", false, fmt.Errorf("copy plan to worktree: %w", cpErr)
+			return "", false, fmt.Errorf("copy %s to worktree: %w", filepath.Base(file), cpErr)
 		}
 	}
 
-	return wtPath, planHasChanges, nil
+	return wtPath, len(toCopy) > 0, nil
 }
 
 // CommitPlanFile stages and commits a plan file on the current branch.
@@ -367,36 +402,140 @@ func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride 
 // relative path when the service operates inside a worktree.
 // the plan file path is resolved to actual on-disk case before staging
 // to handle case-insensitive filesystems (macOS APFS).
-func (s *Service) CommitPlanFile(planFile, mainRepoRoot string) error {
+// companions are absolute paths in the main repository of files that go with the plan. with
+// companions, only the files that differ in this repository are committed, possibly none.
+func (s *Service) CommitPlanFile(planFile, mainRepoRoot string, companions ...string) error {
 	branchName, err := s.repo.currentBranch()
 	if err != nil || branchName == "" {
 		branchName = plan.ExtractBranchName(planFile)
 	}
+
+	localPlan, err := s.localPath(planFile, mainRepoRoot)
+	if err != nil {
+		return err
+	}
+
+	if companions = s.resolveCompanions(companions); len(companions) > 0 {
+		files := []string{localPlan}
+		for _, companion := range companions {
+			local, localErr := s.localPath(companion, mainRepoRoot)
+			if localErr != nil {
+				return localErr
+			}
+			files = append(files, local)
+		}
+		return s.commitChanged(branchName, branchName, files)
+	}
+
 	s.log.Printf("committing plan file: %s\n", filepath.Base(planFile))
-
-	// compute the plan file's relative path from the main repo root, then resolve
-	// it inside this repo's root. this is needed because planFile is absolute and
-	// may point to the main repo's working tree, which is outside the worktree.
-	absPlan, err := filepath.Abs(planFile)
-	if err != nil {
-		return fmt.Errorf("resolve plan path: %w", err)
-	}
-	// resolve symlinks so both paths use the same prefix (macOS /var -> /private/var)
-	if resolved, evalErr := filepath.EvalSymlinks(absPlan); evalErr == nil {
-		absPlan = resolved
-	}
-	relPlan, err := filepath.Rel(mainRepoRoot, absPlan)
-	if err != nil {
-		return fmt.Errorf("relative plan path: %w", err)
-	}
-	localPlan := filepath.Join(s.repo.root(), relPlan)
-	localPlan = s.resolveFilesystemCase(localPlan)
-
 	if err := s.repo.add(localPlan); err != nil {
 		return fmt.Errorf("stage plan file: %w", err)
 	}
 	if err := s.repo.commit(s.appendTrailer("add plan: " + branchName)); err != nil {
 		return fmt.Errorf("commit plan file: %w", err)
+	}
+	return nil
+}
+
+// localPath maps a file of the main repository to the same file inside this repository. this is
+// needed because the path is absolute and may point to the main repo's working tree, which is
+// outside the worktree.
+func (s *Service) localPath(file, mainRepoRoot string) (string, error) {
+	abs, err := filepath.Abs(file)
+	if err != nil {
+		return "", fmt.Errorf("resolve plan path: %w", err)
+	}
+	// resolve symlinks so both paths use the same prefix (macOS /var -> /private/var)
+	if resolved, evalErr := filepath.EvalSymlinks(abs); evalErr == nil {
+		abs = resolved
+	}
+	rel, err := filepath.Rel(mainRepoRoot, abs)
+	if err != nil {
+		return "", fmt.Errorf("relative plan path: %w", err)
+	}
+	return s.resolveFilesystemCase(filepath.Join(s.repo.root(), rel)), nil
+}
+
+// resolveCompanions returns the companion files that exist, each with its on-disk name case.
+// an empty path is dropped because git reads it as the whole repository. a missing file is dropped
+// too, so a deleted tracked file stays an ordinary uncommitted change.
+func (s *Service) resolveCompanions(companions []string) []string {
+	var res []string
+	for _, companion := range companions {
+		if companion == "" {
+			continue
+		}
+		companion = s.resolveFilesystemCase(companion)
+		if _, err := os.Stat(companion); err != nil {
+			continue
+		}
+		res = append(res, companion)
+	}
+	return res
+}
+
+// changedFiles returns those of files that have uncommitted changes.
+func (s *Service) changedFiles(files []string) ([]string, error) {
+	var res []string
+	for _, file := range files {
+		changed, err := s.repo.fileHasChanges(file)
+		if err != nil {
+			return nil, fmt.Errorf("check status of %s: %w", filepath.Base(file), err)
+		}
+		if changed {
+			res = append(res, file)
+		}
+	}
+	return res, nil
+}
+
+// commitOnFeatureBranch commits the plan and its companions on the checked-out feature branch.
+// it commits only when a companion has changes, so a run with a committed epic leaves the branch as
+// it is. a detached HEAD gets no commit.
+func (s *Service) commitOnFeatureBranch(planFile, branchOverride string, companions []string) error {
+	current, err := s.repo.currentBranch()
+	if err != nil {
+		return fmt.Errorf("check current branch: %w", err)
+	}
+	if current == "" {
+		return nil
+	}
+	changed, err := s.changedFiles(companions)
+	if err != nil {
+		return err
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+	return s.commitChanged(current, s.EffectiveBranchName(planFile, branchOverride),
+		append([]string{planFile}, changed...))
+}
+
+// commitChanged commits those of files that have uncommitted changes, restricted to their paths, so
+// other staged files stay out. it prints the target branch first and does nothing when no file changed.
+func (s *Service) commitChanged(branch, planName string, files []string) error {
+	changed, err := s.changedFiles(files)
+	if err != nil {
+		return err
+	}
+	if len(changed) == 0 {
+		return nil
+	}
+
+	names := make([]string, 0, len(changed))
+	for _, file := range changed {
+		names = append(names, filepath.Base(file))
+	}
+	s.log.Printf("committing on branch %s: %s\n", branch, strings.Join(names, ", "))
+
+	// a pathspec commit refuses an untracked file, so each file is staged first
+	for _, file := range changed {
+		if err := s.repo.add(file); err != nil {
+			return fmt.Errorf("stage %s: %w", filepath.Base(file), err)
+		}
+	}
+	if err := s.repo.commitFiles(s.appendTrailer("add plan: "+planName), changed...); err != nil {
+		return fmt.Errorf("commit plan files: %w", err)
 	}
 	return nil
 }

@@ -121,13 +121,13 @@ This plan implements Story 2 of `docs/designs/20261207-native-design-step.md`.
 - Modify: `pkg/git/service.go`, `pkg/git/external.go`
 - Modify: `pkg/git/service_test.go`, `pkg/git/external_test.go`
 
-- [ ] make `hasChangesOtherThan` accept more than one excluded path
-- [ ] add variadic `companions` to `CreateBranchForPlan`: they do not block the branch; the changed ones are committed with the plan by `commitFiles`, also on an existing non-default feature branch; no commit on a detached HEAD or the default branch
-- [ ] pass each companion through `resolveFilesystemCase`, as the plan path, because the user can type the epic path with a different letter case on macOS or Windows
-- [ ] print the branch name before the commit of a companion
-- [ ] add variadic `companions` to `CreateWorktreeForPlan` (no dirty warning, copy changed ones, report that a commit is necessary) and to `CommitPlanFile` (commit only the files that differ in the worktree)
-- [ ] write tests: untracked, modified and staged epic; clean epic changes nothing; other dirty files still block; unrelated staged files stay out of the commit on a feature branch; default branch HEAD does not move in branch and worktree mode
-- [ ] run `go test ./pkg/git/...` - must pass before task 5
+- [x] make `hasChangesOtherThan` accept more than one excluded path
+- [x] add variadic `companions` to `CreateBranchForPlan`: they do not block the branch; the changed ones are committed with the plan by `commitFiles`, also on an existing non-default feature branch; no commit on a detached HEAD or the default branch
+- [x] pass each companion through `resolveFilesystemCase`, as the plan path, because the user can type the epic path with a different letter case on macOS or Windows
+- [x] print the branch name before the commit of a companion
+- [x] add variadic `companions` to `CreateWorktreeForPlan` (no dirty warning, copy changed ones, report that a commit is necessary) and to `CommitPlanFile` (commit only the files that differ in the worktree)
+- [x] write tests: untracked, modified and staged epic; clean epic changes nothing; other dirty files still block; unrelated staged files stay out of the commit on a feature branch; default branch HEAD does not move in branch and worktree mode
+- [x] run `go test ./pkg/git/...` - must pass before task 5
 
 ### Task 5: Epic selector and progress file name
 
