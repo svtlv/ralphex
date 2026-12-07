@@ -662,11 +662,13 @@ func TestPlanCreationPhase_IterationEndsClearTheRecord(t *testing.T) {
 			collector := &inputCollectorMock{
 				AskQuestionFunc: func(context.Context, string, []string) (string, error) {
 					assert.Equal(t, idA, w.record(t).SessionID, "the record stays while the user answers")
+					assert.Equal(t, "Which cache backend?", readPlanState(t, w.states).Question, "saved before the user is asked")
 					asked = true
 					return "Redis", nil
 				},
 				AskDraftReviewFunc: func(context.Context, string, string) (string, string, error) {
 					assert.Equal(t, idA, w.record(t).SessionID, "the record stays while the user reviews")
+					assert.NotEmpty(t, readPlanState(t, w.states).Draft, "saved before the user is asked")
 					asked = true
 					return tc.action, "", nil
 				},
@@ -1163,7 +1165,10 @@ func TestPlanCreationPhase_EndsOfAnIterationUpdateTheState(t *testing.T) {
 		wantErr    string
 		wantNoFile bool
 		wantDraft  bool
+		reject     bool // the user rejects the draft
 	}{
+		{name: "rejected draft deletes the state", result: executor.Result{Output: planDraftSignal},
+			reject: true, wantErr: "rejected", wantNoFile: true},
 		{name: "FAILED signal deletes the state", result: executor.Result{Signal: status.Failed}, wantErr: "FAILED signal", wantNoFile: true},
 		{name: "executor error changes nothing", result: executor.Result{Error: errors.New("boom")}, wantErr: "boom"},
 		{name: "input error keeps the draft", result: executor.Result{Output: planDraftSignal}, wantErr: "EOF", wantDraft: true},
@@ -1173,7 +1178,12 @@ func TestPlanCreationPhase_EndsOfAnIterationUpdateTheState(t *testing.T) {
 			w := newPlanWorld(t)
 			sessions, _ := scriptedSessions(t, true, []string{idA}, tc.result)
 
-			require.ErrorContains(t, w.phase(t, sessions, newMockLogger(""), failingCollector()).Run(t.Context()), tc.wantErr)
+			collector := failingCollector()
+			if tc.reject {
+				collector = planCollector(nil, planDraftReply{action: "reject"})
+			}
+
+			require.ErrorContains(t, w.phase(t, sessions, newMockLogger(""), collector).Run(t.Context()), tc.wantErr)
 
 			st, ok, err := w.states.Read()
 			require.NoError(t, err)
@@ -1239,14 +1249,67 @@ func TestPlanCreationPhase_WrittenPlan(t *testing.T) {
 	t.Run("a missing saved plan runs plan creation again", func(t *testing.T) {
 		w := newPlanWorld(t)
 		require.NoError(t, os.Remove(firstRun(t, w)))
+		old := time.Now().Add(-time.Hour)
+		st := readPlanState(t, w.states)
+		st.Started = old
+		require.NoError(t, w.states.Write(st))
 
+		log := newMockLogger("")
 		sessions, calls := scriptedSessions(t, true, []string{idB}, executor.Result{Signal: status.PlanReady})
-		phase := w.phase(t, sessions, newMockLogger(""), newPlanInputCollector(nil))
+		phase := w.phase(t, sessions, log, newPlanInputCollector(nil))
 		require.NoError(t, phase.Run(t.Context()))
+
+		assertLine(t, log, "saved plan cache.md no longer exists, starting plan creation again")
+		assert.True(t, readPlanState(t, w.states).Started.After(old), "the new plan creation has a new start time")
 
 		require.Len(t, *calls, 1)
 		assertNewSession(t, (*calls)[0], idB, "plan prompt")
 		assert.Empty(t, phase.PlanFile())
 		assert.Empty(t, readPlanState(t, w.states).PlanFile)
 	})
+}
+
+// the user leaves again at the replayed item, so the next restart must still show it
+func TestPlanCreationPhase_SecondStopAtReplayedItemKeepsIt(t *testing.T) {
+	for name, output := range map[string]string{"question": planQuestionSignal, "draft": planDraftSignal} {
+		t.Run(name, func(t *testing.T) {
+			w := newPlanWorld(t)
+			w.leaveOpen(t, output)
+			before := readPlanState(t, w.states)
+
+			sessions, calls := scriptedSessions(t, true, nil)
+			err := w.phase(t, sessions, newMockLogger(""), failingCollector()).Run(t.Context())
+
+			require.ErrorContains(t, err, "EOF")
+			assert.Empty(t, *calls)
+			assert.Equal(t, before, readPlanState(t, w.states))
+			assert.Equal(t, idA, w.record(t).SessionID)
+		})
+	}
+}
+
+// PLAN_READY with no new file must not select a plan that is older than this plan creation
+func TestPlanCreationPhase_OlderPlanIsNotSelected(t *testing.T) {
+	w := newPlanWorld(t)
+	old := time.Now().Add(-time.Hour)
+	require.NoError(t, os.Chtimes(w.writePlan(t, "other.md"), old, old))
+
+	sessions, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Signal: status.PlanReady})
+	phase := w.phase(t, sessions, newMockLogger(""), newPlanInputCollector(nil))
+	require.NoError(t, phase.Run(t.Context()))
+
+	assert.Empty(t, phase.PlanFile())
+	assert.Empty(t, readPlanState(t, w.states).PlanFile)
+}
+
+func TestPlanCreationPhase_DraftWinsOverQuestion(t *testing.T) {
+	w := newPlanWorld(t)
+	sessions, _ := scriptedSessions(t, true, []string{idA, idB},
+		executor.Result{Output: planQuestionSignal + "\n" + planDraftSignal}, executor.Result{Signal: status.PlanReady})
+	collector := planCollector(nil, planDraftReply{action: "accept"})
+
+	require.NoError(t, w.phase(t, sessions, newMockLogger(""), collector).Run(t.Context()))
+
+	assert.Len(t, collector.AskDraftReviewCalls(), 1)
+	assert.Empty(t, collector.AskQuestionCalls())
 }

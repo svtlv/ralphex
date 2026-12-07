@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -52,7 +53,7 @@ func (f *recordFile) Path() string {
 // a missing file is not an error.
 func (f *recordFile) Clear() error {
 	var recordErr error
-	if err := removeFile(f.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := removeFile(f.path); err != nil && !isAbsent(err) {
 		recordErr = fmt.Errorf("delete %s: %w", f.label, err)
 	}
 	return errors.Join(recordErr, f.removeTemp())
@@ -101,10 +102,17 @@ func (f *recordFile) tempPath() string {
 
 // removeTemp deletes the temp file. a missing file is not an error.
 func (f *recordFile) removeTemp() error {
-	if err := os.Remove(f.tempPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+	if err := os.Remove(f.tempPath()); err != nil && !isAbsent(err) {
 		return fmt.Errorf("delete %s temp file: %w", f.label, err)
 	}
 	return nil
+}
+
+// isAbsent reports whether a delete failed because there is no such file. a name that is too long for
+// the file system cannot exist: the plan state name is longer than the progress file name, and the
+// cleanup of a completed log must not fail for it.
+func isAbsent(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENAMETOOLONG)
 }
 
 // discard deletes an unusable file and returns the error that Read reports for it.

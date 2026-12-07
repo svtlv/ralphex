@@ -390,10 +390,14 @@ func TestExternalReviewPhaseOutcomeNotCompletedWhenEveryIterationTimesOut(t *tes
 	assertLogContains(t, log, "iterations reached, continuing to next phase")
 }
 
-// waitSleepPolicy blocks Sleep until the context ends, so a break always lands in the sleep.
-type waitSleepPolicy struct{ *testPolicy }
+// waitSleepPolicy sends the break from inside Sleep and waits for it, so a break always lands in the sleep.
+type waitSleepPolicy struct {
+	*testPolicy
+	breakCh chan<- struct{}
+}
 
-func (waitSleepPolicy) Sleep(ctx context.Context, _ time.Duration) error {
+func (p waitSleepPolicy) Sleep(ctx context.Context, _ time.Duration) error {
+	p.breakCh <- struct{}{}
 	<-ctx.Done()
 	return fmt.Errorf("sleep interrupted: %w", ctx.Err())
 }
@@ -402,17 +406,16 @@ func TestExternalReviewPhaseBreakDuringSleepIsNotCompleted(t *testing.T) {
 	breakCh := make(chan struct{}, 1)
 	log := newMockLogger("progress.txt")
 	external := &executorMock{RunFunc: func(_ context.Context, _ string) executor.Result {
-		breakCh <- struct{}{}
 		return executor.Result{Output: "found issue"}
 	}}
 	phase, _ := externalReviewPhaseFromRunner(t, externalReviewPhaseTestOpts{
 		cfg: Config{MaxIterations: 50, CodexEnabled: true, AppConfig: testAppConfig(t)}, external: external, log: log,
 	})
 	phase.breaks.deps.BreakCh = breakCh
-	phase.policy = waitSleepPolicy{newScriptedTestPolicy(log,
+	phase.policy = waitSleepPolicy{testPolicy: newScriptedTestPolicy(log,
 		ExecutionResult{Result: executor.Result{Output: "found issue"}},
 		ExecutionResult{Result: executor.Result{Output: "fixed"}},
-	)}
+	), breakCh: breakCh}
 
 	outcome, err := phase.Run(t.Context())
 

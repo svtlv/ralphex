@@ -23,10 +23,9 @@ type planUserReply struct {
 }
 
 type planIterationOutcome struct {
-	done         bool
-	feedback     string
-	continuation string // reply of the user for the session of the next iteration
-	keepRound    bool   // the session timed out, so the retry of the iteration resumes it
+	done      bool
+	reply     planUserReply // reply of the user, for the next iteration
+	keepRound bool          // the session timed out, so the retry of the iteration resumes it
 }
 
 // PlanCreationPhase runs interactive plan creation.
@@ -100,7 +99,6 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 	}
 
 	maxPlanIterations := max(minPlanIterations, p.cfg.MaxIterations/planIterationDivisor)
-	lastRevisionFeedback := reply.feedback
 
 	// one round per plan iteration. a timed-out iteration keeps its round, so the retry resumes the
 	// same session instead of repeating the research. after a question or a draft the session record
@@ -108,7 +106,6 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 	// executor error, a canceled context, an input error and an interrupted sleep also keep the
 	// record, so a restarted ralphex can resume the session.
 	var round *sessionRound
-	continuation := reply.continuation
 	var keepRound bool
 	for i := 1; i <= maxPlanIterations; i++ {
 		select {
@@ -120,27 +117,24 @@ func (p *PlanCreationPhase) Run(ctx context.Context) error {
 		p.log.PrintSection(status.NewPlanIterationSection(i))
 
 		if !keepRound {
-			round = p.newRound(ctx, continuation)
+			round = p.newRound(ctx, reply.continuation)
 		}
-		outcome, err := p.runIteration(ctx, round, lastRevisionFeedback)
+		outcome, err := p.runIteration(ctx, round, reply.feedback)
 		if err != nil {
 			return err
 		}
 		if outcome.done {
 			return nil
 		}
-		lastRevisionFeedback = outcome.feedback
-		continuation, keepRound = outcome.continuation, outcome.keepRound
+		reply, keepRound = outcome.reply, outcome.keepRound
 
 		if err := p.policy.Sleep(ctx, p.iterationDelay); err != nil {
 			return fmt.Errorf("interrupted: %w", err)
 		}
 	}
 
-	if round != nil {
-		// no iteration is left to continue the session, so a record must not stay behind
-		round.Done()
-	}
+	// no iteration is left to continue the session, so a record must not stay behind
+	round.Done()
 	return fmt.Errorf("max plan iterations (%d) reached without completion", maxPlanIterations)
 }
 
@@ -158,6 +152,8 @@ func (p *PlanCreationPhase) useWrittenPlan() bool {
 			return true
 		}
 	}
+	// make_plan.txt reads this line: the draft decisions before it belong to the removed plan
+	p.log.Print("saved plan %s no longer exists, starting plan creation again", name)
 	p.state.reset()
 	return false
 }
@@ -256,7 +252,7 @@ func (p *PlanCreationPhase) runIteration(ctx context.Context, round *sessionRoun
 		// the record then holds timed_out=true: the retry, or a restart, resumes this session once
 		round.noteTimedOut()
 		p.log.Print("plan creation session timed out, retrying iteration...")
-		return planIterationOutcome{feedback: lastRevisionFeedback, keepRound: true}, nil
+		return planIterationOutcome{reply: planUserReply{feedback: lastRevisionFeedback}, keepRound: true}, nil
 	}
 
 	item, ok := p.parseOpenItem(result.Output)
@@ -275,7 +271,7 @@ func (p *PlanCreationPhase) runIteration(ctx context.Context, round *sessionRoun
 		return planIterationOutcome{}, err
 	}
 	p.state.closeOpenItem()
-	return planIterationOutcome{feedback: reply.feedback, continuation: reply.continuation}, nil
+	return planIterationOutcome{reply: reply}, nil
 }
 
 // parseOpenItem reads the plan draft or the question from the session output. a draft wins over a

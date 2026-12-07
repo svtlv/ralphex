@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -224,4 +225,14 @@ func TestPlanStateStore_Read(t *testing.T) {
 		assert.False(t, ok)
 		assert.DirExists(t, store.Path())
 	})
+}
+
+// the progress file name is legal, but the longer plan state name is not
+func TestPlanStateStore_ClearNameTooLong(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("windows reports another error for a long name")
+	}
+	progress := filepath.Join(t.TempDir(), "progress-"+strings.Repeat("a", 242)+".txt")
+
+	require.NoError(t, NewPlanStateStore(progress).Clear())
 }

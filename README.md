@@ -317,7 +317,7 @@ Continue with plan implementation?
     No, exit
 ```
 
-**One session and restart:** after an answer, an accept or a revision, ralphex continues the same model session with a short prompt, so the planner does not repeat its research. A new session with the full prompt starts when the executor cannot resume (for example a `*-as-claude` wrapper), there is no git repository, the branch or HEAD changed, or the CLI refuses the resume.
+**One session and restart:** after an answer, an accept or a revision, ralphex continues the same model session with a short prompt, so the planner does not repeat its research. A new session with the full prompt starts when the executor cannot resume (for example a `*-as-claude` wrapper), there is no git repository, the branch or HEAD changed, or the CLI refuses the resume. Under `--codex`, a `codex_command` wrapper must forward `exec <options> resume <id> -` to codex. If it drops these arguments, each reply starts a new session without the plan instructions.
 
 When a run stops or fails, run `ralphex --plan` again with the same description. ralphex shows the saved question or draft again with no model session. A plan that the earlier run already wrote goes straight to the [plan review](#plan-review). ralphex keeps this state in `plan-state-<stem>.json` beside the progress file. A run that completed starts again from the beginning.
 
@@ -1125,7 +1125,7 @@ Provider-related CLI flags (`--claude-command`, `--claude-args`, `--external-rev
 | `task_model` | Model for task execution as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Effort: `low`, `medium`, `high`, `xhigh`, `max`. Appended as `--model <m>` and/or `--effort <e>` to `claude_command`; custom wrappers may ignore or implement the flags. Under `--codex`, selects the codex task-phase model/effort instead (see *Model selection under `--codex`*) | empty |
 | `review_model` | Model for review phases as `model[:effort]`. Falls back to `task_model` if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex review-phase model/effort | empty |
 | `codex_enabled` | Enable codex review phase | `true` |
-| `codex_command` | Codex CLI command; a wrapper must forward `exec <options> resume <id> -` to codex, because the codex executor (`--codex` or `executor = codex`) and the external codex review resume retried and restarted sessions (see Transient retry) | `codex` |
+| `codex_command` | Codex CLI command; a wrapper must forward `exec <options> resume <id> -` to codex, because the codex executor (`--codex` or `executor = codex`) and the external codex review resume retried and restarted sessions (see Transient retry), and `--plan` resumes after each user reply | `codex` |
 | `codex_model` | Codex model ID. Set to an empty value (`codex_model =`) in user config to inherit from `~/.codex/config.toml` instead | `gpt-5.6-sol` |
 | `codex_reasoning_effort` | Reasoning effort level. Set to an empty value (`codex_reasoning_effort =`) in user config to inherit from `~/.codex/config.toml` instead | `high` |
 | `codex_timeout_ms` | Codex timeout in ms | `3600000` |

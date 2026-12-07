@@ -1306,7 +1306,8 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 	// planCreationErr is scoped to the plan-creation phase only. If r.Run fails, the
 	// deferred Close writes "Failed:" so restart preserves Q&A history (issue #288).
 	// Follow-on execution errors (executePlan/runWithWorktree below) do not affect
-	// this log since plan creation already succeeded by that point.
+	// this log since plan creation already succeeded by that point. an interrupted
+	// continue question also sets it, so the restart keeps the plan state.
 	var planCreationErr error
 	defer func() { closePlanLog(baseLog, planCreationErr) }()
 
@@ -1364,6 +1365,11 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 
 	// ask user if they want to continue with plan implementation
 	if !confirmContinue(ctx) {
+		// Ctrl+C is not a "no": a "Failed:" footer keeps the plan state, so the restart finds
+		// the written plan and asks again
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			planCreationErr = fmt.Errorf("continue question interrupted: %w", ctxErr)
+		}
 		return nil
 	}
 

@@ -4111,6 +4111,45 @@ func TestRunPlanMode_RestartResumesPlanSession(t *testing.T) {
 
 // a plan that the earlier process wrote reaches the plan review and then the continue question,
 // whether that process died before or after PLAN_READY.
+func TestRunPlanMode_InterruptedContinueQuestionKeepsPlanState(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	const readyEvent = `{"type":"assistant","message":{"content":` +
+		`[{"type":"text","text":"<<<RALPHEX:PLAN_READY>>>"}]}}`
+	fx := setupPlanModeFixture(t)
+	fx.req.Mode = processor.ModePlan
+	newPlan := filepath.Join(fx.dir, "docs", "plans", "created.md")
+	callsFile := filepath.Join(t.TempDir(), "calls")
+	fakeClaude := filepath.Join(t.TempDir(), "claude")
+	writeExecutable(t, fakeClaude, "#!/bin/sh\ncat > /dev/null\necho call >> '"+callsFile+"'\nsleep 0.1\n"+
+		"printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'\necho '"+readyEvent+"'\n")
+	fx.req.Config.ClaudeCommand = fakeClaude
+	stubReviewerAnswer(t, "Skip review")
+	impl := stubContinue(t, true)
+	o := opts{PlanDescription: "make a thing", NoColor: true, MaxIterations: 2}
+	selector := plan.NewSelector(fx.req.Config.PlansDir, testColors())
+
+	// Ctrl+C at the continue question cancels the context and the question returns "no"
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	answerYes := confirmContinue
+	confirmContinue = func(context.Context) bool {
+		cancel()
+		return false
+	}
+	require.NoError(t, runPlanMode(ctx, o, fx.req, selector))
+	require.Empty(t, *impl)
+
+	confirmContinue = answerYes
+	require.NoError(t, runPlanMode(t.Context(), o, fx.req, selector))
+
+	assert.Equal(t, "created.md", filepath.Base(*impl), "the restart asks again for the written plan")
+	data, err := os.ReadFile(callsFile) //nolint:gosec // test reads its own temp file
+	require.NoError(t, err)
+	assert.Equal(t, 1, strings.Count(string(data), "call"), "the restart starts no planner session")
+}
+
 func TestRunPlanMode_RestartUsesWrittenPlan(t *testing.T) {
 	if runtime.GOOS == "windows" {
 		t.Skip("shell script fakes")
