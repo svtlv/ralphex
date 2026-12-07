@@ -1602,6 +1602,68 @@ func TestSessionRound_StoreFailuresOnlyWarn(t *testing.T) {
 	}
 }
 
+func TestSessionRound_LogNameInWarnings(t *testing.T) {
+	errDisk := errors.New("disk failure")
+	tests := []struct {
+		name        string
+		opts        []roundOption
+		unreadable  bool
+		wantLines   []string
+		wantWritten status.Phase
+	}{
+		{
+			name: "phase name by default", wantWritten: status.PhasePlan,
+			wantLines: []string{"warning: could not save the plan session record: disk failure",
+				"warning: could not delete the plan session record: disk failure"},
+		},
+		{
+			name: "log name", opts: []roundOption{withLogName("design")}, wantWritten: status.PhasePlan,
+			wantLines: []string{"warning: could not save the design session record: disk failure",
+				"warning: could not delete the design session record: disk failure"},
+		},
+		{
+			name: "unreadable state by default", unreadable: true,
+			wantLines: []string{"warning: could not delete the plan session record: disk failure",
+				"warning: plan session not saved: plan or branch unreadable",
+				"warning: could not delete the plan session record: disk failure"},
+		},
+		{
+			name: "unreadable state with a log name", unreadable: true, opts: []roundOption{withLogName("design")},
+			wantLines: []string{"warning: could not delete the design session record: disk failure",
+				"warning: design session not saved: design or branch unreadable",
+				"warning: could not delete the design session record: disk failure"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var written status.Phase
+			store := &mocks.SessionStoreMock{
+				ReadFunc:  func() (session.Record, bool, error) { return session.Record{}, false, nil },
+				WriteFunc: func(rec session.Record) error { written = rec.Phase; return errDisk },
+				ClearFunc: func() error { return errDisk },
+			}
+			rs := &roundStore{store: store, step: "iteration", executor: "claude", command: "claude",
+				fingerprint: func() (string, string, error) {
+					if tc.unreadable {
+						return "", "", errors.New("no branch")
+					}
+					return "hash", "branch", nil
+				}}
+			mock, _ := scriptedSessions(t, true, []string{idA}, executor.Result{Output: "done"})
+			log := newMockLogger("")
+			round := newSessionRound(t.Context(), mock, 0, resumePlanPrompt, log, status.PhasePlan,
+				append(tc.opts, withRoundStore(rs))...)
+			round.head = func() string { return "head" }
+
+			round.Run(t.Context(), "full")
+			round.Done()
+
+			assert.Equal(t, tc.wantLines, logLines(log))
+			assert.Equal(t, tc.wantWritten, written, "the record keeps the phase")
+		})
+	}
+}
+
 // branchFunc adapts a function to BranchReader.
 type branchFunc func() (string, error)
 

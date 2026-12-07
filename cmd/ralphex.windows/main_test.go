@@ -4655,7 +4655,7 @@ func TestRunStoryMode_UncommittedEpicMessages(t *testing.T) {
 		{
 			name: "default branch",
 			want: []string{epicLine, "git checkout -b created ", "git add -- " + files,
-				`git commit -m "add plan: created" -- ` + files, `ralphex "` + newPlan + `"`},
+				`git commit -m "add plan: created" -- ` + files, "  " + programName(os.Args[0]) + ` "` + newPlan + `"`},
 		},
 		{
 			name: "branch override", branch: "story-x",
@@ -4672,13 +4672,13 @@ func TestRunStoryMode_UncommittedEpicMessages(t *testing.T) {
 		},
 		{
 			name: "worktree mode", worktree: true,
-			want: []string{`a later "ralphex --worktree ` + newPlan + `" run does not take it`,
+			want: []string{`a later "` + programName(os.Args[0]) + ` --worktree ` + newPlan + `" run does not take it`,
 				"commit the epic on the story branch created by hand"},
 			notWant: []string{"git add", "git commit", "git checkout"},
 		},
 		{
 			name: "worktree mode with branch override", worktree: true, branch: "story-x",
-			want: []string{`"ralphex --worktree --branch=story-x ` + newPlan + `"`, "story branch story-x by hand"},
+			want: []string{`"` + programName(os.Args[0]) + ` --worktree --branch=story-x ` + newPlan + `"`, "story branch story-x by hand"},
 		},
 		{
 			name: "committed epic", committed: true,

@@ -561,6 +561,50 @@ func TestDesignCreation_Errors(t *testing.T) {
 	})
 }
 
+// each session line of a design run says "design", and the record keeps the plan phase
+func TestDesignCreation_SessionLogLines(t *testing.T) {
+	restarts := []struct {
+		name   string
+		change func(w *designWorld)
+		want   string
+	}{
+		{name: "resume", change: func(*designWorld) {}, want: "resuming the interrupted design session of the previous run"},
+		{name: "description changed", change: func(w *designWorld) { w.description = "add a queue" },
+			want: "previous design session not resumed: design changed"},
+		{name: "branch changed", change: func(w *designWorld) { w.branch = "other-branch" },
+			want: "previous design session not resumed: branch changed"},
+	}
+	for _, tc := range restarts {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newDesignWorld(t)
+			w.stopAfter(t, nil)
+			require.Equal(t, status.PhasePlan, w.record(t).Phase)
+			tc.change(w)
+
+			log := newMockLogger("")
+			sessions, _ := scriptedSessions(t, true, []string{idB}, designOutput(validDesign))
+			require.NoError(t, w.phase(t, sessions, log, planCollector(nil, planDraftReply{action: "accept"})).Run(t.Context()))
+
+			assertLine(t, log, tc.want)
+			assertNoLineWith(t, log, "plan session")
+		})
+	}
+
+	t.Run("reply to a session that no longer exists", func(t *testing.T) {
+		w := newDesignWorld(t)
+		log := newMockLogger("")
+		refused := executor.Result{Error: errors.New("exit status 1"), DiagnosticText: "No conversation found with session ID"}
+		sessions, _ := scriptedSessions(t, true, []string{idA, idB},
+			executor.Result{Output: planQuestionSignal}, refused, designOutput(validDesign))
+
+		require.NoError(t, w.phase(t, sessions, log, planCollector(nil, planDraftReply{action: "accept"})).Run(t.Context()))
+
+		assertLine(t, log, "continuing the design session")
+		assertLine(t, log, "previous design session no longer exists, starting a new session")
+		assertNoLineWith(t, log, "plan session")
+	})
+}
+
 // without a session record, each reply starts a new session that gets the whole pending revision
 func TestDesignCreation_ExecutorThatCannotResume(t *testing.T) {
 	w := newDesignWorld(t)

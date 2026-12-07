@@ -268,6 +268,7 @@ Key files:
 
 Kind (`pkg/processor/phase/plan_kind.go`):
 - `creationKind` holds all that differs: prompt, draft title and question (`Design Draft`, `Review the design draft`), log words, step key, resume and continuation prompts, file finder and draft check. Put a new difference there, not in a `design` branch of the loop. The plan kind texts stay as they were
+- The session record of a design keeps phase `plan`. `withLogName(kind.noun)` makes the session log lines say `design`, also in the reasons that name the plan
 - Signals are QUESTION, PLAN_DRAFT and TASK_FAILED. The design kind ignores PLAN_READY: the run ends when the user accepts a draft
 - `make_design.txt` holds the epic template and the story rules. The template in it must pass `design.Parse(...).Check()` (a test checks this). The prompt gets no commit trailer. It names only the TASK_FAILED marker in its SIGNALS rule, and a draft that quotes a full TASK_FAILED marker ends the run as failed
 

@@ -368,6 +368,13 @@ func textHash(data []byte) string {
 // roundOption changes an optional part of a sessionRound.
 type roundOption func(*sessionRound)
 
+// withLogName makes the log lines of the round use name in place of the phase name, also where a
+// reason says "plan". design creation uses it, because its record keeps the plan phase. the record
+// does not hold the name, so a record written without it still matches.
+func withLogName(name string) roundOption {
+	return func(r *sessionRound) { r.logName = name }
+}
+
 // withRoundStore makes the round keep its session record in rs. nil keeps persistence off.
 func withRoundStore(rs *roundStore) roundOption {
 	return func(r *sessionRound) { r.rs = rs }
@@ -406,6 +413,7 @@ type sessionRound struct {
 	continuation   string // sent instead of resumePrompt, empty once the round starts a new session
 	logger         Logger // nil logs nothing
 	phaseName      status.Phase
+	logName        string // word for the step in log lines, empty to use phaseName (see withLogName)
 
 	// rs holds the session record settings, nil when the round does not persist.
 	// the round persists only when it also has a resumable executor and a HEAD reader (see persistent)
@@ -444,7 +452,8 @@ type sessionRound struct {
 
 // newSessionRound creates the helper for one phase step. parent is the phase context,
 // sessionTimeout is the configured per-session timeout (0 = none), resumePrompt is the short
-// prompt a resumed session receives, and log and phaseName name the phase in progress lines.
+// prompt a resumed session receives, and log and phaseName name the phase in progress lines
+// (see withLogName for another name).
 // an executor that is not a SessionExecutor, or whose CanResume is false, gets the current
 // behavior: every Run is a plain exec.Run with the full prompt, and nothing is persisted.
 func newSessionRound(parent context.Context, exec Executor, sessionTimeout time.Duration, resumePrompt string,
@@ -524,10 +533,10 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 		if r.resumeOnly {
 			r.id = ""
 			r.timedOut = false
-			r.logf("previous %s session no longer exists", r.phaseName)
+			r.logf("previous %s session no longer exists", r.name())
 			return executor.Result{Error: errSessionLost}
 		}
-		r.logf("previous %s session no longer exists, starting a new session", r.phaseName)
+		r.logf("previous %s session no longer exists, starting a new session", r.name())
 		fbCtx, cancel := r.fallbackContext(ctx)
 		defer cancel()
 		if r.head != nil {
@@ -593,7 +602,7 @@ func (r *sessionRound) noteTimedOut() {
 	r.timedOut = true
 	// keep the flag in the record: a restart then resumes this session once, not once more per restart
 	if rec, ok := r.recordTemplate(false); ok {
-		saveRecord(r.rs.store, r.logger, r.phaseName, rec, r.id)
+		saveRecord(r.rs.store, r.logger, r.name(), rec, r.id)
 	}
 }
 
@@ -750,17 +759,18 @@ func (r *sessionRound) restore() {
 	}
 	if reason != "" {
 		r.clearRecord()
-		r.logNotResumed(reason)
+		// "plan changed" and "plan or branch unreadable" name the thing that this round works on
+		r.logNotResumed(strings.Replace(reason, "plan", r.subject(), 1))
 		return
 	}
 
 	r.id = rec.SessionID
 	if r.continuation != "" {
 		// a new reply starts a new turn, so the timeout of an earlier turn does not count (see keepTimedOut)
-		r.logf("continuing the %s session", r.phaseName)
+		r.logf("continuing the %s session", r.name())
 		r.timedOut = r.keepTimedOut && rec.TimedOut
 	} else {
-		r.logf("resuming the interrupted %s session of the previous run", r.phaseName)
+		r.logf("resuming the interrupted %s session of the previous run", r.name())
 		r.timedOut = rec.TimedOut
 	}
 	// the record matched, so these values are also the ones the session started with
@@ -776,8 +786,8 @@ func (r *sessionRound) onStart(newSession bool) func(id string) {
 	if !ok {
 		return nil
 	}
-	store, log, phaseName := r.rs.store, r.logger, r.phaseName
-	return func(id string) { saveRecord(store, log, phaseName, rec, id) }
+	store, log, name := r.rs.store, r.logger, r.name()
+	return func(id string) { saveRecord(store, log, name, rec, id) }
 }
 
 // recordTemplate builds the record of the current session without its id. a new session reads the
@@ -797,7 +807,7 @@ func (r *sessionRound) recordTemplate(newSession bool) (session.Record, bool) {
 		if err != nil {
 			r.fpSet = false
 			r.clearRecord()
-			r.logf("warning: %s session not saved: plan or branch unreadable", r.phaseName)
+			r.logf("warning: %s session not saved: %s or branch unreadable", r.name(), r.subject())
 			return session.Record{}, false
 		}
 		r.fpHash, r.fpBranch, r.fpBase, r.fpSet = planHash, branch, r.rs.base(), true
@@ -818,20 +828,38 @@ func (r *sessionRound) clearRecord() {
 		return
 	}
 	if err := r.rs.store.Clear(); err != nil {
-		r.logf("warning: could not delete the %s session record: %v", r.phaseName, err)
+		r.logf("warning: could not delete the %s session record: %v", r.name(), err)
 	}
 }
 
 // saveRecord writes rec for the session id. a failure only warns and never carries the id.
-func saveRecord(store SessionStore, log Logger, phaseName status.Phase, rec session.Record, id string) {
+// name is the word for the step in that warning.
+func saveRecord(store SessionStore, log Logger, name string, rec session.Record, id string) {
 	rec.SessionID = id
 	if err := store.Write(rec); err != nil && log != nil {
-		log.Print("warning: could not save the %s session record: %v", phaseName, err)
+		log.Print("warning: could not save the %s session record: %v", name, err)
 	}
 }
 
+// name is the word for the step in log lines.
+func (r *sessionRound) name() string {
+	if r.logName != "" {
+		return r.logName
+	}
+	return string(r.phaseName)
+}
+
+// subject is the word for what the sessions of the round work on: the plan, unless the round has its
+// own log name.
+func (r *sessionRound) subject() string {
+	if r.logName != "" {
+		return r.logName
+	}
+	return "plan"
+}
+
 func (r *sessionRound) logNotResumed(reason string) {
-	r.logf("previous %s session not resumed: %s", r.phaseName, reason)
+	r.logf("previous %s session not resumed: %s", r.name(), reason)
 }
 
 func (r *sessionRound) logf(format string, args ...any) {

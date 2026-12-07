@@ -150,13 +150,13 @@ This plan adds the review of an epic and completes the documentation of the desi
 - Modify: `cmd/ralphex.windows/main.go`, `cmd/ralphex.windows/main_test.go`
 - Modify: `pkg/processor/phase/round.go`, `plan_kind.go`, `plan_creation.go` and their tests
 
-- [ ] in `printEpicHint`, replace the fixed name `ralphex` in both commands with `programName(os.Args[0])`
-- [ ] search for other printed commands of an epic or story and fix them in the same way
-- [ ] add a log name to the session round, so a design run says `design` in all its session lines
-- [ ] keep the phase of the session record as it is, so an old record still matches
-- [ ] keep the `--- plan iteration N ---` header
-- [ ] write tests for the printed commands and for the log lines of a plan run and a design run
-- [ ] run `make test` - must pass before task 6
+- [x] in `printEpicHint`, replace the fixed name `ralphex` in both commands with `programName(os.Args[0])`
+- [x] search for other printed commands of an epic or story and fix them in the same way
+- [x] add a log name to the session round, so a design run says `design` in all its session lines
+- [x] keep the phase of the session record as it is, so an old record still matches
+- [x] keep the `--- plan iteration N ---` header
+- [x] write tests for the printed commands and for the log lines of a plan run and a design run
+- [x] run `make test` - must pass before task 6
 
 ### Task 6: Complete the documentation of the epic
 

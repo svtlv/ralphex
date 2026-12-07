@@ -1522,6 +1522,7 @@ func printEpicHint(req executePlanRequest, planFile string) {
 	info := req.Colors.Info()
 	planPath, epicPath := toRelPath(planFile), toRelPath(req.EpicFile)
 	branch := req.GitSvc.EffectiveBranchName(planFile, req.BranchOverride)
+	program := programName(os.Args[0])
 
 	if req.Config.WorktreeEnabled {
 		// the epic does not block a worktree run, so a hint is enough
@@ -1529,8 +1530,8 @@ func printEpicHint(req executePlanRequest, planFile string) {
 		if req.BranchOverride != "" {
 			runFlags += " --branch=" + req.BranchOverride
 		}
-		info.Printf("\nthe epic %s is not committed, and a later \"ralphex %s %s\" run does not take it\n"+
-			"commit the epic on the story branch %s by hand\n", epicPath, runFlags, planPath, branch)
+		info.Printf("\nthe epic %s is not committed, and a later \"%s %s %s\" run does not take it\n"+
+			"commit the epic on the story branch %s by hand\n", epicPath, program, runFlags, planPath, branch)
 		return
 	}
 
@@ -1545,7 +1546,7 @@ func printEpicHint(req executePlanRequest, planFile string) {
 	}
 	info.Printf("  git add -- \"%s\" \"%s\"\n", planPath, epicPath)
 	info.Printf("  git commit -m \"add plan: %s\" -- \"%s\" \"%s\"\n", branch, planPath, epicPath)
-	info.Printf("  ralphex \"%s\"\n", planPath)
+	info.Printf("  %s \"%s\"\n", program, planPath)
 }
 
 // runPlanMode executes interactive plan creation mode.
