@@ -98,16 +98,16 @@ This plan adds the review of an epic and completes the documentation of the desi
 - Modify: `pkg/processor/phase/mocks/plan_review_prompts.go` (regenerate with `go generate`)
 - Modify: `pkg/processor/phase/plan_review_phase_test.go`
 
-- [ ] add `Kind PlanKind` to `PlanReviewPhaseOpts`; the zero value reviews a plan
-- [ ] add a `reviewKind` struct with the noun, the file word, the reviewer question, both prompt functions and an optional format check
-- [ ] use the question `Review the design before planning?` for the design kind
-- [ ] build each log line and error from the kind: `design review skipped`, `design revised`, `no findings selected, epic left unchanged` and the others
-- [ ] keep `plan review round N` and `plan review findings:` for both kinds
-- [ ] after each revision session of the design kind, run `design.Parse(...).Check()` and print each problem as a warning
-- [ ] do not copy the loop; the guard, the round cap and the failure rules stay shared
-- [ ] write a test that pins all plan review lines verbatim, and one that pins the design review lines
-- [ ] write tests for the design question, both design prompts, the format warning (with and without problems) and the guard on an epic
-- [ ] run `make test` - must pass before task 3
+- [x] add `Kind PlanKind` to `PlanReviewPhaseOpts`; the zero value reviews a plan
+- [x] add a `reviewKind` struct with the noun, the file word, the reviewer question, both prompt functions and an optional format check
+- [x] use the question `Review the design before planning?` for the design kind
+- [x] build each log line and error from the kind: `design review skipped`, `design revised`, `no findings selected, epic left unchanged` and the others
+- [x] keep `plan review round N` and `plan review findings:` for both kinds
+- [x] after each revision session of the design kind, run `design.Parse(...).Check()` and print each problem as a warning
+- [x] do not copy the loop; the guard, the round cap and the failure rules stay shared
+- [x] write a test that pins all plan review lines verbatim, and one that pins the design review lines
+- [x] write tests for the design question, both design prompts, the format warning (with and without problems) and the guard on an epic
+- [x] run `make test` - must pass before task 3
 
 ### Task 3: Review the epic after a design run and add the design review mode to the runner
 

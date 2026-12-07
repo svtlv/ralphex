@@ -13,6 +13,12 @@ import (
 //
 //		// make and configure a mocked phase.PlanReviewPrompts
 //		mockedPlanReviewPrompts := &PlanReviewPromptsMock{
+//			DesignReviewPromptFunc: func(epicFile string, description string) string {
+//				panic("mock out the DesignReviewPrompt method")
+//			},
+//			DesignRevisionPromptFunc: func(epicFile string, description string, findings string) string {
+//				panic("mock out the DesignRevisionPrompt method")
+//			},
 //			PlanReviewPromptFunc: func(planFile string, description string) string {
 //				panic("mock out the PlanReviewPrompt method")
 //			},
@@ -26,6 +32,12 @@ import (
 //
 //	}
 type PlanReviewPromptsMock struct {
+	// DesignReviewPromptFunc mocks the DesignReviewPrompt method.
+	DesignReviewPromptFunc func(epicFile string, description string) string
+
+	// DesignRevisionPromptFunc mocks the DesignRevisionPrompt method.
+	DesignRevisionPromptFunc func(epicFile string, description string, findings string) string
+
 	// PlanReviewPromptFunc mocks the PlanReviewPrompt method.
 	PlanReviewPromptFunc func(planFile string, description string) string
 
@@ -34,6 +46,22 @@ type PlanReviewPromptsMock struct {
 
 	// calls tracks calls to the methods.
 	calls struct {
+		// DesignReviewPrompt holds details about calls to the DesignReviewPrompt method.
+		DesignReviewPrompt []struct {
+			// EpicFile is the epicFile argument value.
+			EpicFile string
+			// Description is the description argument value.
+			Description string
+		}
+		// DesignRevisionPrompt holds details about calls to the DesignRevisionPrompt method.
+		DesignRevisionPrompt []struct {
+			// EpicFile is the epicFile argument value.
+			EpicFile string
+			// Description is the description argument value.
+			Description string
+			// Findings is the findings argument value.
+			Findings string
+		}
 		// PlanReviewPrompt holds details about calls to the PlanReviewPrompt method.
 		PlanReviewPrompt []struct {
 			// PlanFile is the planFile argument value.
@@ -51,8 +79,86 @@ type PlanReviewPromptsMock struct {
 			Findings string
 		}
 	}
-	lockPlanReviewPrompt   sync.RWMutex
-	lockPlanRevisionPrompt sync.RWMutex
+	lockDesignReviewPrompt   sync.RWMutex
+	lockDesignRevisionPrompt sync.RWMutex
+	lockPlanReviewPrompt     sync.RWMutex
+	lockPlanRevisionPrompt   sync.RWMutex
+}
+
+// DesignReviewPrompt calls DesignReviewPromptFunc.
+func (mock *PlanReviewPromptsMock) DesignReviewPrompt(epicFile string, description string) string {
+	if mock.DesignReviewPromptFunc == nil {
+		panic("PlanReviewPromptsMock.DesignReviewPromptFunc: method is nil but PlanReviewPrompts.DesignReviewPrompt was just called")
+	}
+	callInfo := struct {
+		EpicFile    string
+		Description string
+	}{
+		EpicFile:    epicFile,
+		Description: description,
+	}
+	mock.lockDesignReviewPrompt.Lock()
+	mock.calls.DesignReviewPrompt = append(mock.calls.DesignReviewPrompt, callInfo)
+	mock.lockDesignReviewPrompt.Unlock()
+	return mock.DesignReviewPromptFunc(epicFile, description)
+}
+
+// DesignReviewPromptCalls gets all the calls that were made to DesignReviewPrompt.
+// Check the length with:
+//
+//	len(mockedPlanReviewPrompts.DesignReviewPromptCalls())
+func (mock *PlanReviewPromptsMock) DesignReviewPromptCalls() []struct {
+	EpicFile    string
+	Description string
+} {
+	var calls []struct {
+		EpicFile    string
+		Description string
+	}
+	mock.lockDesignReviewPrompt.RLock()
+	calls = mock.calls.DesignReviewPrompt
+	mock.lockDesignReviewPrompt.RUnlock()
+	return calls
+}
+
+// DesignRevisionPrompt calls DesignRevisionPromptFunc.
+func (mock *PlanReviewPromptsMock) DesignRevisionPrompt(epicFile string, description string, findings string) string {
+	if mock.DesignRevisionPromptFunc == nil {
+		panic("PlanReviewPromptsMock.DesignRevisionPromptFunc: method is nil but PlanReviewPrompts.DesignRevisionPrompt was just called")
+	}
+	callInfo := struct {
+		EpicFile    string
+		Description string
+		Findings    string
+	}{
+		EpicFile:    epicFile,
+		Description: description,
+		Findings:    findings,
+	}
+	mock.lockDesignRevisionPrompt.Lock()
+	mock.calls.DesignRevisionPrompt = append(mock.calls.DesignRevisionPrompt, callInfo)
+	mock.lockDesignRevisionPrompt.Unlock()
+	return mock.DesignRevisionPromptFunc(epicFile, description, findings)
+}
+
+// DesignRevisionPromptCalls gets all the calls that were made to DesignRevisionPrompt.
+// Check the length with:
+//
+//	len(mockedPlanReviewPrompts.DesignRevisionPromptCalls())
+func (mock *PlanReviewPromptsMock) DesignRevisionPromptCalls() []struct {
+	EpicFile    string
+	Description string
+	Findings    string
+} {
+	var calls []struct {
+		EpicFile    string
+		Description string
+		Findings    string
+	}
+	mock.lockDesignRevisionPrompt.RLock()
+	calls = mock.calls.DesignRevisionPrompt
+	mock.lockDesignRevisionPrompt.RUnlock()
+	return calls
 }
 
 // PlanReviewPrompt calls PlanReviewPromptFunc.

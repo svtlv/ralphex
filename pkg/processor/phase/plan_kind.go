@@ -2,12 +2,13 @@ package phase
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/svtlv/ralphex/pkg/design"
 	"github.com/svtlv/ralphex/pkg/session"
 )
 
-// PlanKind selects what a PlanCreationPhase produces.
+// PlanKind selects what a PlanCreationPhase produces and what a PlanReviewPhase reviews.
 type PlanKind int
 
 const (
@@ -95,6 +96,43 @@ func designCreationKind(prompts PlanCreationPrompts, deps *Deps) creationKind {
 		},
 		answer: designAnswer,
 		find:   func(name string) string { return deps.Epics.Find(name) },
-		check:  func(draft string) []string { return design.Parse([]byte(draft)).Check() },
+		check:  checkEpic,
 	}
+}
+
+// checkEpic returns the format problems of an epic, the same ones that stop a --story run.
+func checkEpic(content string) []string {
+	return design.Parse([]byte(content)).Check()
+}
+
+// reviewKind holds what differs between a plan review and a design review. both use one loop with the
+// same read-only guard, round cap and failure rules. the round header and the findings line say
+// "plan review" for both, because drivers such as autopilot read them.
+type reviewKind struct {
+	noun     string // "plan" or "design": the word for the review in log lines and errors
+	file     string // "plan" or "epic": the word for the reviewed file
+	question string // reviewer question
+
+	reviewPrompt   func(file, description string) string
+	revisionPrompt func(file, description, findings string) string
+	check          func(content string) []string // format problems of a revised file, nil without a fixed format
+}
+
+func newReviewKind(kind PlanKind, prompts PlanReviewPrompts) reviewKind {
+	if kind == KindDesign {
+		return reviewKind{
+			noun: "design", file: "epic", question: designReviewerQuestion,
+			reviewPrompt: prompts.DesignReviewPrompt, revisionPrompt: prompts.DesignRevisionPrompt,
+			check: checkEpic,
+		}
+	}
+	return reviewKind{
+		noun: "plan", file: "plan", question: planReviewerQuestion,
+		reviewPrompt: prompts.PlanReviewPrompt, revisionPrompt: prompts.PlanRevisionPrompt,
+	}
+}
+
+// guardError names the reviewed file in an error of the read-only guard, which words it for a plan.
+func (k reviewKind) guardError(err error) string {
+	return strings.Replace(err.Error(), "plan file", k.file+" file", 1)
 }
