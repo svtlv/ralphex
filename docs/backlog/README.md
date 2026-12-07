@@ -19,6 +19,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
    A killed `--worktree` run blocks the restart, so session resume cannot start.
 6. [Correct the Git path-quoting comment](unquote-comment-understates-git-quoting.md).
    Keep the existing unquote behavior. This item changes comments, not path handling.
+7. [Worktree rerun overwrites the branch plan](20261207-worktree-rerun-overwrites-branch-plan.md).
+   A second `--worktree` run of an uncommitted plan removes the ticks of the branch plan.
 
 ## Design decisions (`worth: maybe`, not rejected)
 
@@ -28,6 +30,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
   The decisions are related. The required results are different.
 - [Mid-operation worktree guard](worktree-guard-refuses-mid-operation-checkout.md).
   Do not remove the guard as routine cleanup.
+- [Uncommitted epic blocks a later plan run](20261207-story-epic-blocks-later-plan-run.md).
+  Decide how a plain plan run learns which epic belongs to the plan.
 
 ## Features (`worth: yes`)
 

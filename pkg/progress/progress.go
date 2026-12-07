@@ -170,6 +170,7 @@ type Config struct {
 	Mode             string    // execution mode: full, review, codex-only, plan, plan-review
 	Branch           string    // current git branch
 	BranchOverride   string    // explicit branch name override (--branch flag); when set, used as filename stem instead of plan file
+	Stem             string    // optional filename stem; when set, it replaces every other source of the progress filename
 	Params           RunParams // user-set run parameters recorded in the header
 	NoColor          bool      // disable color output (sets color.NoColor globally)
 }
@@ -200,6 +201,10 @@ func NewLogger(cfg Config, colors *Colors, holder *status.PhaseHolder) (*Logger,
 	}
 
 	progressPath := progressFilename(cfg.PlanFile, cfg.PlanDescription, cfg.Mode, cfg.BranchOverride)
+	if cfg.Stem != "" {
+		// used as given: the caller supplies a safe name, and shortening it could join two runs in one file
+		progressPath = filenameWithStem(cfg.Stem, cfg.Mode)
+	}
 
 	// resolve to absolute path so Logger.Path() works from any CWD (e.g. after worktree chdir)
 	if absPath, absErr := filepath.Abs(progressPath); absErr == nil {

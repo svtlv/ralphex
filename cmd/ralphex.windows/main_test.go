@@ -2726,6 +2726,10 @@ func TestIsResetOnly(t *testing.T) {
 	t.Run("reset_with_plan_review", func(t *testing.T) {
 		assert.False(t, isResetOnly(opts{Reset: true, PlanReview: true}))
 	})
+
+	t.Run("reset_with_story", func(t *testing.T) {
+		assert.False(t, isResetOnly(opts{Reset: true, Story: "2"}))
+	})
 }
 
 func TestResolveVersion(t *testing.T) {
@@ -4320,4 +4324,380 @@ func TestContinueWithImplementation(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "create branch for plan")
 	})
+}
+
+func TestStoryFlags(t *testing.T) {
+	o := parseTestOpts(t, "--story=2", "docs/designs/x.md")
+	assert.Equal(t, "2", o.Story)
+	assert.Equal(t, "docs/designs/x.md", o.PlanFile)
+	assert.Equal(t, processor.ModePlan, determineMode(o))
+	require.NoError(t, validateFlags(o))
+
+	tests := []struct {
+		name    string
+		args    []string
+		wantErr string
+	}{
+		{name: "empty value", args: []string{"--story="}, wantErr: "--story needs a story id"},
+		{name: "blank value", args: []string{"--story= "}, wantErr: "--story needs a story id"},
+		{name: "plan", args: []string{"--story=2", "--plan=x"}, wantErr: "--story flag conflicts with --plan;"},
+		{name: "plan and epic", args: []string{"--story=2", "--plan=x", "e.md"}, wantErr: "--story flag conflicts with --plan;"},
+		{name: "plan review", args: []string{"--story=2", "--plan-review"}, wantErr: "conflicts with --plan-review"},
+		{name: "review", args: []string{"--story=2", "--review"}, wantErr: "conflicts with --review"},
+		{name: "external only", args: []string{"--story=2", "--external-only"}, wantErr: "conflicts with --external-only"},
+		{name: "codex only", args: []string{"--story=2", "--codex-only"}, wantErr: "conflicts with --codex-only"},
+		{name: "tasks only", args: []string{"--story=2", "--tasks-only"}, wantErr: "conflicts with --tasks-only"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			require.ErrorContains(t, validateFlags(parseTestOpts(t, tc.args...)), tc.wantErr)
+		})
+	}
+
+	t.Run("story is not watch-only mode", func(t *testing.T) {
+		assert.False(t, isWatchOnlyMode(opts{Serve: true, Watch: []string{"."}, Story: "2"}, nil))
+		assert.True(t, isWatchOnlyMode(opts{Serve: true, Watch: []string{"."}}, nil))
+	})
+}
+
+// storyFixture is a plan mode fixture in plan creation mode with one valid, uncommitted epic.
+type storyFixture struct {
+	planModeFixture
+	epicFile string // absolute path of the epic in docs/designs
+	epicText string
+}
+
+func setupStoryFixture(t *testing.T) storyFixture {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join("..", "..", "pkg", "design", "testdata", "epic.md"))
+	require.NoError(t, err)
+
+	fx := storyFixture{planModeFixture: setupPlanModeFixture(t), epicText: string(data)}
+	fx.req.Mode = processor.ModePlan
+	fx.epicFile = filepath.Join(fx.req.GitSvc.Root(), "docs", "designs", "20260101-export.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(fx.epicFile), 0o750))
+	require.NoError(t, os.WriteFile(fx.epicFile, data, 0o600))
+	return fx
+}
+
+// fakePlanner points the config at a claude fake that saves its prompt and arguments, writes a plan
+// file and reports PLAN_READY. it returns the paths of the saved prompt and arguments.
+func (fx storyFixture) fakePlanner(t *testing.T) (command, promptFile, argsFile string) {
+	t.Helper()
+	const readyEvent = `{"type":"assistant","message":{"content":` +
+		`[{"type":"text","text":"<<<RALPHEX:PLAN_READY>>>"}]}}`
+	dir := t.TempDir()
+	command, promptFile, argsFile = filepath.Join(dir, "fake-claude"), filepath.Join(dir, "prompt"), filepath.Join(dir, "args")
+	newPlan := filepath.Join(fx.dir, "docs", "plans", "created.md")
+	writeExecutable(t, command, "#!/bin/sh\ncat > '"+promptFile+"'\necho \"$@\" > '"+argsFile+"'\n"+
+		"printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'\necho '"+readyEvent+"'\n")
+	fx.req.Config.ClaudeCommand = command
+	return command, promptFile, argsFile
+}
+
+// stubImplementationRequest answers yes to the continue question and records the request and the plan
+// of the implementation step.
+func stubImplementationRequest(t *testing.T) *executePlanRequest {
+	t.Helper()
+	stubContinue(t, true)
+	got := &executePlanRequest{}
+	runImplementation = func(_ context.Context, _ opts, req executePlanRequest, planFile string) error {
+		*got = req
+		got.PlanFile = planFile
+		return nil
+	}
+	return got
+}
+
+func TestRunStoryMode_StopsBeforeModelSession(t *testing.T) {
+	tests := []struct {
+		name    string
+		story   string
+		epic    func(string) string // changes the valid epic
+		file    string              // epic argument, relative to the repo root
+		wantErr []string
+	}{
+		{
+			name: "check problems", story: "2",
+			epic: func(s string) string { return strings.Replace(s, "## Non-goals", "## Other", 1) },
+			wantErr: []string{
+				"epic docs/designs/20260101-export.md is not ready, fix these problems and run the command again:\n- ",
+				"Non-goals",
+			},
+		},
+		{
+			name: "unknown id", story: "9",
+			wantErr: []string{`has no story "9", pass one of these ids with --story: 1, 2, 3`},
+		},
+		{
+			name: "missing epic file", story: "2", file: "docs/designs/none.md",
+			wantErr: []string{"select epic: epic file not found: docs/designs/none.md"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupStoryFixture(t)
+			if tc.epic != nil {
+				require.NoError(t, os.WriteFile(fx.epicFile, []byte(tc.epic(fx.epicText)), 0o600))
+			}
+			var asked bool
+			orig := newInputCollector
+			t.Cleanup(func() { newInputCollector = orig })
+			newInputCollector = func(bool) processor.InputCollector {
+				asked = true // created right before the first executor call
+				return &mocks.InputCollectorMock{}
+			}
+
+			err := runStoryMode(t.Context(), opts{Story: tc.story, PlanFile: tc.file, NoColor: true}, fx.req,
+				plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+			require.Error(t, err)
+			for _, want := range tc.wantErr {
+				assert.Contains(t, err.Error(), want)
+			}
+			assert.False(t, asked, "plan creation must not start")
+			assert.NoDirExists(t, filepath.Join(fx.dir, ".ralphex", "progress"))
+		})
+	}
+}
+
+func TestRunStoryMode_PlansTheStory(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	tests := []struct {
+		name string
+		file string // epic argument; empty uses the selector
+	}{
+		{name: "selector without a file"},
+		{name: "relative epic path", file: filepath.Join("docs", "designs", "20260101-export.md")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupStoryFixture(t)
+			stubReviewerAnswer(t, "Skip review")
+			impl := stubImplementationRequest(t)
+			_, promptFile, _ := fx.fakePlanner(t)
+
+			var err error
+			out := captureStdout(t, func() {
+				err = runStoryMode(t.Context(), opts{Story: "2", PlanFile: tc.file, NoColor: true, MaxIterations: 2}, fx.req,
+					plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+			})
+			require.NoError(t, err)
+
+			assert.Contains(t, out, "story 2: CSV export")
+			assert.Contains(t, out, "depends on: 1")
+			prompt, err := os.ReadFile(promptFile) //nolint:gosec // test reads its own temp file
+			require.NoError(t, err)
+			for _, want := range []string{
+				"one story of the epic docs/designs/20260101-export.md",
+				"Scope: Write the CSV exporter:",
+				"Depends on: 1 (merged before this story starts).",
+				"Done when: `export --format=csv` writes a file that a spreadsheet opens.",
+			} {
+				assert.Contains(t, string(prompt), want)
+			}
+			assert.FileExists(t, filepath.Join(fx.dir, ".ralphex", "progress", "progress-story-20260101-export-2.txt"))
+			assert.Equal(t, fx.epicFile, impl.EpicFile, "the epic path must be absolute")
+			assert.Equal(t, "created.md", filepath.Base(impl.PlanFile))
+		})
+	}
+}
+
+func TestRunStoryMode_EpicOutsideRepository(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupStoryFixture(t)
+	require.NoError(t, os.Remove(fx.epicFile))
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	require.NoError(t, os.WriteFile(outside, []byte(fx.epicText), 0o600))
+	stubReviewerAnswer(t, "Skip review")
+	impl := stubImplementationRequest(t)
+	_, promptFile, _ := fx.fakePlanner(t)
+
+	err := runStoryMode(t.Context(), opts{Story: "1", PlanFile: outside, NoColor: true, MaxIterations: 2}, fx.req,
+		plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+	require.NoError(t, err)
+
+	prompt, err := os.ReadFile(promptFile) //nolint:gosec // test reads its own temp file
+	require.NoError(t, err)
+	assert.Contains(t, string(prompt), "one story of the epic "+outside)
+	assert.Empty(t, impl.EpicFile, "no git call may get an epic outside the repository")
+	assert.NotEmpty(t, impl.PlanFile)
+}
+
+func TestRepoRelPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need a privilege")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	require.NoError(t, err)
+	root := filepath.Join(base, "repo")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "docs"), 0o750))
+	inside, outside := filepath.Join(root, "docs", "epic.md"), filepath.Join(base, "outside.md")
+	require.NoError(t, os.WriteFile(inside, []byte("# Epic"), 0o600))
+	require.NoError(t, os.WriteFile(outside, []byte("# Epic"), 0o600))
+	require.NoError(t, os.Symlink(root, filepath.Join(base, "repo-link")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, "docs", "out-link.md")))
+	require.NoError(t, os.Symlink(inside, filepath.Join(root, "docs", "in-link.md")))
+
+	tests := []struct {
+		name, path, want string
+		inside           bool
+	}{
+		{name: "inside", path: inside, want: "docs/epic.md", inside: true},
+		{name: "through a linked repository directory", path: filepath.Join(base, "repo-link", "docs", "epic.md"),
+			want: "docs/epic.md", inside: true},
+		{name: "link to a file of the repository", path: filepath.Join(root, "docs", "in-link.md"),
+			want: "docs/epic.md", inside: true},
+		{name: "link that points out", path: filepath.Join(root, "docs", "out-link.md")},
+		{name: "outside", path: outside},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rel, ok := repoRelPath(root, tc.path)
+			assert.Equal(t, tc.inside, ok)
+			assert.Equal(t, tc.want, rel)
+		})
+	}
+}
+
+func TestRunRoutesStoryMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupStoryFixture(t)
+	stubReviewerAnswer(t, "Skip review")
+	impl := stubContinue(t, false)
+	command, _, argsFile := fx.fakePlanner(t)
+	configDir := t.TempDir()
+	cfgText := "claude_command = " + command + "\nplan_model = opus\ntask_model = sonnet\n"
+	require.NoError(t, os.WriteFile(filepath.Join(configDir, "config"), []byte(cfgText), 0o600))
+
+	require.NoError(t, run(t.Context(), opts{Story: "2", NoColor: true, ConfigDir: configDir, MaxIterations: 2}))
+
+	assert.Empty(t, *impl)
+	args, err := os.ReadFile(argsFile) //nolint:gosec // test reads its own temp file
+	require.NoError(t, err)
+	assert.Contains(t, string(args), "--model opus", "a story run plans with plan_model")
+	assert.FileExists(t, filepath.Join(fx.dir, ".ralphex", "progress", "progress-story-20260101-export-2.txt"))
+}
+
+func TestContinueWithImplementation_EpicGoesWithStory(t *testing.T) {
+	const epicPath, planPath = "docs/designs/20260101-export.md", "docs/plans/feature.md"
+	tests := []struct {
+		name     string
+		worktree bool
+	}{
+		{name: "branch mode"},
+		{name: "worktree mode", worktree: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupStoryFixture(t)
+			require.NoError(t, fx.req.GitSvc.EnsureLocalGitignore())
+			fx.req.Config.WorktreeEnabled = tc.worktree
+			fx.req.WtCleanup = &worktreeCleanupFn{}
+			fx.req.EpicFile = fx.epicFile
+			head := gitOut(t, fx.dir, "rev-parse", "master")
+
+			// a canceled context stops the execution right after the git setup, before any model session
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			err := continueWithImplementation(ctx, opts{MaxIterations: 1, NoColor: true}, fx.req, fx.planFile)
+			require.ErrorIs(t, err, context.Canceled)
+
+			files := gitOut(t, fx.dir, "ls-tree", "-r", "--name-only", "feature")
+			assert.Contains(t, files, planPath)
+			assert.Contains(t, files, epicPath)
+			assert.Equal(t, head, gitOut(t, fx.dir, "rev-parse", "master"), "no commit on the default branch")
+		})
+	}
+}
+
+func TestRunStoryMode_UncommittedEpicMessages(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	const (
+		epicLine = "the epic is not committed: the story run commits it with the plan on the story branch"
+		newPlan  = "docs/plans/created.md"
+		epic     = "docs/designs/20260101-export.md"
+		files    = `"` + newPlan + `" "` + epic + `"`
+	)
+	tests := []struct {
+		name      string
+		worktree  bool
+		branch    string // --branch value
+		checkout  []string
+		committed bool
+		want      []string
+		notWant   []string
+	}{
+		{
+			name: "default branch",
+			want: []string{epicLine, "git checkout -b created ", "git add -- " + files,
+				`git commit -m "add plan: created" -- ` + files, `ralphex "` + newPlan + `"`},
+		},
+		{
+			name: "branch override", branch: "story-x",
+			want: []string{"git checkout -b story-x ", `git commit -m "add plan: story-x"`},
+		},
+		{
+			name: "feature branch", checkout: []string{"checkout", "-b", "work"},
+			want:    []string{`git commit -m "add plan: work" -- ` + files},
+			notWant: []string{"git checkout"},
+		},
+		{
+			name: "detached head", checkout: []string{"checkout", "--detach"},
+			want: []string{"git checkout -b created "},
+		},
+		{
+			name: "worktree mode", worktree: true,
+			want: []string{`a later "ralphex --worktree ` + newPlan + `" run does not take it`,
+				"commit the epic on the story branch created by hand"},
+			notWant: []string{"git add", "git commit", "git checkout"},
+		},
+		{
+			name: "worktree mode with branch override", worktree: true, branch: "story-x",
+			want: []string{`"ralphex --worktree --branch=story-x ` + newPlan + `"`, "story branch story-x by hand"},
+		},
+		{
+			name: "committed epic", committed: true,
+			notWant: []string{"not committed", "git add"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupStoryFixture(t)
+			if tc.committed {
+				runGit(t, fx.dir, "add", epic)
+				runGit(t, fx.dir, "commit", "-m", "add epic")
+			}
+			if len(tc.checkout) > 0 {
+				runGit(t, fx.dir, tc.checkout...)
+			}
+			fx.req.Config.WorktreeEnabled = tc.worktree
+			fx.req.BranchOverride = tc.branch
+			stubReviewerAnswer(t, "Skip review")
+			impl := stubContinue(t, false)
+			fx.fakePlanner(t)
+
+			var err error
+			out := captureStdout(t, func() {
+				err = runStoryMode(t.Context(), opts{Story: "2", NoColor: true, MaxIterations: 2}, fx.req,
+					plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+			})
+			require.NoError(t, err)
+
+			assert.Empty(t, *impl)
+			for _, want := range tc.want {
+				assert.Contains(t, out, want)
+			}
+			for _, notWant := range tc.notWant {
+				assert.NotContains(t, out, notWant)
+			}
+		})
+	}
 }

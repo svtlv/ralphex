@@ -102,22 +102,87 @@ func (s *Selector) selectWithFzf(ctx context.Context) (string, error) {
 	}
 
 	// multiple plans require fzf
-	if _, lookupErr := exec.LookPath("fzf"); lookupErr != nil {
-		return "", errors.New("fzf not found, please provide plan file as argument")
+	selected, err := pickWithFzf(ctx, "plan", plans)
+	if err != nil {
+		return "", err
+	}
+	if selected == "" {
+		return "", errors.New("no plan selected")
+	}
+	return selected, nil
+}
+
+// SelectEpic selects an epic file and returns its absolute path.
+// if file is provided, it must exist. otherwise the epic comes from the *.md files directly in dir:
+// a single one is selected at once, more of them go to fzf.
+func (s *Selector) SelectEpic(ctx context.Context, file, dir string) (string, error) {
+	selected, err := s.selectEpic(ctx, file, dir)
+	if err != nil {
+		return "", err
+	}
+	abs, err := filepath.Abs(selected)
+	if err != nil {
+		return "", fmt.Errorf("resolve epic path: %w", err)
+	}
+	return abs, nil
+}
+
+// selectEpic handles the logic for selecting an epic file.
+func (s *Selector) selectEpic(ctx context.Context, file, dir string) (string, error) {
+	if file != "" {
+		info, err := os.Stat(file)
+		if err != nil || info.IsDir() {
+			return "", fmt.Errorf("epic file not found: %s, pass the path of an existing epic file", file)
+		}
+		return file, nil
 	}
 
-	// use fzf for selection
+	// only direct epic files, not completed/. no glob: dir holds the repository path, and a
+	// character such as "[" in it would be read as a pattern.
+	entries, err := os.ReadDir(dir)
+	var epics []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") {
+			epics = append(epics, filepath.Join(dir, entry.Name()))
+		}
+	}
+	if err != nil || len(epics) == 0 {
+		return "", fmt.Errorf("no epics found in %s, pass the epic file as argument", dir)
+	}
+
+	if len(epics) == 1 {
+		s.Colors.Info().Printf("auto-selected: %s\n", epics[0])
+		return epics[0], nil
+	}
+
+	selected, err := pickWithFzf(ctx, "epic", epics)
+	if err != nil {
+		return "", err
+	}
+	if selected == "" {
+		return "", errors.New("no epic selected, pass the epic file as argument")
+	}
+	return selected, nil
+}
+
+// pickWithFzf lets the user choose one of the files with fzf. kind names the files in the prompt
+// and in the error. returns an empty string without error when the user chooses nothing.
+func pickWithFzf(ctx context.Context, kind string, files []string) (string, error) {
+	if _, lookupErr := exec.LookPath("fzf"); lookupErr != nil {
+		return "", fmt.Errorf("fzf not found, please provide %s file as argument", kind)
+	}
+
 	cmd := execx.CommandContext(ctx, "fzf",
-		"--prompt=select plan: ",
+		"--prompt=select "+kind+": ",
 		"--preview=head -50 {}",
 		"--preview-window=right:60%",
 	)
-	cmd.Stdin = strings.NewReader(strings.Join(plans, "\n"))
+	cmd.Stdin = strings.NewReader(strings.Join(files, "\n"))
 	cmd.Stderr = os.Stderr
 
 	out, err := cmd.Output()
 	if err != nil {
-		return "", errors.New("no plan selected")
+		return "", nil //nolint:nilerr // fzf exits non-zero when the user cancels
 	}
 
 	return strings.TrimSpace(string(out)), nil

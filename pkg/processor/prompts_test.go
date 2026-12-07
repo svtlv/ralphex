@@ -760,6 +760,17 @@ func TestRunner_buildPlanPrompt(t *testing.T) {
 		assert.NotContains(t, prompt, "{{PROGRESS_FILE}}")
 	})
 
+	t.Run("keeps placeholders of the description literal", func(t *testing.T) {
+		r := &Runner{cfg: Config{
+			PlanDescription: "document {{PLAN_FILE}} and {{DEFAULT_BRANCH}}",
+			AppConfig:       testAppConfig(t),
+		}, log: newMockLogger()}
+
+		prompt := newPromptBuilderForTest(r).PlanPrompt()
+
+		assert.Contains(t, prompt, "document {{PLAN_FILE}} and {{DEFAULT_BRANCH}}")
+	})
+
 	t.Run("uses progress file fallback when empty", func(t *testing.T) {
 		appCfg := testAppConfig(t)
 		r := &Runner{cfg: Config{

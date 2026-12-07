@@ -666,6 +666,23 @@ func TestExternalBackend_HasChangesOtherThan(t *testing.T) {
 		assert.Empty(t, dirty, "plan file with a non-ASCII name should be excluded")
 	})
 
+	t.Run("excludes every given file", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		for _, name := range []string{"plan.md", "epic.md", "other.md"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600))
+		}
+
+		dirty, err := eb.hasChangesOtherThan("plan.md", filepath.Join(dir, "EPIC.md"))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"other.md"}, dirty)
+
+		_, err = eb.hasChangesOtherThan("plan.md", "../outside.md")
+		require.Error(t, err)
+	})
+
 	t.Run("reports non-ASCII file other than the plan", func(t *testing.T) {
 		dir := setupExternalTestRepo(t)
 		eb, err := newExternalBackend(dir, "git")

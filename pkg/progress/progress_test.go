@@ -79,6 +79,40 @@ func TestNewLogger(t *testing.T) {
 	}
 }
 
+func TestNewLogger_Stem(t *testing.T) {
+	// longer than the 50 characters that sanitizePlanName keeps
+	const longStem = "story-20261207-a-very-long-epic-name-that-must-not-be-shortened-2"
+
+	tests := []struct {
+		name     string
+		cfg      Config
+		wantBase string
+	}{
+		{name: "replaces the plan description", wantBase: "progress-story-20261207-epic-2.txt",
+			cfg: Config{Stem: "story-20261207-epic-2", PlanDescription: "implement story 2", Mode: "plan"}},
+		{name: "replaces branch override and plan file", wantBase: "progress-story-20261207-epic-6a.txt",
+			cfg: Config{Stem: "story-20261207-epic-6a", BranchOverride: "other", PlanFile: "docs/plans/f.md", Mode: "plan"}},
+		{name: "is not shortened", wantBase: "progress-" + longStem + ".txt",
+			cfg: Config{Stem: longStem, Mode: "plan"}},
+		{name: "keeps the mode suffix", wantBase: "progress-story-x-1-review.txt",
+			cfg: Config{Stem: "story-x-1", Mode: "review"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			t.Chdir(tmpDir)
+
+			l, err := NewLogger(tc.cfg, testColors(), &status.PhaseHolder{})
+			require.NoError(t, err)
+			defer l.Close()
+
+			assert.Equal(t, tc.wantBase, filepath.Base(l.Path()))
+			assert.Contains(t, filepath.ToSlash(l.Path()), progressDir+"/")
+		})
+	}
+}
+
 func TestNewLogger_HeaderRunParams(t *testing.T) {
 	colors := testColors()
 

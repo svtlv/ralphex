@@ -11,8 +11,8 @@
 <!-- autopilot:steps -->
 | Story | Title | Depends on | State | Plan | Branch | PR |
 |---|---|---|---|---|---|---|
-| 1 | Plan creation continues where it stopped | none | queued | — | — | — |
-| 2 | Epic format and story start | none | queued | — | — | — |
+| 1 | Plan creation continues where it stopped | none | running | `docs/plans/20261207-plan-creation-continues-where-it-stopped.md` | `feature/native-design-step-1-plan-creation-continues-where-it-stopped` | — |
+| 2 | Epic format and story start | none | done | `docs/plans/20261207-epic-format-and-story-start.md` | `feature/native-design-step-2-epic-format-and-story-start` | [#26](https://github.com/svtlv/ralphex/pull/26) |
 | 3 | Design mode | 1, 2 | queued | — | — | — |
 | 4 | Design review and documentation | 3 | queued | — | — | — |
 <!-- /autopilot:steps -->
@@ -101,7 +101,7 @@ The design run prints the command for the proposed story. Then it asks `Start th
 
 `--design-review` asks the same question after its review, as `--plan-review` asks its own continue question.
 
-The new epic is not committed at this time. The rule: the epic goes with the story, as the plan file does. ralphex does not count the epic as an unrelated change. When the story run makes its branch or worktree, it commits the epic there with the plan. ralphex never commits the epic to the current or default branch. The result: the epic reaches the default branch with the pull request of that story. ralphex prints a line that says so.
+The new epic is not committed at this time. The rule: the epic goes with the story, as the plan file does. ralphex does not count the epic as an unrelated change. When the story run makes its branch or worktree, it commits the epic there with the plan. On an existing feature branch, that branch is the story branch, and ralphex commits there. ralphex never commits the epic to the default branch or to a detached HEAD. The result: the epic reaches the default branch with the pull request of that story. ralphex prints a line that says so.
 
 ### Continue where it stopped
 
@@ -238,6 +238,6 @@ The plan of each story settles the questions of its rows and records the answer.
 | ralphex writes the accepted epic, not the model session | The session writes it, as for a plan | Fewer tokens, and ralphex knows the file | agent |
 | ralphex has its own format check with the rules of `AP design check` | Trust the model; call autopilot | ralphex must work without autopilot | agent |
 | At the end, the design run prints the command that starts the story. Then it asks: start the proposed story now, or stop and start it later. | End with no question (the first draft) | The user wants to go on directly, as plan mode can | user |
-| An uncommitted epic is committed on the story branch with the plan, never on the current or default branch | Commit it to the current branch; stop and ask the user to commit | The same rule as the plan file, and it works with a protected default branch | agent |
+| An uncommitted epic is committed on the story branch (an existing feature branch counts) with the plan, never on the default branch | Commit it to the current branch; stop and ask the user to commit | The same rule as the plan file, and it works with a protected default branch | agent |
 | `--design-review` asks the same end question | End with no question | `--plan-review` also asks its continue question | agent |
 | The flaky time limit in `TestHasDuplicateKey_ManyKeys` is fixed in story 1 | A backlog item | Story runs use `make test`, so it can fail a run for no real reason | agent |

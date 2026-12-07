@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1676,6 +1677,17 @@ func TestService_FileHasChanges(t *testing.T) {
 		assert.True(t, changed)
 	})
 
+	t.Run("resolves the on-disk case of an absolute path", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		svc, err := NewService(dir, &mockLogger{})
+		require.NoError(t, err)
+
+		require.NoError(t, os.WriteFile(filepath.Join(svc.Root(), "Dirty.txt"), []byte("data"), 0o600))
+		changed, err := svc.FileHasChanges(filepath.Join(svc.Root(), "dirty.txt"))
+		require.NoError(t, err)
+		assert.True(t, changed)
+	})
+
 	t.Run("returns false for clean file", func(t *testing.T) {
 		dir := setupExternalTestRepo(t)
 		svc, err := NewService(dir, &mockLogger{})
@@ -1906,4 +1918,366 @@ func TestService_resolveFilesystemCase(t *testing.T) {
 			assert.Equal(t, tt.wantBase, filepath.Base(got))
 		})
 	}
+}
+
+// companionRepo is a repository with an epic and a plan of one story.
+type companionRepo struct {
+	dir, epic, plan string
+	svc             *Service
+	log             *mockLogger
+}
+
+// setupCompanionRepo creates an untracked plan and an epic in the given state:
+// "untracked", "modified", "staged" or "clean".
+func setupCompanionRepo(t *testing.T, epicState string) companionRepo {
+	t.Helper()
+	dir := setupExternalTestRepo(t)
+	res := companionRepo{
+		dir:  dir,
+		epic: filepath.Join(dir, "docs", "designs", "20261207-epic.md"),
+		plan: filepath.Join(dir, "docs", "plans", "story.md"),
+		log:  &mockLogger{},
+	}
+	require.NoError(t, os.MkdirAll(filepath.Dir(res.epic), 0o750))
+	require.NoError(t, os.MkdirAll(filepath.Dir(res.plan), 0o750))
+	require.NoError(t, os.WriteFile(res.epic, []byte("# Epic\n"), 0o600))
+
+	switch epicState {
+	case "untracked":
+	case "staged":
+		runGit(t, dir, "add", "docs/designs")
+	case "modified":
+		runGit(t, dir, "add", "docs/designs")
+		runGit(t, dir, "commit", "-m", "add epic")
+		require.NoError(t, os.WriteFile(res.epic, []byte("# Epic\n\nmore\n"), 0o600))
+	case "clean":
+		runGit(t, dir, "add", "docs/designs")
+		runGit(t, dir, "commit", "-m", "add epic")
+	default:
+		t.Fatalf("unknown epic state %q", epicState)
+	}
+	require.NoError(t, os.WriteFile(res.plan, []byte("# Plan\n"), 0o600))
+
+	svc, err := NewService(dir, res.log)
+	require.NoError(t, err)
+	res.svc = svc
+	return res
+}
+
+// headFiles returns the files of the HEAD commit in dir.
+func headFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	return strings.Fields(runGit(t, dir, "show", "--name-only", "--format=", "HEAD"))
+}
+
+// rejectCommits installs a commit-msg hook that rejects every commit of the repository.
+func rejectCommits(t *testing.T, dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the hook is a shell script")
+	}
+	runGit(t, dir, "config", "core.hooksPath", filepath.Join(dir, ".git", "hooks"))
+	hook := filepath.Join(dir, ".git", "hooks", "commit-msg")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hook), 0o750))
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o700)) //nolint:gosec // test hook
+}
+
+func revOf(t *testing.T, dir, ref string) string {
+	t.Helper()
+	return strings.TrimSpace(runGit(t, dir, "rev-parse", ref))
+}
+
+const (
+	companionEpic = "docs/designs/20261207-epic.md"
+	companionPlan = "docs/plans/story.md"
+)
+
+func TestService_CreateBranchForPlan_companions(t *testing.T) {
+	tests := []struct {
+		state string
+		want  []string
+	}{
+		{state: "untracked", want: []string{companionEpic, companionPlan}},
+		{state: "modified", want: []string{companionEpic, companionPlan}},
+		{state: "staged", want: []string{companionEpic, companionPlan}},
+		{state: "clean", want: []string{companionPlan}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.state+" epic from default branch", func(t *testing.T) {
+			r := setupCompanionRepo(t, tt.state)
+			master := revOf(t, r.dir, "master")
+
+			require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic))
+
+			branch, err := r.svc.CurrentBranch()
+			require.NoError(t, err)
+			assert.Equal(t, "story", branch)
+			assert.Equal(t, tt.want, headFiles(t, r.dir))
+			assert.Equal(t, master, revOf(t, r.dir, "master"), "default branch must not move")
+			assert.Empty(t, runGit(t, r.dir, "status", "--porcelain"))
+		})
+	}
+
+	t.Run("other dirty files still block", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		require.NoError(t, os.WriteFile(filepath.Join(r.dir, "other.txt"), []byte("x"), 0o600))
+
+		err := r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "other.txt")
+		assert.NotContains(t, err.Error(), "20261207-epic.md")
+		assert.False(t, r.svc.repo.branchExists("story"))
+	})
+
+	t.Run("deleted epic blocks like any dirty file", func(t *testing.T) {
+		r := setupCompanionRepo(t, "clean")
+		require.NoError(t, os.Remove(r.epic))
+
+		err := r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "20261207-epic.md")
+	})
+
+	t.Run("feature branch keeps unrelated staged files out", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "checkout", "-b", "epic/native")
+		require.NoError(t, os.WriteFile(filepath.Join(r.dir, "other.txt"), []byte("x"), 0o600))
+		runGit(t, r.dir, "add", "other.txt")
+		r.svc.SetCommitTrailer("Co-authored-by: test")
+
+		require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic))
+
+		assert.Equal(t, []string{companionEpic, companionPlan}, headFiles(t, r.dir))
+		assert.Equal(t, "A  other.txt\n", runGit(t, r.dir, "status", "--porcelain"))
+		msg := runGit(t, r.dir, "log", "-1", "--format=%B")
+		assert.Contains(t, msg, "add plan: story\n\nCo-authored-by: test")
+		assert.Equal(t, []string{"committing on branch epic/native: story.md, 20261207-epic.md\n"}, r.log.logs)
+	})
+
+	t.Run("feature branch with clean epic gets no commit", func(t *testing.T) {
+		r := setupCompanionRepo(t, "clean")
+		runGit(t, r.dir, "checkout", "-b", "feature")
+		head := revOf(t, r.dir, "HEAD")
+
+		require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic))
+
+		assert.Equal(t, head, revOf(t, r.dir, "HEAD"))
+		assert.Empty(t, r.log.logs)
+	})
+
+	t.Run("feature branch with committed plan commits only the epic", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "checkout", "-b", "feature")
+		runGit(t, r.dir, "add", companionPlan)
+		runGit(t, r.dir, "commit", "-m", "add plan")
+
+		require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic))
+
+		assert.Equal(t, []string{companionEpic}, headFiles(t, r.dir))
+	})
+
+	t.Run("feature branch without companions gets no commit", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "checkout", "-b", "feature")
+		head := revOf(t, r.dir, "HEAD")
+
+		require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "", "", filepath.Join(r.dir, "absent.md")))
+
+		assert.Equal(t, head, revOf(t, r.dir, "HEAD"))
+	})
+
+	t.Run("detached HEAD gets no commit", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "checkout", "--detach")
+		head := revOf(t, r.dir, "HEAD")
+
+		require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic))
+
+		assert.Equal(t, head, revOf(t, r.dir, "HEAD"))
+		assert.Contains(t, strings.Join(r.log.logs, ""), "HEAD is detached, 20261207-epic.md is not committed")
+	})
+
+	t.Run("a rejected commit is an error", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		rejectCommits(t, r.dir)
+
+		err := r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic)
+		require.ErrorContains(t, err, "commit plan files")
+	})
+
+	t.Run("override naming the default branch leaves the epic uncommitted", func(t *testing.T) {
+		r := setupCompanionRepo(t, "staged")
+
+		require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "master", r.epic))
+
+		assert.Equal(t, []string{companionPlan}, headFiles(t, r.dir))
+		assert.Equal(t, "A  "+companionEpic+"\n", runGit(t, r.dir, "status", "--porcelain"))
+	})
+
+	t.Run("existing branch that already holds both files", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "checkout", "-b", "story")
+		runGit(t, r.dir, "add", "docs")
+		runGit(t, r.dir, "commit", "-m", "add both")
+		head := revOf(t, r.dir, "HEAD")
+		runGit(t, r.dir, "checkout", "master")
+		require.NoError(t, os.MkdirAll(filepath.Dir(r.epic), 0o750))
+		require.NoError(t, os.MkdirAll(filepath.Dir(r.plan), 0o750))
+		require.NoError(t, os.WriteFile(r.epic, []byte("# Epic\n"), 0o600))
+		require.NoError(t, os.WriteFile(r.plan, []byte("# Plan\n"), 0o600))
+		runGit(t, r.dir, "add", "docs")
+
+		require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic))
+
+		assert.Equal(t, head, revOf(t, r.dir, "HEAD"))
+	})
+
+	t.Run("epic path with another letter case", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		typed := filepath.Join(filepath.Dir(r.epic), "20261207-EPIC.md")
+
+		require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "", typed))
+
+		assert.Equal(t, []string{companionEpic, companionPlan}, headFiles(t, r.dir))
+	})
+
+	t.Run("epic outside the repository is an error", func(t *testing.T) {
+		r := setupCompanionRepo(t, "clean")
+		outside := filepath.Join(t.TempDir(), "epic.md")
+		require.NoError(t, os.WriteFile(outside, []byte("# Epic\n"), 0o600))
+
+		err := r.svc.CreateBranchForPlan(r.plan, "master", "", outside)
+		require.Error(t, err)
+		assert.Contains(t, err.Error(), "outside repository")
+	})
+}
+
+func TestService_CreateWorktreeForPlan_companions(t *testing.T) {
+	tests := []struct {
+		state string
+		want  []string
+	}{
+		{state: "untracked", want: []string{companionEpic, companionPlan}},
+		{state: "modified", want: []string{companionEpic, companionPlan}},
+		{state: "staged", want: []string{companionEpic, companionPlan}},
+		{state: "clean", want: []string{companionPlan}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.state+" epic", func(t *testing.T) {
+			r := setupCompanionRepo(t, tt.state)
+			master := revOf(t, r.dir, "master")
+
+			wtPath, needsCommit, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+			require.NoError(t, err)
+			defer r.svc.RemoveWorktree(wtPath) //nolint:errcheck // test cleanup
+			assert.True(t, needsCommit)
+			assert.NotContains(t, strings.Join(r.log.logs, ""), "warning: source checkout")
+
+			wtSvc, err := NewService(wtPath, r.log)
+			require.NoError(t, err)
+			require.NoError(t, wtSvc.CommitPlanFile(r.plan, r.svc.Root(), r.epic))
+
+			assert.Equal(t, tt.want, headFiles(t, wtPath))
+			assert.Empty(t, runGit(t, wtPath, "status", "--porcelain"))
+			assert.Equal(t, master, revOf(t, r.dir, "master"), "default branch must not move")
+		})
+	}
+
+	t.Run("only the epic is uncommitted", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "add", companionPlan)
+		runGit(t, r.dir, "commit", "-m", "add plan", "--", companionPlan)
+
+		wtPath, needsCommit, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+		require.NoError(t, err)
+		defer r.svc.RemoveWorktree(wtPath) //nolint:errcheck // test cleanup
+		assert.True(t, needsCommit)
+
+		wtSvc, err := NewService(wtPath, r.log)
+		require.NoError(t, err)
+		require.NoError(t, wtSvc.CommitPlanFile(r.plan, r.svc.Root(), r.epic))
+		assert.Equal(t, []string{companionEpic}, headFiles(t, wtPath))
+	})
+
+	t.Run("existing branch with the same files gets no commit", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "checkout", "-b", "story")
+		runGit(t, r.dir, "add", "docs")
+		runGit(t, r.dir, "commit", "-m", "add both")
+		head := revOf(t, r.dir, "HEAD")
+		runGit(t, r.dir, "checkout", "master")
+		require.NoError(t, os.MkdirAll(filepath.Dir(r.epic), 0o750))
+		require.NoError(t, os.MkdirAll(filepath.Dir(r.plan), 0o750))
+		require.NoError(t, os.WriteFile(r.epic, []byte("# Epic\n"), 0o600))
+		require.NoError(t, os.WriteFile(r.plan, []byte("# Plan\n"), 0o600))
+
+		wtPath, needsCommit, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+		require.NoError(t, err)
+		defer r.svc.RemoveWorktree(wtPath) //nolint:errcheck // test cleanup
+		assert.True(t, needsCommit)
+
+		wtSvc, err := NewService(wtPath, r.log)
+		require.NoError(t, err)
+		require.NoError(t, wtSvc.CommitPlanFile(r.plan, r.svc.Root(), r.epic))
+		assert.Equal(t, head, revOf(t, wtPath, "HEAD"))
+	})
+
+	t.Run("existing branch keeps its own epic", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "checkout", "-b", "story")
+		require.NoError(t, os.WriteFile(r.epic, []byte("# Epic\n\nanswer of the branch\n"), 0o600))
+		runGit(t, r.dir, "add", "docs/designs")
+		runGit(t, r.dir, "commit", "-m", "newer epic")
+		head := revOf(t, r.dir, "HEAD")
+		runGit(t, r.dir, "checkout", "master")
+		require.NoError(t, os.MkdirAll(filepath.Dir(r.epic), 0o750))
+		require.NoError(t, os.WriteFile(r.epic, []byte("# Epic\n"), 0o600)) // the old copy of the main checkout
+		runGit(t, r.dir, "add", companionPlan)
+		runGit(t, r.dir, "commit", "-m", "add plan", "--", companionPlan)
+
+		wtPath, needsCommit, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+		require.NoError(t, err)
+		defer r.svc.RemoveWorktree(wtPath) //nolint:errcheck // test cleanup
+
+		assert.False(t, needsCommit, "nothing was copied")
+		got, err := os.ReadFile(filepath.Join(wtPath, companionEpic)) //nolint:gosec // test file
+		require.NoError(t, err)
+		assert.Contains(t, string(got), "answer of the branch")
+		assert.Equal(t, head, revOf(t, wtPath, "HEAD"))
+		assert.Contains(t, strings.Join(r.log.logs, ""), "branch story has its own 20261207-epic.md")
+	})
+
+	t.Run("a failed copy leaves no worktree", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a file that the user cannot read")
+		}
+		r := setupCompanionRepo(t, "untracked")
+		require.NoError(t, os.Chmod(r.epic, 0o000))
+
+		_, _, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+		require.ErrorContains(t, err, "20261207-epic.md")
+		assert.NoDirExists(t, filepath.Join(r.dir, ".ralphex", "worktrees", "story"))
+	})
+
+	t.Run("a rejected commit is an error", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		wtPath, _, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+		require.NoError(t, err)
+		defer r.svc.RemoveWorktree(wtPath) //nolint:errcheck // test cleanup
+		rejectCommits(t, r.dir)
+
+		wtSvc, err := NewService(wtPath, r.log)
+		require.NoError(t, err)
+		require.ErrorContains(t, wtSvc.CommitPlanFile(r.plan, r.svc.Root(), r.epic), "commit plan files")
+	})
+
+	t.Run("epic outside the repository leaves no worktree", func(t *testing.T) {
+		r := setupCompanionRepo(t, "clean")
+		outside := filepath.Join(t.TempDir(), "epic.md")
+		require.NoError(t, os.WriteFile(outside, []byte("# Epic\n"), 0o600))
+
+		_, _, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", outside)
+		require.Error(t, err)
+		assert.NoDirExists(t, filepath.Join(r.dir, ".ralphex", "worktrees", "story"))
+	})
 }
