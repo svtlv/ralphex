@@ -380,6 +380,30 @@ ralphex --plan-review docs/plans/feature.md
 
 Customize the review prompt with `plan_review.txt` (see [Custom prompts](#custom-prompts)). The review and its questions, answers and warnings are logged to the progress file. In `--plan-review` mode the file is `.ralphex/progress/progress-<plan-stem>-plan-review.txt`.
 
+### Story Start (`--story`)
+
+An epic is a design document that splits a large task into stories, one story per future plan. `--story` plans one story of an epic:
+
+```bash
+ralphex --story=2 docs/designs/20261207-native-design-step.md
+```
+
+ralphex makes the plan description from the story: the epic path, the scope, `Depends on`, `Done when` and the open questions of the story. Plan creation, the [plan review](#plan-review) and `Continue with plan implementation?` then work as with `--plan`, with `--plan-model`. Without a file argument, ralphex takes the epic from `docs/designs/*.md` (fzf when there is more than one).
+
+**Epic check:** the epic uses the format of the autopilot epic template, and ralphex applies the rules of the autopilot design check. Check problems or an unknown story id stop the run before a model session starts, and the message says what to do. ralphex prints the `Depends on` line of the story but does not block on it, because it keeps no story states.
+
+**An uncommitted epic goes with the story.** It does not block the story branch. When you continue with the implementation, ralphex commits it with the plan:
+
+| Where the run starts | Where the epic is committed |
+|---|---|
+| Default branch | The new story branch, or the story worktree with `--worktree` (the main checkout copy stays) |
+| Existing feature branch | That branch. ralphex prints the branch name before the commit |
+| Detached HEAD | No commit |
+
+ralphex never commits the epic to the default branch. An epic outside the repository is never committed. If you answer no to `Continue with plan implementation?`, ralphex prints how to commit the epic before a later run.
+
+Progress is logged to `.ralphex/progress/progress-story-<epic file name without .md>-<id>.txt`. `--story` cannot be combined with `--plan`, `--plan-review`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`.
+
 ## Installation
 
 ### macOS with Homebrew
@@ -810,6 +834,9 @@ ralphex --plan "add user authentication"
 # review an existing plan file before implementation
 ralphex --plan-review docs/plans/feature.md
 
+# plan story 2 of an epic, then optionally implement it
+ralphex --story=2 docs/designs/20261207-native-design-step.md
+
 # with custom max iterations
 ralphex --max-iterations=100 docs/plans/feature.md
 
@@ -876,6 +903,7 @@ ralphex --serve --port=3000 docs/plans/feature.md
 | `--preserve-anthropic-api-key` | Pass `ANTHROPIC_API_KEY` through to claude (for users authenticating Claude Code via API key rather than OAuth/keychain) | false |
 | `--plan` | Create plan interactively (provide description) | - |
 | `--plan-review` | Review an existing plan file (positional argument, or pick with the selector) and apply chosen findings; no branch or worktree is created | false |
+| `--story` | Plan one story of an epic (story id; epic file as positional argument, or pick from `docs/designs/`). See [Story Start](#story-start---story) | - |
 | `-s, --serve` | Start web dashboard for real-time streaming | false |
 | `-p, --port` | Web dashboard port (used with `--serve`) | 8080 |
 | `-w, --watch` | Directories to watch for progress files (repeatable) | - |

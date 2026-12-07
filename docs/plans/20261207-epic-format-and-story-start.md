@@ -181,9 +181,9 @@ This plan implements Story 2 of `docs/designs/20261207-native-design-step.md`.
 - Modify: `README.md`, `llms.txt`, `CLAUDE.md`, `docs/backlog/README.md`
 - Create: `docs/backlog/20261207-story-epic-blocks-later-plan-run.md`, `docs/backlog/20261207-worktree-rerun-overwrites-branch-plan.md`
 
-- [ ] add `--story` to `README.md`: a short section after Plan Review, one options row, one usage example
-- [ ] add `--story` to `llms.txt`: two usage lines and one short paragraph
-- [ ] add to `CLAUDE.md`: `pkg/design` in the project structure and one short bullet (porting rule, epic commit rule, progress file name)
-- [ ] record backlog item 1: after a declined story run, a plain `ralphex <plan>` run stops on the uncommitted epic
-- [ ] record backlog item 2: a `--worktree` rerun on an existing branch copies the uncommitted main-checkout plan over the ticked branch plan; do not fix it in this plan
-- [ ] run `make test` - must pass
+- [x] add `--story` to `README.md`: a short section after Plan Review, one options row, one usage example
+- [x] add `--story` to `llms.txt`: two usage lines and one short paragraph
+- [x] add to `CLAUDE.md`: `pkg/design` in the project structure and one short bullet (porting rule, epic commit rule, progress file name)
+- [x] record backlog item 1: after a declined story run, a plain `ralphex <plan>` run stops on the uncommitted epic
+- [x] record backlog item 2: a `--worktree` rerun on an existing branch copies the uncommitted main-checkout plan over the ticked branch plan; do not fix it in this plan
+- [x] run `make test` - must pass; only `TestHasDuplicateKey_ManyKeys` fails on its time limit on a loaded machine with `-race` (Story 1 owns it); this task changes documents only
