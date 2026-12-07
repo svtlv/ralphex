@@ -260,7 +260,7 @@ func (p *PlanCreationPhase) newRound(ctx context.Context, continuation string) *
 	store := newRoundStore(p.cfg, p.deps, nil, p.kind.step,
 		withDescriptionHash(p.cfg.PlanDescription), withoutBaseRef())
 	round := newSessionRound(ctx, p.exec, p.cfg.sessionTimeout(), p.kind.resume, p.log, status.PhasePlan,
-		withRoundStore(store), withContinuation(continuation))
+		withRoundStore(store), withContinuation(continuation), withLogName(p.kind.noun))
 	if p.git.hasGit() {
 		round.head = p.git.headHash
 	}

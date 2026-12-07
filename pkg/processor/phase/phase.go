@@ -278,10 +278,12 @@ type PlanCreationPrompts interface {
 	DesignPrompt() string
 }
 
-// PlanReviewPrompts renders the plan review prompt and the planner revision prompt.
+// PlanReviewPrompts renders the review prompts and the revision prompts of plans and designs.
 type PlanReviewPrompts interface {
 	PlanReviewPrompt(planFile, description string) string
 	PlanRevisionPrompt(planFile, description, findings string) string
+	DesignReviewPrompt(epicFile, description string) string
+	DesignRevisionPrompt(epicFile, description, findings string) string
 }
 
 // FinalizePrompts renders finalize prompts.

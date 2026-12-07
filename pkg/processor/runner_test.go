@@ -1809,11 +1809,11 @@ A cache in front of the store.
 |---|---|---|---|`
 
 func TestRunner_DesignMode(t *testing.T) {
-	t.Run("writes the accepted epic and starts no plan review", func(t *testing.T) {
+	t.Run("writes the accepted epic and offers the design review", func(t *testing.T) {
 		dir := filepath.Join(t.TempDir(), "docs", "designs")
 		exec := newMockExecutor([]executor.Result{{Output: "<<<RALPHEX:PLAN_DRAFT>>>\n" + runnerDesign + "\n<<<RALPHEX:END>>>"}})
-		// AskQuestionFunc stays nil: a plan review would ask for its reviewer and panic the mock
 		collector := &mocks.InputCollectorMock{
+			AskQuestionFunc: func(context.Context, string, []string) (string, error) { return "Skip review", nil },
 			AskDraftReviewFunc: func(context.Context, string, string, string) (string, string, error) {
 				return "accept", "", nil
 			},
@@ -1834,7 +1834,69 @@ func TestRunner_DesignMode(t *testing.T) {
 		assert.Contains(t, exec.RunCalls()[0].Prompt, "add a read cache")
 		require.Len(t, collector.AskDraftReviewCalls(), 1)
 		assert.Equal(t, "Design Draft", collector.AskDraftReviewCalls()[0].Title)
+		require.Len(t, collector.AskQuestionCalls(), 1)
+		assert.Equal(t, "Review the design before planning?", collector.AskQuestionCalls()[0].Question)
 		assert.Equal(t, status.PhasePlan, holder.Get())
+	})
+
+	t.Run("reviews the written epic with the task text", func(t *testing.T) {
+		var order []string
+		var got phase.PlanReviewRequest
+		r := NewWithExecutors(Config{Mode: ModeDesign, PlanDescription: "add a read cache", AppConfig: testAppConfig(t)},
+			newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
+		r.phases.planCreation = testPlanCreationPhase{planFile: "docs/designs/x.md", runFunc: func(context.Context) error {
+			order = append(order, "create")
+			return nil
+		}}
+		r.phases.planReview = testPlanReviewPhase{runFunc: func(_ context.Context, req phase.PlanReviewRequest) error {
+			order = append(order, "review")
+			got = req
+			return nil
+		}}
+
+		require.NoError(t, r.Run(t.Context()))
+
+		assert.Equal(t, []string{"create", "review"}, order)
+		assert.Equal(t, phase.PlanReviewRequest{PlanFile: "docs/designs/x.md", Description: "add a read cache"}, got)
+	})
+
+	t.Run("a restart with a saved epic goes to the review with no session", func(t *testing.T) {
+		dir := filepath.Join(t.TempDir(), "docs", "designs")
+		progressPath := filepath.Join(t.TempDir(), "progress.txt")
+		exec := newMockExecutor([]executor.Result{{Output: "<<<RALPHEX:PLAN_DRAFT>>>\n" + runnerDesign + "\n<<<RALPHEX:END>>>"}})
+		reviewErr := errors.New("stopped at the reviewer question")
+		var questions []string
+		newRun := func() *Runner {
+			cfg := Config{Mode: ModeDesign, PlanDescription: "add a read cache", MaxIterations: 5, AppConfig: testAppConfig(t)}
+			r := NewWithExecutors(cfg, newRunnerMockLogger(progressPath), Executors{Task: exec}, &status.PhaseHolder{})
+			r.SetInputCollector(&mocks.InputCollectorMock{
+				AskDraftReviewFunc: func(context.Context, string, string, string) (string, string, error) {
+					return "accept", "", nil
+				},
+				AskQuestionFunc: func(_ context.Context, question string, _ []string) (string, error) {
+					questions = append(questions, question)
+					if len(questions) == 1 {
+						return "", reviewErr
+					}
+					return "Skip review", nil
+				},
+			})
+			r.SetEpicStore(design.NewStore(dir))
+			r.SetPlanStateStore(session.NewPlanStateStore(progressPath))
+			return r
+		}
+
+		first := newRun()
+		err := first.Run(t.Context())
+		require.ErrorIs(t, err, reviewErr)
+		require.ErrorContains(t, err, "design review phase: ")
+
+		second := newRun()
+		require.NoError(t, second.Run(t.Context()))
+
+		assert.Len(t, exec.RunCalls(), 1, "the restart starts no design session")
+		assert.Equal(t, first.PlanFile(), second.PlanFile())
+		assert.Equal(t, []string{"Review the design before planning?", "Review the design before planning?"}, questions)
 	})
 
 	errTests := []struct {
@@ -1855,6 +1917,76 @@ func TestRunner_DesignMode(t *testing.T) {
 
 			require.ErrorIs(t, err, tc.err)
 			assert.EqualError(t, err, tc.wantErr)
+		})
+	}
+}
+
+func TestRunner_DesignReviewMode(t *testing.T) {
+	writeEpic := func(t *testing.T) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "epic.md")
+		require.NoError(t, os.WriteFile(path, []byte(runnerDesign), 0o600))
+		return path
+	}
+
+	t.Run("reviews the epic with its title and without a design session", func(t *testing.T) {
+		epicFile := writeEpic(t)
+		var got phase.PlanReviewRequest
+		creationCalled := false
+		holder := &status.PhaseHolder{}
+		r := NewWithExecutors(Config{Mode: ModeDesignReview, PlanFile: epicFile, AppConfig: testAppConfig(t)},
+			newRunnerMockLogger("progress.txt"), Executors{}, holder)
+		r.phases.planCreation = testPlanCreationPhase{runFunc: func(context.Context) error {
+			creationCalled = true
+			return nil
+		}}
+		r.phases.planReview = testPlanReviewPhase{runFunc: func(_ context.Context, req phase.PlanReviewRequest) error {
+			got = req
+			return nil
+		}}
+
+		require.NoError(t, r.Run(t.Context()))
+
+		assert.False(t, creationCalled)
+		assert.Equal(t, phase.PlanReviewRequest{PlanFile: epicFile, Description: "Cache design"}, got)
+		assert.Equal(t, status.PhasePlan, holder.Get())
+	})
+
+	t.Run("asks the design reviewer question", func(t *testing.T) {
+		collector := &mocks.InputCollectorMock{
+			AskQuestionFunc: func(context.Context, string, []string) (string, error) { return "Skip review", nil },
+		}
+		r := NewWithExecutors(Config{Mode: ModeDesignReview, PlanFile: writeEpic(t), AppConfig: testAppConfig(t)},
+			newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
+		r.SetInputCollector(collector)
+
+		require.NoError(t, r.Run(t.Context()))
+
+		require.Len(t, collector.AskQuestionCalls(), 1)
+		assert.Equal(t, "Review the design before planning?", collector.AskQuestionCalls()[0].Question)
+	})
+
+	errTests := []struct {
+		name     string
+		epicFile func(t *testing.T) string
+		review   error
+		wantErr  string
+	}{
+		{name: "no epic file option", epicFile: func(*testing.T) string { return "" },
+			wantErr: "epic file required for design-review mode"},
+		{name: "missing epic file", epicFile: func(t *testing.T) string { return filepath.Join(t.TempDir(), "nope.md") },
+			wantErr: "read epic: "},
+		{name: "review error", epicFile: writeEpic, review: errors.New("limit"), wantErr: "design review phase: limit"},
+	}
+	for _, tc := range errTests {
+		t.Run(tc.name, func(t *testing.T) {
+			r := NewWithExecutors(Config{Mode: ModeDesignReview, PlanFile: tc.epicFile(t), AppConfig: testAppConfig(t)},
+				newRunnerMockLogger("progress.txt"), Executors{}, &status.PhaseHolder{})
+			r.phases.planReview = testPlanReviewPhase{runFunc: func(context.Context, phase.PlanReviewRequest) error {
+				return tc.review
+			}}
+
+			require.ErrorContains(t, r.Run(t.Context()), tc.wantErr)
 		})
 	}
 }

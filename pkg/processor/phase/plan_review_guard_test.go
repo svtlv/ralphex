@@ -182,11 +182,11 @@ func TestSnapshotDiff(t *testing.T) {
 			if tc.setup != nil {
 				tc.setup(t, reader)
 			}
-			before, err := snapshotRepo(reader, planFile)
+			before, err := snapshotRepo(reader, planFile, "plan")
 			require.NoError(t, err)
 
 			tc.mutate(t, reader)
-			after, err := snapshotRepo(reader, planFile)
+			after, err := snapshotRepo(reader, planFile, "plan")
 			require.NoError(t, err)
 
 			changed, moved := diffSnapshots(before, after)
@@ -210,7 +210,7 @@ func TestSnapshotRepo_LargeFileUsesSizeAndMtime(t *testing.T) {
 	writeGuardFile(t, reader.root, "big.bin", big)
 	reader.status = zStatus(" M big.bin", "?? docs/plans/p.md")
 
-	before, err := snapshotRepo(reader, planFile)
+	before, err := snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 	assert.True(t, strings.HasPrefix(before.hashes["big.bin"], "big:"), "got %q", before.hashes["big.bin"])
 
@@ -219,7 +219,7 @@ func TestSnapshotRepo_LargeFileUsesSizeAndMtime(t *testing.T) {
 	later := filepath.Join(reader.root, "big.bin")
 	require.NoError(t, os.Chtimes(later, fileTimeAfter(t, later), fileTimeAfter(t, later)))
 
-	after, err := snapshotRepo(reader, planFile)
+	after, err := snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 	changed, _ := diffSnapshots(before, after)
 	assert.Equal(t, []string{"big.bin"}, changed)
@@ -230,7 +230,7 @@ func TestSnapshotRepo_SymlinkAndDirectoryMarkers(t *testing.T) {
 	require.NoError(t, os.MkdirAll(filepath.Join(reader.root, "sub"), 0o750))
 	reader.status = zStatus("?? sub", "?? missing.go", "?? docs/plans/p.md")
 
-	snap, err := snapshotRepo(reader, planFile)
+	snap, err := snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 	assert.Equal(t, "dir", snap.hashes["sub"])
 	assert.Equal(t, "missing", snap.hashes["missing.go"])
@@ -240,7 +240,7 @@ func TestSnapshotRepo_SymlinkAndDirectoryMarkers(t *testing.T) {
 		t.Skipf("symlinks not supported: %v", linkErr)
 	}
 	reader.status = zStatus("?? lnk", "?? docs/plans/p.md")
-	snap, err = snapshotRepo(reader, planFile)
+	snap, err = snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 	assert.Equal(t, "link:target-a", snap.hashes["lnk"])
 }
@@ -254,13 +254,13 @@ func TestSnapshotRepo_PathsResolveAgainstRootNotCWD(t *testing.T) {
 	other := t.TempDir()
 	t.Chdir(other)
 
-	before, err := snapshotRepo(reader, planFile)
+	before, err := snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 	assert.Equal(t, "docs/plans/p.md", before.planRel)
 	assert.True(t, strings.HasPrefix(before.hashes["pkg/a.go"], "sha256:"))
 
 	writeGuardFile(t, reader.root, "pkg/a.go", "two")
-	after, err := snapshotRepo(reader, planFile)
+	after, err := snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 	changed, _ := diffSnapshots(before, after)
 	assert.Equal(t, []string{"pkg/a.go"}, changed)
@@ -280,7 +280,7 @@ func TestSnapshotRepo_ReaderErrorDowngradesToPlanBytes(t *testing.T) {
 			planFile := filepath.Join(t.TempDir(), "plan.md")
 			require.NoError(t, os.WriteFile(planFile, []byte("v1"), 0o600))
 
-			before, err := snapshotRepo(tc.reader, planFile)
+			before, err := snapshotRepo(tc.reader, planFile, "plan")
 			require.Error(t, err)
 			assert.False(t, before.hasRepo)
 			assert.Equal(t, []byte("v1"), before.plan, "plan bytes are still recorded")
@@ -290,7 +290,7 @@ func TestSnapshotRepo_ReaderErrorDowngradesToPlanBytes(t *testing.T) {
 			assert.Empty(t, unchanged)
 
 			require.NoError(t, os.WriteFile(planFile, []byte("v2"), 0o600))
-			after, err := snapshotRepo(tc.reader, planFile)
+			after, err := snapshotRepo(tc.reader, planFile, "plan")
 			require.Error(t, err)
 			changed, moved := diffSnapshots(before, after)
 			assert.False(t, moved)
@@ -301,7 +301,7 @@ func TestSnapshotRepo_ReaderErrorDowngradesToPlanBytes(t *testing.T) {
 
 func TestSnapshotRepo_PlanFileErrors(t *testing.T) {
 	reader, _ := guardEnv(t)
-	_, err := snapshotRepo(reader, filepath.Join(t.TempDir(), "missing.md"))
+	_, err := snapshotRepo(reader, filepath.Join(t.TempDir(), "missing.md"), "plan")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "read plan file")
 }
@@ -310,7 +310,7 @@ func TestSnapshotRepo_PlanFileMissingKeepsRepoState(t *testing.T) {
 	reader, planFile := guardEnv(t)
 	require.NoError(t, os.Remove(planFile))
 
-	snap, err := snapshotRepo(reader, planFile)
+	snap, err := snapshotRepo(reader, planFile, "plan")
 	require.Error(t, err)
 	assert.Contains(t, err.Error(), "read plan file")
 	assert.True(t, snap.hasRepo, "repo state is read although the plan file is gone")
@@ -333,7 +333,7 @@ func TestSnapshotRepo_PlanPathThroughSymlink(t *testing.T) {
 	// git reports the real root, the plan path goes through the symlink
 	reader := &fakeRepoReader{root: realRoot, head: "a", status: zStatus("?? docs/plans/p.md")}
 
-	snap, err := snapshotRepo(reader, filepath.Join(link, "docs", "plans", "p.md"))
+	snap, err := snapshotRepo(reader, filepath.Join(link, "docs", "plans", "p.md"), "plan")
 	require.NoError(t, err)
 
 	assert.Equal(t, "docs/plans/p.md", snap.planRel, "plan path is made relative to the real root")
@@ -355,14 +355,14 @@ func TestRelToRoot(t *testing.T) {
 
 func TestPlanRestore(t *testing.T) {
 	reader, planFile := guardEnv(t)
-	before, err := snapshotRepo(reader, planFile)
+	before, err := snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 
 	// reviewer edits the plan; the plan stays untracked, so only its hash changes
 	require.NoError(t, os.WriteFile(planFile, []byte("# edited by reviewer\n"), 0o600))
 	writeGuardFile(t, reader.root, "code.go", "oops")
 	reader.status = zStatus("?? docs/plans/p.md", "?? code.go")
-	after, err := snapshotRepo(reader, planFile)
+	after, err := snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 
 	changed, _ := diffSnapshots(before, after)
@@ -384,12 +384,12 @@ func TestPlanRestore_PlanCommittedAndCleanBeforeReview(t *testing.T) {
 	reader := &fakeRepoReader{root: root, head: "a"}
 	planFile := filepath.Join(root, "plan.md")
 
-	before, err := snapshotRepo(reader, planFile)
+	before, err := snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 
 	require.NoError(t, os.WriteFile(planFile, []byte("edited"), 0o600))
 	reader.status = zStatus(" M plan.md")
-	after, err := snapshotRepo(reader, planFile)
+	after, err := snapshotRepo(reader, planFile, "plan")
 	require.NoError(t, err)
 
 	changed, _ := diffSnapshots(before, after)

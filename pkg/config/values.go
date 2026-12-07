@@ -18,7 +18,7 @@ type Values struct {
 	ClaudeCommand              string
 	ClaudeArgs                 string
 	PlanModel                  string // model for plan creation (falls back to TaskModel if empty)
-	DesignModel                string // model for design creation (falls back to PlanModel, then TaskModel)
+	DesignModel                string // model for design creation and review (falls back to PlanModel, then TaskModel)
 	TaskModel                  string // model for task execution (e.g., "fable", "opus", "sonnet", "haiku")
 	ReviewModel                string // model for review phases (falls back to TaskModel if empty)
 	ClaudeErrorPatterns        []string

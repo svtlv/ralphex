@@ -356,6 +356,23 @@ func TestDesignCreation_RestartWithPendingRevisionKeepsTimeout(t *testing.T) {
 	assertNewSession(t, (*calls)[1], idB, "design prompt"+designRevisionBlock(pending))
 }
 
+// a send-back is a new turn: a timeout of the turn before does not count against it.
+func TestDesignCreation_SendBackResetsTimeout(t *testing.T) {
+	w := newDesignWorld(t)
+	log := newMockLogger("")
+	sessions, calls := scriptedSessions(t, true, []string{idA, idB},
+		executor.Result{}, designOutput(invalidDesign), executor.Result{}, designOutput(validDesign))
+	phase := w.phase(t, sessions, log, planCollector(nil, planDraftReply{action: "accept"}))
+	phase.policy = newScriptedTestPolicy(log, ExecutionResult{TimedOut: true},
+		ExecutionResult{Result: designOutput(invalidDesign)}, ExecutionResult{TimedOut: true})
+	require.NoError(t, phase.Run(t.Context()))
+
+	require.Len(t, *calls, 4)
+	pending := &session.PlanRevision{Draft: invalidDesign, Problems: []string{designProblem}, SendBacks: 1}
+	assertDesignContinuation(t, (*calls)[2], "", pending)
+	assertDesignContinuation(t, (*calls)[3], "", pending)
+}
+
 func TestDesignCreation_RestartShowsOpenItemWithoutASession(t *testing.T) {
 	t.Run("question", func(t *testing.T) {
 		w := newDesignWorld(t)
@@ -558,6 +575,50 @@ func TestDesignCreation_Errors(t *testing.T) {
 		err := w.phase(t, sessions, newMockLogger(""), newPlanInputCollector(nil)).Run(ctx)
 		require.ErrorIs(t, err, context.Canceled)
 		assert.ErrorContains(t, err, "design creation")
+	})
+}
+
+// each session line of a design run says "design", and the record keeps the plan phase
+func TestDesignCreation_SessionLogLines(t *testing.T) {
+	restarts := []struct {
+		name   string
+		change func(w *designWorld)
+		want   string
+	}{
+		{name: "resume", change: func(*designWorld) {}, want: "resuming the interrupted design session of the previous run"},
+		{name: "description changed", change: func(w *designWorld) { w.description = "add a queue" },
+			want: "previous design session not resumed: design changed"},
+		{name: "branch changed", change: func(w *designWorld) { w.branch = "other-branch" },
+			want: "previous design session not resumed: branch changed"},
+	}
+	for _, tc := range restarts {
+		t.Run(tc.name, func(t *testing.T) {
+			w := newDesignWorld(t)
+			w.stopAfter(t, nil)
+			require.Equal(t, status.PhasePlan, w.record(t).Phase)
+			tc.change(w)
+
+			log := newMockLogger("")
+			sessions, _ := scriptedSessions(t, true, []string{idB}, designOutput(validDesign))
+			require.NoError(t, w.phase(t, sessions, log, planCollector(nil, planDraftReply{action: "accept"})).Run(t.Context()))
+
+			assertLine(t, log, tc.want)
+			assertNoLineWith(t, log, "plan session")
+		})
+	}
+
+	t.Run("reply to a session that no longer exists", func(t *testing.T) {
+		w := newDesignWorld(t)
+		log := newMockLogger("")
+		refused := executor.Result{Error: errors.New("exit status 1"), DiagnosticText: "No conversation found with session ID"}
+		sessions, _ := scriptedSessions(t, true, []string{idA, idB},
+			executor.Result{Output: planQuestionSignal}, refused, designOutput(validDesign))
+
+		require.NoError(t, w.phase(t, sessions, log, planCollector(nil, planDraftReply{action: "accept"})).Run(t.Context()))
+
+		assertLine(t, log, "continuing the design session")
+		assertLine(t, log, "previous design session no longer exists, starting a new session")
+		assertNoLineWith(t, log, "plan session")
 	})
 }
 

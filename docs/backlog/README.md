@@ -35,11 +35,6 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Copilot wrapper and the design prompt](20261207-copilot-wrapper-design-prompt.md).
   Decide whether Copilot must support the design step.
 
-## Features (`worth: yes`)
-
-- [Native design step for epics](no-native-design-step-for-epics.md).
-  Add a ralphex design step that writes an epic and splits it into story plans, as autopilot design does.
-
 ## Deferred (`worth: later`, not obsolete)
 
 - [Diagnostic aging](diagnostic-window-evicted-only-by-diagnostics.md)
@@ -57,6 +52,7 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Evaluation timeout runs codex again](20261206-external-eval-timeout-reruns-codex.md)
 - [Plan restart can select another plan](20261207-plan-restart-can-select-another-plan.md)
 - [Plan progress name collision](20261207-plan-progress-name-collision.md)
+- [Plan run and design run share a progress file](20261207-progress-name-of-plan-file-and-task.md)
 
 ## Existing plans
 

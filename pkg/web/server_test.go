@@ -403,6 +403,7 @@ Plan: docs/plans/test-plan.md
 Branch: feature-branch
 Mode: full
 Executor: codex
+Design model: gpt-5.5:xhigh
 Task model: gpt-5.5:high
 Review model: gpt-5.5:low
 Started: 2026-01-22 10:30:00
@@ -443,7 +444,7 @@ Started: 2026-01-22 10:30:00
 		assert.Equal(t, "docs/plans/test-plan.md", sessions[0].PlanPath)
 		assert.Equal(t, "feature-branch", sessions[0].Branch)
 		assert.Equal(t, "full", sessions[0].Mode)
-		assert.Equal(t, "codex · task gpt-5.5:high · review gpt-5.5:low", sessions[0].RunParams)
+		assert.Equal(t, "codex · design gpt-5.5:xhigh · task gpt-5.5:high · review gpt-5.5:low", sessions[0].RunParams)
 	})
 
 	t.Run("rejects non-GET methods", func(t *testing.T) {

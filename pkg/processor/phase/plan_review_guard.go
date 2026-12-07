@@ -41,6 +41,7 @@ type repoSnapshot struct {
 	planRel  string            // plan path relative to the repo root, slash separated (empty without repo)
 	plan     []byte            // plan file bytes
 	planMode os.FileMode       // plan file mode, kept for restore
+	word     string            // "plan" or "epic": the word for the file in errors
 }
 
 // snapshotRepo records the state the guard compares after a review.
@@ -48,11 +49,11 @@ type repoSnapshot struct {
 // can be read. each part is gathered independently, so a reviewer that deleted the plan file is still
 // checked for other edits. when either part is missing the matching error is returned together with the
 // partial snapshot, so the caller can downgrade the guard instead of failing the review.
-func snapshotRepo(reader RepoStateReader, planFile string) (repoSnapshot, error) {
-	snap := repoSnapshot{}
+func snapshotRepo(reader RepoStateReader, planFile, word string) (repoSnapshot, error) {
+	snap := repoSnapshot{word: word}
 	abs, err := filepath.Abs(planFile)
 	if err != nil {
-		return snap, fmt.Errorf("resolve plan path: %w", err)
+		return snap, fmt.Errorf("resolve %s path: %w", word, err)
 	}
 	snap.planAbs = abs
 	data, planErr := os.ReadFile(abs) //nolint:gosec // plan path comes from the user's own selection
@@ -66,7 +67,7 @@ func snapshotRepo(reader RepoStateReader, planFile string) (repoSnapshot, error)
 
 	repoErr := snap.readRepoState(reader)
 	if planErr != nil {
-		return snap, fmt.Errorf("read plan file: %w", planErr)
+		return snap, fmt.Errorf("read %s file: %w", word, planErr)
 	}
 	return snap, repoErr
 }
@@ -229,7 +230,7 @@ func restorePlan(snap repoSnapshot) error {
 		return errors.New("no plan path in snapshot")
 	}
 	if err := os.WriteFile(snap.planAbs, snap.plan, snap.planMode); err != nil {
-		return fmt.Errorf("restore plan file: %w", err)
+		return fmt.Errorf("restore %s file: %w", snap.word, err)
 	}
 	return nil
 }

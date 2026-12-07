@@ -2,8 +2,8 @@ package phase
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"os"
 	"strings"
 
 	"github.com/svtlv/ralphex/pkg/executor"
@@ -18,9 +18,10 @@ const (
 	maxFindingSelectionAttempts = 3
 )
 
-// stable prompt texts of the plan review questions (documented in README).
+// stable prompt texts of the plan and design review questions (documented in README).
 const (
 	planReviewerQuestion   = "Review the plan before implementation?"
+	designReviewerQuestion = "Review the design before planning?"
 	reviewerOptionExternal = "External reviewer"
 	reviewerOptionSame     = "Same agent"
 	reviewerOptionSkip     = "Skip review"
@@ -30,27 +31,30 @@ const (
 	findingsOptionNone = "None"
 )
 
-// PlanReviewRequest identifies the plan file to review and the task description used for revisions.
+// PlanReviewRequest identifies the file to review (a plan, or the epic of a design review) and the task
+// description used for revisions.
 type PlanReviewRequest struct {
 	PlanFile    string
 	Description string
 }
 
 // PlanReviewPhase runs the plan review loop: reviewer choice, read-only review with a repo guard,
-// findings selection and planner revision. it is shared by plan mode and the standalone plan-review mode.
+// findings selection and planner revision. it is shared by plan mode and the standalone plan-review mode,
+// and with the design kind it reviews an epic.
 type PlanReviewPhase struct {
+	kind        reviewKind
 	cfg         Config
 	log         PlanReviewLogger
 	planner     Executor
 	tools       externalTools
 	policy      Policy
-	prompts     PlanReviewPrompts
 	deps        *Deps
 	phaseHolder *status.PhaseHolder
 }
 
 // PlanReviewPhaseOpts contains dependencies for PlanReviewPhase.
 type PlanReviewPhaseOpts struct {
+	Kind        PlanKind // the zero value reviews a plan
 	Cfg         Config
 	Log         PlanReviewLogger
 	Planner     Executor
@@ -65,9 +69,10 @@ type PlanReviewPhaseOpts struct {
 // NewPlanReviewPhase creates a plan review phase engine.
 func NewPlanReviewPhase(opts PlanReviewPhaseOpts) *PlanReviewPhase {
 	return &PlanReviewPhase{
-		cfg: opts.Cfg, log: opts.Log, planner: opts.Planner,
+		kind: newReviewKind(opts.Kind, opts.Prompts),
+		cfg:  opts.Cfg, log: opts.Log, planner: opts.Planner,
 		tools:  externalTools{external: opts.External, custom: opts.Custom},
-		policy: opts.Policy, prompts: opts.Prompts, deps: opts.Deps, phaseHolder: opts.PhaseHolder,
+		policy: opts.Policy, deps: opts.Deps, phaseHolder: opts.PhaseHolder,
 	}
 }
 
@@ -79,23 +84,23 @@ const (
 	roundApplied                     // findings were applied by a revision session, review again
 )
 
-// Run reviews the plan until the user skips, the review finds no issues, no finding is applied,
+// Run reviews the file until the user skips, the review finds no issues, no finding is applied,
 // a warning path ends the review, or the round cap is reached.
 // a failed or timed-out review never fails the run: it logs a warning and returns nil.
 // only context cancellation, pattern errors (limit, quota) and input errors are returned.
 func (p *PlanReviewPhase) Run(ctx context.Context, req PlanReviewRequest) error {
 	if req.PlanFile == "" {
-		return errors.New("plan file required for plan review")
+		return fmt.Errorf("%s file required for %s review", p.kind.file, p.kind.noun)
 	}
 	if p.deps == nil || p.deps.InputCollector == nil {
-		return errors.New("input collector required for plan review")
+		return fmt.Errorf("input collector required for %s review", p.kind.noun)
 	}
 
 	p.setPhase()
 
 	for round := 1; round <= maxPlanReviewRounds; round++ {
 		if err := ctx.Err(); err != nil {
-			return fmt.Errorf("plan review: %w", err)
+			return fmt.Errorf("%s review: %w", p.kind.noun, err)
 		}
 
 		reviewer, err := p.askReviewer(ctx)
@@ -103,7 +108,7 @@ func (p *PlanReviewPhase) Run(ctx context.Context, req PlanReviewRequest) error 
 			return err
 		}
 		if reviewer == reviewerOptionSkip {
-			p.log.Print("plan review skipped")
+			p.log.Print("%s review skipped", p.kind.noun)
 			return nil
 		}
 
@@ -116,7 +121,7 @@ func (p *PlanReviewPhase) Run(ctx context.Context, req PlanReviewRequest) error 
 		}
 	}
 
-	p.log.Print("max plan review rounds (%d) reached, continuing...", maxPlanReviewRounds)
+	p.log.Print("max %s review rounds (%d) reached, continuing...", p.kind.noun, maxPlanReviewRounds)
 	return nil
 }
 
@@ -158,8 +163,8 @@ func (p *PlanReviewPhase) reviewerOptions() []string {
 
 func (p *PlanReviewPhase) askReviewer(ctx context.Context) (string, error) {
 	options := p.reviewerOptions()
-	p.log.LogQuestion(planReviewerQuestion, options)
-	answer, err := p.deps.InputCollector.AskQuestion(ctx, planReviewerQuestion, options)
+	p.log.LogQuestion(p.kind.question, options)
+	answer, err := p.deps.InputCollector.AskQuestion(ctx, p.kind.question, options)
 	if err != nil {
 		return "", fmt.Errorf("collect reviewer choice: %w", err)
 	}
@@ -171,7 +176,7 @@ func (p *PlanReviewPhase) askReviewer(ctx context.Context) (string, error) {
 		}
 	}
 	// a typed "Other" answer that matches no option is treated as skip, so a typo never starts a review
-	p.log.Print("warning: unknown reviewer choice %q, skipping plan review", answer)
+	p.log.Print("warning: unknown reviewer choice %q, skipping %s review", answer, p.kind.noun)
 	return reviewerOptionSkip, nil
 }
 
@@ -187,11 +192,11 @@ func (p *PlanReviewPhase) runRound(ctx context.Context, req PlanReviewRequest, r
 
 	findings, noIssues := parsePlanFindings(output)
 	if noIssues {
-		p.log.Print("plan review found no issues")
+		p.log.Print("%s review found no issues", p.kind.noun)
 		return roundStop, nil
 	}
 	if len(findings) == 0 {
-		p.log.Print("warning: plan review output has no findings in the expected format, skipping")
+		p.log.Print("warning: %s review output has no findings in the expected format, skipping", p.kind.noun)
 		p.logRawOutput(output)
 		return roundStop, nil
 	}
@@ -202,7 +207,7 @@ func (p *PlanReviewPhase) runRound(ctx context.Context, req PlanReviewRequest, r
 		return roundStop, err
 	}
 	if len(selected) == 0 {
-		p.log.Print("no findings selected, plan left unchanged")
+		p.log.Print("no findings selected, %s left unchanged", p.kind.file)
 		return roundStop, nil
 	}
 
@@ -216,22 +221,24 @@ func (p *PlanReviewPhase) runRound(ctx context.Context, req PlanReviewRequest, r
 // guardedReview runs the reviewer between two repo snapshots and returns its stdout.
 // ok is false when the review must end without findings (warning already logged).
 func (p *PlanReviewPhase) guardedReview(ctx context.Context, req PlanReviewRequest, reviewer string) (output string, ok bool, err error) {
-	before, snapErr := snapshotRepo(p.deps.RepoState, req.PlanFile)
+	before, snapErr := snapshotRepo(p.deps.RepoState, req.PlanFile, p.kind.file)
 	if snapErr != nil {
 		if before.plan == nil {
-			p.log.Print("warning: cannot read plan file for plan review: %v", snapErr)
+			p.log.Print("warning: cannot read %s file for %s review: %s",
+				p.kind.file, p.kind.noun, snapErr)
 			return "", false, nil
 		}
-		p.log.Print("warning: repo state unavailable, read-only guard checks the plan file only: %v", snapErr)
+		p.log.Print("warning: repo state unavailable, read-only guard checks the %s file only: %v", p.kind.file, snapErr)
 	}
 
-	execResult, name := p.runReviewer(ctx, reviewer, p.prompts.PlanReviewPrompt(req.PlanFile, req.Description))
+	execResult, name := p.runReviewer(ctx, reviewer, p.kind.reviewPrompt(req.PlanFile, req.Description))
 
 	// the guard check runs first: a reviewer that edited files and then failed still has to be reported
 	// and the plan file restored. a pattern error (limit, quota) is still returned after that.
-	after, afterErr := snapshotRepo(p.deps.RepoState, req.PlanFile)
+	after, afterErr := snapshotRepo(p.deps.RepoState, req.PlanFile, p.kind.file)
 	if afterErr != nil && before.hasRepo && !after.hasRepo {
-		p.log.Print("warning: repo state unreadable after plan review, read-only guard checks the plan file only: %v", afterErr)
+		p.log.Print("warning: repo state unreadable after %s review, read-only guard checks the %s file only: %v",
+			p.kind.noun, p.kind.file, afterErr)
 	}
 	tripped := p.guardTripped(before, after)
 
@@ -243,7 +250,7 @@ func (p *PlanReviewPhase) guardedReview(ctx context.Context, req PlanReviewReque
 		return "", false, nil
 	}
 	if strings.TrimSpace(execResult.Result.Output) == "" {
-		p.log.Print("warning: plan review returned no output, skipping")
+		p.log.Print("warning: %s review returned no output, skipping", p.kind.noun)
 		return "", false, nil
 	}
 	return execResult.Result.Output, true, nil
@@ -270,14 +277,15 @@ func (p *PlanReviewPhase) guardTripped(before, after repoSnapshot) bool {
 
 	if planEdited {
 		if err := restorePlan(before); err != nil {
-			p.log.Print("warning: plan review changed the plan file and it could not be restored: %v", err)
+			p.log.Print("warning: %s review changed the %s file and it could not be restored: %s",
+				p.kind.noun, p.kind.file, err)
 		} else {
-			p.log.Print("warning: plan review changed the plan file, restored it from the saved copy")
+			p.log.Print("warning: %s review changed the %s file, restored it from the saved copy", p.kind.noun, p.kind.file)
 		}
 		changed = withoutPlan(changed, before)
 	}
 	if len(changed) > 0 || headMoved {
-		msg := "warning: plan review is read-only but the repository changed during the review"
+		msg := fmt.Sprintf("warning: %s review is read-only but the repository changed during the review", p.kind.noun)
 		if len(changed) > 0 {
 			msg += ": " + strings.Join(changed, ", ")
 		}
@@ -287,7 +295,7 @@ func (p *PlanReviewPhase) guardTripped(before, after repoSnapshot) bool {
 		p.log.Print("%s", msg)
 		p.log.Print("note: ralphex does not revert these changes; check them with git status")
 	}
-	p.log.Print("warning: findings of this review round are discarded, plan review ends")
+	p.log.Print("warning: findings of this review round are discarded, %s review ends", p.kind.noun)
 	return true
 }
 
@@ -310,12 +318,12 @@ func (p *PlanReviewPhase) checkExecution(ctx context.Context, res ExecutionResul
 		return res.TimedOut, nil
 	}
 	if ctx.Err() != nil {
-		return true, fmt.Errorf("plan review: %w", ctx.Err())
+		return true, fmt.Errorf("%s review: %w", p.kind.noun, ctx.Err())
 	}
 	if patternErr := p.policy.HandlePatternMatchError(runErr, name); patternErr != nil {
 		return true, fmt.Errorf("%s pattern handling: %w", name, patternErr)
 	}
-	p.log.Print("warning: %s plan review failed: %v", name, runErr)
+	p.log.Print("warning: %s %s review failed: %v", name, p.kind.noun, runErr)
 	return true, nil
 }
 
@@ -363,10 +371,12 @@ func (p *PlanReviewPhase) askFindingSelection(ctx context.Context, n int) ([]int
 // revise runs the planner revision session for the chosen findings. it returns true when the planner
 // emitted PLAN_READY; any other end is logged as a warning.
 func (p *PlanReviewPhase) revise(ctx context.Context, req PlanReviewRequest, feedback string) (bool, error) {
-	p.log.Print("applying selected findings to the plan...")
+	p.log.Print("applying selected findings to the %s...", p.kind.file)
 	name := p.cfg.executorName()
-	prompt := p.prompts.PlanRevisionPrompt(req.PlanFile, req.Description, feedback)
+	prompt := p.kind.revisionPrompt(req.PlanFile, req.Description, feedback)
 	res := p.policy.Run(ctx, p.planner.Run, prompt, name)
+	// deferred: each end of the session can leave an edited file behind, a failed one too
+	defer p.warnFormatProblems(req.PlanFile)
 
 	failed, err := p.checkExecution(ctx, res, name)
 	if err != nil {
@@ -376,9 +386,25 @@ func (p *PlanReviewPhase) revise(ctx context.Context, req PlanReviewRequest, fee
 		return false, nil
 	}
 	if !IsPlanReady(res.Result.Signal) {
-		p.log.Print("warning: plan revision ended without PLAN_READY, plan review ends")
+		p.log.Print("warning: %s revision ended without PLAN_READY, %s review ends", p.kind.noun, p.kind.noun)
 		return false, nil
 	}
-	p.log.Print("plan revised")
+	p.log.Print("%s revised", p.kind.noun)
 	return true, nil
+}
+
+// warnFormatProblems checks a revised file that has a fixed format. a problem is only a warning:
+// it never blocks the file or ends the review.
+func (p *PlanReviewPhase) warnFormatProblems(file string) {
+	if p.kind.check == nil {
+		return
+	}
+	data, err := os.ReadFile(file) //nolint:gosec // the path comes from the user's own selection
+	if err != nil {
+		p.log.Print("warning: cannot read %s file for the format check: %v", p.kind.file, err)
+		return
+	}
+	for _, problem := range p.kind.check(string(data)) {
+		p.log.Print("warning: %s format: %s", p.kind.file, problem)
+	}
 }

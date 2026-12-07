@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -191,6 +193,7 @@ func TestDetermineMode(t *testing.T) {
 		{name: "plan_review_flag", opts: opts{PlanReview: true}, expected: processor.ModePlanReview},
 		{name: "plan_review_with_plan_file", opts: opts{PlanReview: true, PlanFile: "docs/plans/x.md"}, expected: processor.ModePlanReview},
 		{name: "design_flag", opts: opts{Design: "add exports"}, expected: processor.ModeDesign},
+		{name: "design_review_flag", opts: opts{DesignReview: true}, expected: processor.ModeDesignReview},
 	}
 
 	for _, tc := range tests {
@@ -215,6 +218,8 @@ func TestIsWatchOnlyMode(t *testing.T) {
 		{name: "serve_with_plan_file", opts: opts{Serve: true, Watch: []string{"/tmp"}, PlanFile: "plan.md"}, configWatchDirs: nil, expected: false},
 		{name: "serve_with_plan_description", opts: opts{Serve: true, Watch: []string{"/tmp"}, PlanDescription: "add feature"}, configWatchDirs: nil, expected: false},
 		{name: "serve_with_design", opts: opts{Serve: true, Watch: []string{"/tmp"}, Design: "add exports"}, configWatchDirs: nil, expected: false},
+		{name: "serve_with_plan_review", opts: opts{Serve: true, Watch: []string{"/tmp"}, PlanReview: true}, expected: false},
+		{name: "serve_with_design_review", opts: opts{Serve: true, Watch: []string{"/tmp"}, DesignReview: true}, expected: false},
 	}
 
 	for _, tc := range tests {
@@ -4337,6 +4342,26 @@ func TestContinueWithImplementation(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "create branch for plan")
 	})
+
+	t.Run("branch_mode_keeps_branch_override", func(t *testing.T) {
+		dir, planPath, gitSvc := setup(t)
+		require.NoError(t, gitSvc.EnsureLocalGitignore())
+		require.NoError(t, os.WriteFile(planPath, []byte("# Cont\n\n### Task 1: x\n- [ ] y\n"), 0o600))
+		runGit(t, dir, "commit", "-am", "add task")
+
+		// a canceled context stops the execution right after the git setup, before any model session
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := continueWithImplementation(ctx, opts{MaxIterations: 1, NoColor: true}, executePlanRequest{
+			GitSvc: gitSvc, Config: &config.Config{}, Colors: testColors(), DefaultBranch: "master",
+			BranchOverride: "story-x",
+		}, planPath)
+		require.ErrorIs(t, err, context.Canceled)
+
+		// a later "ralphex <plan> --branch=story-x" run must find the restart files of this run
+		assert.FileExists(t, filepath.Join(dir, ".ralphex", "progress", "progress-story-x.txt"))
+		assert.NoFileExists(t, filepath.Join(dir, ".ralphex", "progress", "progress-cont-plan.txt"))
+	})
 }
 
 func TestStoryFlags(t *testing.T) {
@@ -4602,9 +4627,11 @@ func TestContinueWithImplementation_EpicGoesWithStory(t *testing.T) {
 	tests := []struct {
 		name     string
 		worktree bool
+		override string // --branch value
 	}{
 		{name: "branch mode"},
 		{name: "worktree mode", worktree: true},
+		{name: "worktree mode with branch override", worktree: true, override: "story-x"},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -4613,6 +4640,8 @@ func TestContinueWithImplementation_EpicGoesWithStory(t *testing.T) {
 			fx.req.Config.WorktreeEnabled = tc.worktree
 			fx.req.WtCleanup = &worktreeCleanupFn{}
 			fx.req.EpicFile = fx.epicFile
+			fx.req.BranchOverride = tc.override
+			branch := cmp.Or(tc.override, "feature")
 			head := gitOut(t, fx.dir, "rev-parse", "master")
 
 			// a canceled context stops the execution right after the git setup, before any model session
@@ -4621,7 +4650,7 @@ func TestContinueWithImplementation_EpicGoesWithStory(t *testing.T) {
 			err := continueWithImplementation(ctx, opts{MaxIterations: 1, NoColor: true}, fx.req, fx.planFile)
 			require.ErrorIs(t, err, context.Canceled)
 
-			files := gitOut(t, fx.dir, "ls-tree", "-r", "--name-only", "feature")
+			files := gitOut(t, fx.dir, "ls-tree", "-r", "--name-only", branch)
 			assert.Contains(t, files, planPath)
 			assert.Contains(t, files, epicPath)
 			assert.Equal(t, head, gitOut(t, fx.dir, "rev-parse", "master"), "no commit on the default branch")
@@ -4651,7 +4680,7 @@ func TestRunStoryMode_UncommittedEpicMessages(t *testing.T) {
 		{
 			name: "default branch",
 			want: []string{epicLine, "git checkout -b created ", "git add -- " + files,
-				`git commit -m "add plan: created" -- ` + files, `ralphex "` + newPlan + `"`},
+				`git commit -m "add plan: created" -- ` + files, "  " + programName(os.Args[0]) + ` "` + newPlan + `"`},
 		},
 		{
 			name: "branch override", branch: "story-x",
@@ -4668,13 +4697,13 @@ func TestRunStoryMode_UncommittedEpicMessages(t *testing.T) {
 		},
 		{
 			name: "worktree mode", worktree: true,
-			want: []string{`a later "ralphex --worktree ` + newPlan + `" run does not take it`,
+			want: []string{`a later "` + programName(os.Args[0]) + ` --worktree ` + newPlan + `" run does not take it`,
 				"commit the epic on the story branch created by hand"},
 			notWant: []string{"git add", "git commit", "git checkout"},
 		},
 		{
 			name: "worktree mode with branch override", worktree: true, branch: "story-x",
-			want: []string{`"ralphex --worktree --branch=story-x ` + newPlan + `"`, "story branch story-x by hand"},
+			want: []string{`"` + programName(os.Args[0]) + ` --worktree --branch=story-x ` + newPlan + `"`, "story branch story-x by hand"},
 		},
 		{
 			name: "committed epic", committed: true,
@@ -4745,7 +4774,8 @@ func TestDesignFlags(t *testing.T) {
 	}
 
 	t.Run("only document modes have their own flow", func(t *testing.T) {
-		for _, mode := range []processor.Mode{processor.ModePlan, processor.ModePlanReview, processor.ModeDesign} {
+		for _, mode := range []processor.Mode{processor.ModePlan, processor.ModePlanReview, processor.ModeDesign,
+			processor.ModeDesignReview} {
 			assert.NotNil(t, documentModeRunner(opts{}, mode), mode)
 		}
 		for _, mode := range []processor.Mode{processor.ModeFull, processor.ModeReview, processor.ModeCodexOnly, processor.ModeTasksOnly} {
@@ -4783,9 +4813,11 @@ func TestResolveDesignSpec(t *testing.T) {
 			assert.Equal(t, tc.want, resolveDesignSpec(tc.o, &tc.cfg))
 			assert.Equal(t, resolvePlanSpec(tc.o, &tc.cfg), creationSpec(tc.o, &tc.cfg, processor.ModePlan),
 				"plan creation ignores the design model")
-			base := planProcessorConfig(tc.o, executePlanRequest{Config: &tc.cfg}, processor.Config{Mode: processor.ModeDesign})
-			assert.Equal(t, tc.want, base.TaskModel)
-			assert.Equal(t, progress.RunParams{DesignModel: tc.want}, runHeaderParams(tc.o, &tc.cfg, processor.ModeDesign))
+			for _, mode := range []processor.Mode{processor.ModeDesign, processor.ModeDesignReview} {
+				base := planProcessorConfig(tc.o, executePlanRequest{Config: &tc.cfg}, processor.Config{Mode: mode})
+				assert.Equal(t, tc.want, base.TaskModel, mode)
+				assert.Equal(t, progress.RunParams{DesignModel: tc.want}, runHeaderParams(tc.o, &tc.cfg, mode), mode)
+			}
 		})
 	}
 }
@@ -4848,7 +4880,7 @@ func TestProgramName(t *testing.T) {
 
 // designFixture is a repo with a fake claude for a design run. the first design session asks a
 // question and every later one presents the draft. a session that plans a story writes a plan file
-// and reports PLAN_READY.
+// and reports PLAN_READY, and a session that revises the epic reports PLAN_READY.
 type designFixture struct {
 	planModeFixture
 	command  string // path of the fake claude
@@ -4889,6 +4921,7 @@ func setupDesignFixture(t *testing.T, edit func(string) string) designFixture {
 	writeExecutable(t, fx.command, "#!/bin/sh\nprompt=$(cat)\necho \"$@\" >> '"+fx.argsFile+"'\n"+
 		"case \"$prompt\" in\n"+
 		"*'one story of the epic'*) printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'; cat '"+ready+"' ;;\n"+
+		"*'Revise an existing epic'*) cat '"+ready+"' ;;\n"+
 		"*) if [ $(wc -l < '"+fx.argsFile+"') -eq 1 ]; then cat '"+question+"'; else cat '"+draftEvent+"'; fi ;;\n"+
 		"esac\n")
 	fx.req.Config.ClaudeCommand = fx.command
@@ -4932,9 +4965,12 @@ func (fx designFixture) run(ctx context.Context, t *testing.T) (out string, err 
 	return out, err
 }
 
+// designReviewQuestion is the reviewer question of a design review, a text that drivers read.
+const designReviewQuestion = "Review the design before planning?"
+
 // stubDesignCollector answers the questions of a design run and of the story that it starts. it takes
-// the first option, takes action on each draft, skips the plan review and gets the reply to the start
-// question from start. it returns the asked questions.
+// the first option, takes action on each draft, skips the design and plan reviews and gets the reply to
+// the start question from start. it returns the asked questions.
 func stubDesignCollector(t *testing.T, action string, start func() (string, error)) *[]string {
 	t.Helper()
 	orig := newInputCollector
@@ -4949,7 +4985,7 @@ func stubDesignCollector(t *testing.T, action string, start func() (string, erro
 				case startStoryQuestion:
 					assert.Equal(t, []string{"Start now", "Stop here"}, options)
 					return start()
-				case "Review the plan before implementation?":
+				case designReviewQuestion, "Review the plan before implementation?":
 					return "Skip review", nil
 				}
 				return options[0], nil
@@ -5025,7 +5061,7 @@ func TestRunDesignMode_StartQuestion(t *testing.T) {
 			if tc.wantStory == "" {
 				assert.Len(t, calls, 2)
 				assert.Empty(t, storyLogs)
-				assert.Equal(t, []string{"Which format?", startStoryQuestion}, *asked)
+				assert.Equal(t, []string{"Which format?", designReviewQuestion, startStoryQuestion}, *asked)
 				assert.Contains(t, out, "the story run commits it with the plan on the story branch")
 				return
 			}
@@ -5107,7 +5143,8 @@ func TestRunDesignMode_AcceptedDraftWithProblems(t *testing.T) {
 	assert.Contains(t, out, "the epic has problems, fix them first, because no story of it can start:\n- ")
 	assert.Contains(t, out, "Non-goals")
 	assert.NotContains(t, out, "start a story:")
-	assert.Equal(t, []string{"Which format?"}, *asked, "no story can start from an epic with problems")
+	assert.Equal(t, []string{"Which format?", designReviewQuestion}, *asked,
+		"no story can start from an epic with problems")
 	assert.Len(t, fx.calls(t), 4, "a question, two drafts that go back and the draft that the user sees")
 }
 
@@ -5144,7 +5181,7 @@ func TestRunDesignMode_InterruptedStartQuestion(t *testing.T) {
 			out, err := fx.run(t.Context(), t)
 			require.NoError(t, err)
 
-			assert.Equal(t, []string{startStoryQuestion}, *asked, "the restart asks again")
+			assert.Equal(t, []string{designReviewQuestion, startStoryQuestion}, *asked, "the restart asks again")
 			assert.Contains(t, out, "start a story: ")
 			assert.Len(t, fx.calls(t), 2, "the restart starts no session")
 			assert.Len(t, fx.files(t, "docs/designs", "*.md"), 1)
@@ -5152,6 +5189,117 @@ func TestRunDesignMode_InterruptedStartQuestion(t *testing.T) {
 			assert.Contains(t, fx.designLog(t), "Completed:")
 		})
 	}
+}
+
+// a design run that stops at the reviewer question keeps the written epic. the next run goes to the
+// review with no design session.
+func TestRunDesignMode_RestartGoesToReview(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupDesignFixture(t, nil)
+	orig := newInputCollector
+	t.Cleanup(func() { newInputCollector = orig })
+	newInputCollector = func(bool) processor.InputCollector {
+		return &mocks.InputCollectorMock{
+			AskQuestionFunc: func(_ context.Context, question string, options []string) (string, error) {
+				if question == designReviewQuestion {
+					return "", input.ErrSelectionCanceled
+				}
+				return options[0], nil
+			},
+			AskDraftReviewFunc: func(context.Context, string, string, string) (string, string, error) {
+				return "accept", "", nil
+			},
+		}
+	}
+
+	out, err := fx.run(t.Context(), t)
+	require.ErrorIs(t, err, input.ErrSelectionCanceled)
+	assert.NotContains(t, out, "design creation completed in ")
+	assert.Contains(t, fx.designLog(t), "Failed:")
+	require.Len(t, fx.calls(t), 2)
+
+	asked := stubDesignCollector(t, "accept", func() (string, error) { return "Stop here", nil })
+	out, err = fx.run(t.Context(), t)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{designReviewQuestion, startStoryQuestion}, *asked)
+	assert.Len(t, fx.calls(t), 2, "the restart starts no design session")
+	assert.Len(t, fx.files(t, "docs/designs", "*.md"), 1)
+	assert.Contains(t, out, "start a story: ")
+	assert.Contains(t, fx.designLog(t), "epic already written by the previous run")
+	assert.Contains(t, fx.designLog(t), "Completed:")
+}
+
+// drivers such as autopilot read these texts, so a design run with one review round pins them.
+func TestRunDesignMode_ContractTexts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupDesignFixture(t, nil)
+	reviewer := filepath.Join(t.TempDir(), "fake-codex")
+	writeExecutable(t, reviewer, "#!/bin/sh\necho 'MAJOR: Story 1 - the export has no size limit'\n")
+	fx.req.Config.CodexEnabled = true
+	fx.req.Config.CodexCommand = reviewer
+
+	type question struct {
+		text    string
+		options []string
+	}
+	var asked []question
+	var drafts [][2]string // title and question of each draft
+	reviews := 0
+	orig := newInputCollector
+	t.Cleanup(func() { newInputCollector = orig })
+	newInputCollector = func(bool) processor.InputCollector {
+		return &mocks.InputCollectorMock{
+			AskQuestionFunc: func(_ context.Context, text string, options []string) (string, error) {
+				asked = append(asked, question{text: text, options: options})
+				switch text {
+				case designReviewQuestion:
+					reviews++
+					if reviews == 1 {
+						return "External reviewer", nil
+					}
+					return "Skip review", nil
+				case startStoryQuestion:
+					return "Stop here", nil
+				}
+				return options[0], nil
+			},
+			AskDraftReviewFunc: func(_ context.Context, title, text, _ string) (string, string, error) {
+				drafts = append(drafts, [2]string{title, text})
+				return "accept", "", nil
+			},
+		}
+	}
+
+	out, err := fx.run(t.Context(), t)
+	require.NoError(t, err)
+
+	review := question{text: "Review the design before planning?",
+		options: []string{"External reviewer", "Same agent", "Skip review"}}
+	assert.Equal(t, [][2]string{{"Design Draft", "Review the design draft"}}, drafts)
+	assert.Equal(t, []question{
+		{text: "Which format?", options: []string{"CSV", "JSON"}},
+		review,
+		{text: "Which findings should be applied?", options: []string{"All findings", "None"}},
+		review,
+		{text: "Start the first story now?", options: []string{"Start now", "Stop here"}},
+	}, asked)
+
+	epics := fx.files(t, "docs/designs", "*-export-reports.md")
+	require.Len(t, epics, 1)
+	epicName := "docs/designs/" + epics[0]
+	assert.Regexp(t, `\ndesign creation completed in [^\n]+, created `+regexp.QuoteMeta(epicName)+`\n`, out)
+	assert.Contains(t, out, "start a story: "+programName(os.Args[0])+" --story=1 "+epicName+"\n")
+	log := fx.designLog(t)
+	assert.Contains(t, log, "plan review round 1")
+	assert.Contains(t, log, "plan review findings:")
+	assert.Contains(t, log, "1. MAJOR: Story 1 - the export has no size limit")
+	assert.Contains(t, log, "design revised")
+	assert.Len(t, fx.calls(t), 3, "a question, a draft and the revision")
 }
 
 func TestRunDesignMode_RejectedDraft(t *testing.T) {
@@ -5237,4 +5385,558 @@ func writeFakeCodexDesigner(t *testing.T, fx designFixture) string {
 	fake := filepath.Join(dir, "fake-codex")
 	writeExecutable(t, fake, "#!/bin/sh\ncat > /dev/null\necho \"$@\" >> '"+fx.argsFile+"'\ncat '"+draft+"'\n")
 	return fake
+}
+
+func TestDesignReviewFlags(t *testing.T) {
+	o := parseTestOpts(t, "--design-review", "docs/designs/e.md")
+	assert.True(t, o.DesignReview)
+	assert.Equal(t, "docs/designs/e.md", o.PlanFile)
+	require.NoError(t, validateFlags(o))
+	require.NoError(t, validateFlags(parseTestOpts(t, "--design-review")))
+	assert.Equal(t, processor.ModeDesignReview, determineMode(o))
+	assert.False(t, isResetOnly(opts{Reset: true, DesignReview: true}))
+
+	tests := []struct {
+		flag, wantErr string
+	}{
+		{flag: "--design=x", wantErr: "--design-review flag conflicts with --design;"},
+		{flag: "--design=", wantErr: "--design-review flag conflicts with --design;"},
+		{flag: "--plan=y", wantErr: "--design-review flag conflicts with --plan;"},
+		{flag: "--story=2", wantErr: "--design-review flag conflicts with --story;"},
+		{flag: "--story=", wantErr: "--design-review flag conflicts with --story;"},
+		{flag: "--plan-review", wantErr: "--design-review flag conflicts with --plan-review;"},
+		{flag: "--review", wantErr: "--design-review flag conflicts with --review;"},
+		{flag: "--external-only", wantErr: "--design-review flag conflicts with --external-only;"},
+		{flag: "--codex-only", wantErr: "--design-review flag conflicts with --codex-only;"},
+		{flag: "--tasks-only", wantErr: "--design-review flag conflicts with --tasks-only;"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.flag, func(t *testing.T) {
+			require.ErrorContains(t, validateFlags(parseTestOpts(t, "--design-review", tc.flag)), tc.wantErr)
+		})
+	}
+}
+
+// designReviewFixture is a repo with an existing epic and a fake claude for --design-review. the fake
+// reports one finding for a review, changes the epic for a revision and writes a plan for a story.
+type designReviewFixture struct {
+	designFixture
+	epicFile string // absolute path of the epic in docs/designs
+}
+
+func setupDesignReviewFixture(t *testing.T) designReviewFixture {
+	t.Helper()
+	fx := designReviewFixture{designFixture: setupDesignFixture(t, nil)}
+	fx.req.Mode = processor.ModeDesignReview
+	fx.epicFile = filepath.Join(fx.req.GitSvc.Root(), "docs", "designs", "20260101-export.md")
+	require.NoError(t, os.MkdirAll(filepath.Dir(fx.epicFile), 0o750))
+	require.NoError(t, os.WriteFile(fx.epicFile, []byte(fx.epicText), 0o600))
+
+	dir := t.TempDir()
+	event := func(name, text string) string {
+		data, err := json.Marshal(map[string]any{"type": "assistant",
+			"message": map[string]any{"content": []map[string]string{{"type": "text", "text": text}}}})
+		require.NoError(t, err)
+		file := filepath.Join(dir, name)
+		require.NoError(t, os.WriteFile(file, append(data, '\n'), 0o600))
+		return file
+	}
+	findings := event("findings.json", "MAJOR: Story 1 - the export has no size limit")
+	ready := event("ready.json", "<<<RALPHEX:PLAN_READY>>>")
+	newPlan := filepath.Join(fx.dir, "docs", "plans", "created.md")
+	writeExecutable(t, fx.command, "#!/bin/sh\nprompt=$(cat)\necho \"$@\" >> '"+fx.argsFile+"'\n"+
+		"case \"$prompt\" in\n"+
+		"*'one story of the epic'*) printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'; cat '"+ready+"' ;;\n"+
+		"*'Revise an existing epic'*) printf '\\nrevised by the review\\n' >> '"+fx.epicFile+"'; cat '"+ready+"' ;;\n"+
+		"*) cat '"+findings+"' ;;\n"+
+		"esac\n")
+	return fx
+}
+
+// review runs --design-review with the epic argument file.
+func (fx designReviewFixture) review(ctx context.Context, t *testing.T, file string) (out string, err error) {
+	t.Helper()
+	out = captureStdout(t, func() {
+		err = runDesignReviewMode(ctx, opts{DesignReview: true, PlanFile: file, NoColor: true, MaxIterations: 10},
+			fx.req, plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+	})
+	return out, err
+}
+
+// reviewLog returns the progress log of a design review of the epic of the fixture.
+func (fx designReviewFixture) reviewLog(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(fx.dir, ".ralphex", "progress", "progress-20260101-export-design-review.txt"))
+	require.NoError(t, err)
+	return string(data)
+}
+
+// stubDesignReviewCollector answers the first design review question with reviewer and later ones with
+// Skip review, applies all findings, skips the plan review and gets the reply to the start question from
+// start. it returns the asked questions.
+func stubDesignReviewCollector(t *testing.T, reviewer string, start func() (string, error)) *[]string {
+	t.Helper()
+	orig := newInputCollector
+	t.Cleanup(func() { newInputCollector = orig })
+
+	asked := &[]string{}
+	reviews := 0
+	newInputCollector = func(bool) processor.InputCollector {
+		return &mocks.InputCollectorMock{
+			AskQuestionFunc: func(_ context.Context, question string, _ []string) (string, error) {
+				*asked = append(*asked, question)
+				switch question {
+				case designReviewQuestion:
+					reviews++
+					if reviews == 1 {
+						return reviewer, nil
+					}
+					return "Skip review", nil
+				case startStoryQuestion:
+					return start()
+				case "Review the plan before implementation?":
+					return "Skip review", nil
+				}
+				return "All findings", nil
+			},
+		}
+	}
+	return asked
+}
+
+func stopHere() (string, error) { return "Stop here", nil }
+
+func TestRunDesignReviewMode_Revision(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupDesignReviewFixture(t)
+	asked := stubDesignReviewCollector(t, "Same agent", stopHere)
+	head := gitOut(t, fx.dir, "rev-parse", "HEAD")
+
+	out, err := fx.review(t.Context(), t, "") // the only epic of docs/designs is selected
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{designReviewQuestion, "Which findings should be applied?", designReviewQuestion,
+		startStoryQuestion}, *asked)
+	assert.Contains(t, out, "starting design review\nepic: docs/designs/20260101-export.md\nbranch: master\n")
+	assert.Regexp(t, `\ndesign review completed in [^\n]+\n`, out)
+	assert.Contains(t, out, "start a story: "+programName(os.Args[0])+" --story=1 docs/designs/20260101-export.md\n")
+	assert.Contains(t, out, "the story run commits it with the plan on the story branch")
+	assert.NotContains(t, out, "design creation completed")
+
+	epic, err := os.ReadFile(fx.epicFile)
+	require.NoError(t, err)
+	assert.Contains(t, string(epic), "revised by the review")
+	log := fx.reviewLog(t)
+	for _, want := range []string{"Mode: design-review", "plan review round 1", "plan review findings:",
+		"design revised", "Completed:"} {
+		assert.Contains(t, log, want)
+	}
+	assert.Len(t, fx.calls(t), 2, "the review and the revision")
+	assert.Empty(t, fx.files(t, ".ralphex/progress", "*.json"), "a design review keeps no restart state")
+	assert.Equal(t, head, gitOut(t, fx.dir, "rev-parse", "HEAD"), "a design review makes no commit")
+}
+
+func TestRunDesignReviewMode_StartQuestion(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	tests := []struct {
+		answer    string
+		wantStory string // id of the planned story; empty stops
+	}{
+		{answer: "Start now", wantStory: "1"},
+		{answer: "Stop here"},
+		{answer: "2", wantStory: "2"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.answer, func(t *testing.T) {
+			fx := setupDesignReviewFixture(t)
+			stubDesignReviewCollector(t, "Skip review", func() (string, error) { return tc.answer, nil })
+			impl := stubImplementationRequest(t)
+
+			_, err := fx.review(t.Context(), t, fx.epicFile)
+			require.NoError(t, err)
+			assert.Contains(t, fx.reviewLog(t), "Completed:")
+
+			storyLogs := fx.files(t, ".ralphex/progress", "progress-story-*.txt")
+			if tc.wantStory == "" {
+				assert.Empty(t, storyLogs)
+				assert.Empty(t, impl.PlanFile)
+				assert.NoFileExists(t, fx.argsFile, "a skipped review starts no session")
+				return
+			}
+			assert.Equal(t, []string{"progress-story-20260101-export-" + tc.wantStory + ".txt"}, storyLogs)
+			assert.Equal(t, fx.epicFile, impl.EpicFile)
+			assert.Equal(t, "created.md", filepath.Base(impl.PlanFile))
+		})
+	}
+}
+
+func TestRunDesignReviewMode_EpicWithProblems(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupDesignReviewFixture(t)
+	broken := strings.Replace(fx.epicText, "## Non-goals", "## Other", 1)
+	require.NoError(t, os.WriteFile(fx.epicFile, []byte(broken), 0o600))
+	asked := stubDesignReviewCollector(t, "Skip review", stopHere)
+
+	out, err := fx.review(t.Context(), t, fx.epicFile)
+	require.NoError(t, err)
+
+	assert.Contains(t, out, "the epic has problems, fix them first, because no story of it can start:\n- ")
+	assert.Contains(t, out, "Non-goals")
+	assert.NotContains(t, out, "start a story:")
+	assert.Equal(t, []string{designReviewQuestion}, *asked)
+	assert.Contains(t, fx.reviewLog(t), "Completed:")
+}
+
+func TestRunDesignReviewMode_EpicPathInCommand(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	tests := []struct {
+		name    string
+		file    string
+		outside bool
+		want    func(root, epicFile string) string
+	}{
+		{name: "inside with a space", file: "my export.md",
+			want: func(string, string) string { return `"docs/designs/my export.md"` }},
+		{name: "outside", file: "outside.md", outside: true,
+			want: func(_, epicFile string) string { return epicFile }},
+		{name: "outside with a space", file: "my epic.md", outside: true,
+			want: func(_, epicFile string) string { return `"` + epicFile + `"` }},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupDesignReviewFixture(t)
+			epicFile := filepath.Join(filepath.Dir(fx.epicFile), tc.file)
+			if tc.outside {
+				epicFile = filepath.Join(t.TempDir(), tc.file)
+			}
+			require.NoError(t, os.WriteFile(epicFile, []byte(fx.epicText), 0o600))
+			stubDesignReviewCollector(t, "Skip review", stopHere)
+
+			out, err := fx.review(t.Context(), t, epicFile)
+			require.NoError(t, err)
+
+			assert.Contains(t, out, "start a story: "+programName(os.Args[0])+" --story=1 "+
+				tc.want(fx.req.GitSvc.Root(), epicFile)+"\n")
+			assert.NotContains(t, out, "check epic status", "git gets no path outside the repository")
+			assert.Equal(t, !tc.outside, strings.Contains(out, "the epic is not committed"))
+		})
+	}
+}
+
+func TestRunDesignReviewMode_Interrupted(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	tests := []struct {
+		name     string
+		question string // the question that is interrupted
+		cancel   bool   // cancel the context instead of the selection
+		wantErr  error
+	}{
+		{name: "reviewer question", question: designReviewQuestion, wantErr: input.ErrSelectionCanceled},
+		{name: "start question", question: startStoryQuestion, wantErr: input.ErrSelectionCanceled},
+		{name: "context at the start question", question: startStoryQuestion, cancel: true, wantErr: context.Canceled},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupDesignReviewFixture(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			orig := newInputCollector
+			t.Cleanup(func() { newInputCollector = orig })
+			newInputCollector = func(bool) processor.InputCollector {
+				return &mocks.InputCollectorMock{
+					AskQuestionFunc: func(_ context.Context, question string, _ []string) (string, error) {
+						if question != tc.question {
+							return "Skip review", nil
+						}
+						if tc.cancel {
+							cancel()
+							return "", nil
+						}
+						return "", input.ErrSelectionCanceled
+					},
+				}
+			}
+
+			_, err := fx.review(ctx, t, fx.epicFile)
+			require.ErrorIs(t, err, tc.wantErr)
+			assert.Contains(t, fx.reviewLog(t), "Failed:")
+			assert.Empty(t, fx.files(t, ".ralphex/progress", "progress-story-*.txt"))
+		})
+	}
+}
+
+func TestRunDesignReviewMode_MissingEpic(t *testing.T) {
+	fx := setupPlanModeFixture(t)
+
+	err := runDesignReviewMode(t.Context(), opts{DesignReview: true, PlanFile: "docs/designs/none.md", NoColor: true},
+		fx.req, plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+
+	require.ErrorContains(t, err, "select epic: epic file not found: docs/designs/none.md")
+	assert.NoDirExists(t, filepath.Join(fx.dir, ".ralphex", "progress"))
+}
+
+// the model and effort of the review and revision sessions follow design_model, plan_model, task_model
+func TestRunRoutesDesignReviewMode(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	claudeModels := "design_model = haiku:low\nplan_model = opus:high\ntask_model = sonnet:medium\n"
+	codexModels := "design_model = gpt-design:low\nplan_model = gpt-plan:xhigh\ntask_model = gpt-task:medium\n"
+	tests := []struct {
+		name   string
+		codex  bool
+		config string // model options of the config file
+		flag   string // --design-model value
+		spec   string // spec of the banner and the progress header
+		want   []string
+	}{
+		{name: "claude design flag", config: claudeModels, flag: "fable:max", spec: "fable:max",
+			want: []string{"--model fable", "--effort max"}},
+		{name: "claude design_model", config: claudeModels, spec: "haiku:low",
+			want: []string{"--model haiku", "--effort low"}},
+		{name: "claude plan_model", config: "plan_model = opus:high\ntask_model = sonnet:medium\n", spec: "opus:high",
+			want: []string{"--model opus", "--effort high"}},
+		{name: "claude task_model", config: "task_model = sonnet:medium\n", spec: "sonnet:medium",
+			want: []string{"--model sonnet", "--effort medium"}},
+		{name: "codex design_model", codex: true, config: codexModels, spec: "gpt-design:low",
+			want: []string{`model="gpt-design"`, "model_reasoning_effort=low"}},
+		{name: "codex plan_model", codex: true, config: "plan_model = gpt-plan:xhigh\ntask_model = gpt-task:medium\n",
+			spec: "gpt-plan:xhigh", want: []string{`model="gpt-plan"`, "model_reasoning_effort=xhigh"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupDesignReviewFixture(t)
+			stubDesignReviewCollector(t, "Same agent", stopHere)
+			cfgText := "claude_command = " + fx.command + "\niteration_delay_ms = 1\n" + tc.config
+			if tc.codex {
+				fake := filepath.Join(t.TempDir(), "fake-codex")
+				writeExecutable(t, fake, "#!/bin/sh\nprompt=$(cat)\necho \"$@\" >> '"+fx.argsFile+"'\n"+
+					"case \"$prompt\" in\n"+
+					"*'Revise an existing epic'*) echo '<<<RALPHEX:PLAN_READY>>>' ;;\n"+
+					"*) echo 'MAJOR: Story 1 - the export has no size limit' ;;\n"+
+					"esac\n")
+				cfgText += "executor = codex\ncodex_command = " + fake +
+					"\ncodex_model = gpt-default\ncodex_reasoning_effort = high\n"
+			}
+			configDir := t.TempDir()
+			require.NoError(t, os.WriteFile(filepath.Join(configDir, "config"), []byte(cfgText), 0o600))
+
+			var err error
+			out := captureStdout(t, func() {
+				err = run(t.Context(), opts{DesignReview: true, DesignModel: tc.flag, NoColor: true,
+					ConfigDir: configDir, MaxIterations: 10})
+			})
+			require.NoError(t, err)
+
+			assert.Contains(t, out, "starting design review")
+			assert.Contains(t, out, "design model: "+tc.spec+"\n")
+			assert.Contains(t, fx.reviewLog(t), "Design model: "+tc.spec+"\n")
+			calls := fx.calls(t)
+			require.Len(t, calls, 2, "the review and the revision")
+			for _, call := range calls {
+				for _, want := range tc.want {
+					assert.Contains(t, call, want)
+				}
+			}
+		})
+	}
+}
+
+// a stopped --story run continues when the same command runs again: an interrupted planner session is
+// resumed, and a plan that is already written goes to the review with no planner session.
+func TestRunStoryMode_Restart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	const readyEvent = `{"type":"assistant","message":{"content":` +
+		`[{"type":"text","text":"<<<RALPHEX:PLAN_READY>>>"}]}}`
+	tests := []struct {
+		name         string
+		diesAtReview bool     // the first run ends at the review question, after PLAN_READY
+		wantSessions []string // session flags of the planner calls of both runs
+		wantLog      string
+	}{
+		{name: "died in the planner session", wantSessions: []string{"--session-id", "--resume"},
+			wantLog: "resuming the interrupted plan session of the previous run"},
+		{name: "died at the review question", diesAtReview: true, wantSessions: []string{"--session-id"},
+			wantLog: "plan already written by the previous run"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupStoryFixture(t)
+			newPlan := filepath.Join(fx.dir, "docs", "plans", "created.md")
+			flagsFile := filepath.Join(t.TempDir(), "session-flags")
+			died := filepath.Join(t.TempDir(), "died")
+			die := "if [ ! -f '" + died + "' ]; then touch '" + died + "'; exit 1; fi\n"
+			if tc.diesAtReview {
+				die = ""
+			}
+			// the fake is named claude, so the executor can resume
+			fakeClaude := filepath.Join(t.TempDir(), "claude")
+			writeExecutable(t, fakeClaude, "#!/bin/sh\ncat > /dev/null\n"+
+				"while [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) echo \"$1 $2\" >> '"+flagsFile+"';; esac; shift; done\n"+
+				die+"printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'\necho '"+readyEvent+"'\n")
+			fx.req.Config.ClaudeCommand = fakeClaude
+
+			origCollector := newInputCollector
+			t.Cleanup(func() { newInputCollector = origCollector })
+			interrupt := tc.diesAtReview
+			newInputCollector = func(bool) processor.InputCollector {
+				return &mocks.InputCollectorMock{
+					AskQuestionFunc: func(context.Context, string, []string) (string, error) {
+						if interrupt {
+							interrupt = false
+							return "", input.ErrSelectionCanceled
+						}
+						return "Skip review", nil
+					},
+				}
+			}
+			impl := stubImplementationRequest(t)
+			o := opts{Story: "2", NoColor: true, MaxIterations: 2}
+			selector := plan.NewSelector(fx.req.Config.PlansDir, testColors())
+
+			require.Error(t, runStoryMode(t.Context(), o, fx.req, selector))
+			require.Empty(t, impl.PlanFile)
+			require.NoError(t, runStoryMode(t.Context(), o, fx.req, selector))
+
+			assert.Equal(t, "created.md", filepath.Base(impl.PlanFile))
+			assert.Equal(t, fx.epicFile, impl.EpicFile, "the restart keeps the epic with the story")
+			data, err := os.ReadFile(flagsFile) //nolint:gosec // test reads its own temp file
+			require.NoError(t, err)
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			require.Len(t, lines, len(tc.wantSessions))
+			_, id, found := strings.Cut(lines[0], " ")
+			require.True(t, found, lines[0])
+			for i, flag := range tc.wantSessions {
+				assert.Equal(t, flag+" "+id, lines[i])
+			}
+			log, err := os.ReadFile(filepath.Join(fx.dir, ".ralphex", "progress", "progress-story-20260101-export-2.txt"))
+			require.NoError(t, err)
+			assert.Contains(t, string(log), tc.wantLog)
+			assert.Contains(t, string(log), "Completed:")
+		})
+	}
+}
+
+// a standalone review keeps no restart state, so the same command works again after a failed or an
+// interrupted run: it asks for the reviewer, applies the findings and completes the kept log.
+func TestRunReviewModes_SecondRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	const findingsQuestion = "Which findings should be applied?"
+	modes := []struct {
+		name     string
+		question string // reviewer question
+		file     string // reviewed file, relative to the repository root
+		log      string // progress file name
+		run      func(context.Context, opts, executePlanRequest, *plan.Selector) error
+	}{
+		{name: "plan review", question: "Review the plan before implementation?", file: "docs/plans/feature.md",
+			log: "progress-feature-plan-review.txt", run: runPlanReviewMode},
+		{name: "design review", question: designReviewQuestion, file: "docs/designs/20260101-export.md",
+			log: "progress-20260101-export-design-review.txt", run: runDesignReviewMode},
+	}
+	failures := []struct {
+		name      string
+		interrupt string // question that is interrupted in the first run; "reviewer" means the reviewer question
+		limit     bool   // the first reviewer session hits a rate limit
+		wantErr   string
+	}{
+		{name: "interrupted reviewer question", interrupt: "reviewer", wantErr: "selection canceled"},
+		{name: "interrupted findings question", interrupt: findingsQuestion, wantErr: "selection canceled"},
+		{name: "rate limit in the review", limit: true, wantErr: "You've hit your limit"},
+	}
+	for _, mode := range modes {
+		for _, failure := range failures {
+			t.Run(mode.name+", "+failure.name, func(t *testing.T) {
+				fx := setupStoryFixture(t) // holds both a plan and an epic
+				file := filepath.Join(fx.dir, filepath.FromSlash(mode.file))
+
+				dir := t.TempDir()
+				event := func(name, text string) string {
+					data, err := json.Marshal(map[string]any{"type": "assistant",
+						"message": map[string]any{"content": []map[string]string{{"type": "text", "text": text}}}})
+					require.NoError(t, err)
+					path := filepath.Join(dir, name)
+					require.NoError(t, os.WriteFile(path, append(data, '\n'), 0o600))
+					return path
+				}
+				findings := event("findings.json", "MAJOR: Overview - there is no size limit")
+				ready := event("ready.json", "<<<RALPHEX:PLAN_READY>>>")
+				limitFlag := filepath.Join(dir, "limit")
+				if failure.limit {
+					require.NoError(t, os.WriteFile(limitFlag, nil, 0o600))
+				}
+				fakeClaude := filepath.Join(dir, "claude")
+				writeExecutable(t, fakeClaude, "#!/bin/sh\nprompt=$(cat)\n"+
+					"if [ -f '"+limitFlag+"' ]; then rm '"+limitFlag+"'; echo \"You've hit your limit\"; exit 1; fi\n"+
+					"case \"$prompt\" in\n"+
+					"*'Findings to apply'*) printf '\\nrevised by the review\\n' >> '"+file+"'; cat '"+ready+"' ;;\n"+
+					"*) cat '"+findings+"' ;;\n"+
+					"esac\n")
+				fx.req.Config.ClaudeCommand = fakeClaude
+
+				interrupt := failure.interrupt
+				if interrupt == "reviewer" {
+					interrupt = mode.question
+				}
+				applied := false
+				origCollector := newInputCollector
+				t.Cleanup(func() { newInputCollector = origCollector })
+				newInputCollector = func(bool) processor.InputCollector {
+					return &mocks.InputCollectorMock{
+						AskQuestionFunc: func(_ context.Context, question string, _ []string) (string, error) {
+							if question == interrupt {
+								interrupt = ""
+								return "", input.ErrSelectionCanceled
+							}
+							switch question {
+							case mode.question:
+								if applied {
+									return "Skip review", nil
+								}
+								return "Same agent", nil
+							case findingsQuestion:
+								applied = true
+								return "All findings", nil
+							}
+							return "Stop here", nil
+						},
+					}
+				}
+				stubContinue(t, false)
+				o := opts{PlanFile: file, NoColor: true, MaxIterations: 2}
+				selector := plan.NewSelector(fx.req.Config.PlansDir, testColors())
+				logPath := filepath.Join(fx.dir, ".ralphex", "progress", mode.log)
+
+				require.ErrorContains(t, mode.run(t.Context(), o, fx.req, selector), failure.wantErr)
+				log, err := os.ReadFile(logPath) //nolint:gosec // test reads its own temp file
+				require.NoError(t, err)
+				require.Contains(t, string(log), "Failed:")
+
+				require.NoError(t, mode.run(t.Context(), o, fx.req, selector))
+
+				content, err := os.ReadFile(file) //nolint:gosec // test reads its own temp file
+				require.NoError(t, err)
+				assert.Equal(t, 1, strings.Count(string(content), "revised by the review"))
+				log, err = os.ReadFile(logPath) //nolint:gosec // test reads its own temp file
+				require.NoError(t, err)
+				for _, want := range []string{"Failed:", "--- restarted at", "Completed:"} {
+					assert.Contains(t, string(log), want)
+				}
+			})
+		}
+	}
 }

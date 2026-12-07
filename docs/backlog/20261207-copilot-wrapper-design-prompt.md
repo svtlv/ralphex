@@ -23,7 +23,3 @@ No real Copilot design run was made, so the effect on the user is not measured.
 - [ ] The wrapper treats a design prompt as an interactive creation prompt and stops at the first QUESTION or PLAN_DRAFT block
 - [ ] The adapter text of a design session does not tell Copilot to write a file or to send PLAN_READY
 - [ ] The wrapper tests cover a design prompt
-
-## Related work
-
-- [Native design step for epics](no-native-design-step-for-epics.md)

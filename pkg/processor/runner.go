@@ -5,9 +5,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 
 	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/design"
 	"github.com/svtlv/ralphex/pkg/executor"
 	"github.com/svtlv/ralphex/pkg/plan"
 	"github.com/svtlv/ralphex/pkg/processor/phase"
@@ -21,18 +23,19 @@ const DefaultIterationDelay = 2 * time.Second
 type Mode string
 
 const (
-	ModeFull       Mode = "full"        // full execution: tasks + reviews + codex
-	ModeReview     Mode = "review"      // skip tasks, run full review pipeline
-	ModeCodexOnly  Mode = "codex-only"  // skip tasks and first review, run only codex loop
-	ModeTasksOnly  Mode = "tasks-only"  // run only task phase, skip all reviews
-	ModePlan       Mode = "plan"        // interactive plan creation mode
-	ModePlanReview Mode = "plan-review" // review an existing plan file (standalone --plan-review)
-	ModeDesign     Mode = "design"      // interactive design creation, which writes an epic
+	ModeFull         Mode = "full"          // full execution: tasks + reviews + codex
+	ModeReview       Mode = "review"        // skip tasks, run full review pipeline
+	ModeCodexOnly    Mode = "codex-only"    // skip tasks and first review, run only codex loop
+	ModeTasksOnly    Mode = "tasks-only"    // run only task phase, skip all reviews
+	ModePlan         Mode = "plan"          // interactive plan creation mode
+	ModePlanReview   Mode = "plan-review"   // review an existing plan file (standalone --plan-review)
+	ModeDesign       Mode = "design"        // interactive design creation, which writes and reviews an epic
+	ModeDesignReview Mode = "design-review" // review an existing epic (standalone --design-review)
 )
 
 // Config holds runner configuration.
 type Config struct {
-	PlanFile              string         // path to plan file (required for full mode)
+	PlanFile              string         // path to plan file (required for full mode), or to the epic of a design review
 	PlanDescription       string         // plan description for plan creation, task text for design creation
 	ProgressPath          string         // path to progress file
 	Mode                  Mode           // execution mode
@@ -243,16 +246,17 @@ func NewWithExecutors(cfg Config, log Logger, execs Executors, holder *status.Ph
 		Cfg: phaseCfg, Log: log, Exec: review, Policy: policy, Prompts: prompts, PhaseHolder: holder,
 		Git: git, Deps: deps, Locator: locator,
 	})
-	creationKind := phase.KindPlan
-	if cfg.Mode == ModeDesign {
-		creationKind = phase.KindDesign
+	// the design modes create and review an epic, every other mode a plan
+	kind := phase.KindPlan
+	if cfg.Mode == ModeDesign || cfg.Mode == ModeDesignReview {
+		kind = phase.KindDesign
 	}
 	planCreationPhase := phase.NewPlanCreationPhase(phase.PlanCreationPhaseOpts{
-		Kind: creationKind, Cfg: phaseCfg, Log: log, Exec: execs.Task, Policy: policy, Prompts: prompts,
+		Kind: kind, Cfg: phaseCfg, Log: log, Exec: execs.Task, Policy: policy, Prompts: prompts,
 		Deps: deps, PhaseHolder: holder, IterationDelay: iterDelay,
 	})
 	planReviewPhase := phase.NewPlanReviewPhase(phase.PlanReviewPhaseOpts{
-		Cfg: phaseCfg, Log: log, Planner: execs.Task, External: execs.External, Custom: execs.Custom,
+		Kind: kind, Cfg: phaseCfg, Log: log, Planner: execs.Task, External: execs.External, Custom: execs.Custom,
 		Policy: policy, Prompts: prompts, Deps: deps, PhaseHolder: holder,
 	})
 	phases := runnerPhases{
@@ -392,6 +396,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		return r.runPlanReview(ctx)
 	case ModeDesign:
 		return r.runDesign(ctx)
+	case ModeDesignReview:
+		return r.runDesignReview(ctx)
 	default:
 		return fmt.Errorf("unknown mode: %s", r.cfg.Mode)
 	}
@@ -419,13 +425,38 @@ func (r *Runner) runPlan(ctx context.Context) error {
 	return nil
 }
 
-// runDesign creates a design epic interactively. no plan review follows: an epic is not a plan.
+// runDesign creates a design epic interactively, then offers the design review on the written epic.
+// a restart with a saved epic gets it from the creation phase with no session and goes to the review.
 func (r *Runner) runDesign(ctx context.Context) error {
 	if err := r.phases.planCreation.Run(ctx); err != nil {
 		if errors.Is(err, ErrUserRejectedPlan) {
 			return ErrUserRejectedPlan
 		}
 		return fmt.Errorf("design creation phase: %w", err)
+	}
+	return r.reviewDesign(ctx, r.PlanFile(), r.cfg.PlanDescription)
+}
+
+// runDesignReview reviews an existing epic without a design session. the title of the epic is the
+// task of the review, because the task text of the design run is not known here.
+func (r *Runner) runDesignReview(ctx context.Context) error {
+	if r.cfg.PlanFile == "" {
+		return errors.New("epic file required for design-review mode")
+	}
+	data, err := os.ReadFile(r.cfg.PlanFile)
+	if err != nil {
+		return fmt.Errorf("read epic: %w", err)
+	}
+
+	r.phaseHolder.Set(status.PhasePlan)
+	return r.reviewDesign(ctx, r.cfg.PlanFile, design.Parse(data).Title)
+}
+
+// reviewDesign runs the review loop on an epic, for both design modes.
+func (r *Runner) reviewDesign(ctx context.Context, epicFile, description string) error {
+	req := phase.PlanReviewRequest{PlanFile: epicFile, Description: description}
+	if err := r.phases.planReview.Run(ctx, req); err != nil {
+		return fmt.Errorf("design review phase: %w", err)
 	}
 	return nil
 }

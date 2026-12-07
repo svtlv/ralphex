@@ -623,7 +623,7 @@ func TestExecutorFactory_Build_PlanModesWireReviewExecutors(t *testing.T) {
 	require.NoError(t, os.WriteFile(codexPath, []byte("#!/bin/sh\n"), 0o700)) //nolint:gosec // test stub must be executable
 	scriptPath := filepath.Join(t.TempDir(), "review.sh")
 
-	for _, mode := range []Mode{ModePlan, ModePlanReview} {
+	for _, mode := range []Mode{ModePlan, ModePlanReview, ModeDesign, ModeDesignReview} {
 		t.Run(string(mode)+" wires external codex_command and custom script", func(t *testing.T) {
 			appCfg := testAppConfig(t)
 			appCfg.Executor = config.ExecutorClaude

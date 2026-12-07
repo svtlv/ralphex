@@ -1777,6 +1777,7 @@ func TestGetProgressFilename(t *testing.T) {
 		{"plan mode with complex description", "", "Add User Authentication!", "plan", "", filepath.Join(progressDir, "progress-plan-add-user-authentication.txt")},
 		{"plan mode no description", "", "", "plan", "", filepath.Join(progressDir, "progress-plan.txt")},
 		{"plan mode with special chars", "", "fix: bug #123", "plan", "", filepath.Join(progressDir, "progress-plan-fix-bug-123.txt")},
+		{"design-review mode with epic", "docs/designs/20260101-export.md", "", "design-review", "", filepath.Join(progressDir, "progress-20260101-export-design-review.txt")},
 		{"design mode with description", "", "implement caching", "design", "", filepath.Join(progressDir, "progress-design-implement-caching.txt")},
 		{"design mode with complex description", "", "Add User Authentication!", "design", "", filepath.Join(progressDir, "progress-design-add-user-authentication.txt")},
 		{"design mode no description", "", "", "design", "", filepath.Join(progressDir, "progress-design.txt")},
