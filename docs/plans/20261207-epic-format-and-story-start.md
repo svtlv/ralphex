@@ -160,12 +160,12 @@ This plan implements Story 2 of `docs/designs/20261207-native-design-step.md`.
 **Files:**
 - Modify: `cmd/ralphex.windows/main.go`, `cmd/ralphex.windows/main_test.go`
 
-- [ ] pass `EpicFile` from `continueWithImplementation` and `runWithWorktree` to the three git calls of task 4
-- [ ] print one line when the epic is uncommitted: the story run commits it with the plan on the story branch
-- [ ] when the user does not continue, the epic is uncommitted and worktree mode is off, print the commands that commit the epic and the plan on a story branch before a later `ralphex <plan>` run
-- [ ] in worktree mode (`--worktree` or `use_worktree`), print a different, short hint: an uncommitted epic does not block a later `ralphex --worktree <plan>` run from the default branch, but that run does not take the epic, so commit the epic on the story branch by hand. Keep `--branch` in the command if the user gave it. Print no multi-step git script
-- [ ] write tests: after `continueWithImplementation` in branch mode and in worktree mode, the story branch has the plan and the epic, and the default branch has no new commit; the decline path prints the branch hint or the worktree hint
-- [ ] run `go test ./cmd/...` - must pass before task 8
+- [x] pass `EpicFile` from `continueWithImplementation` and `runWithWorktree` to the three git calls of task 4
+- [x] print one line when the epic is uncommitted: the story run commits it with the plan on the story branch
+- [x] when the user does not continue, the epic is uncommitted and worktree mode is off, print the commands that commit the epic and the plan on a story branch before a later `ralphex <plan>` run
+- [x] in worktree mode (`--worktree` or `use_worktree`), print a different, short hint: an uncommitted epic does not block a later `ralphex --worktree <plan>` run from the default branch, but that run does not take the epic, so commit the epic on the story branch by hand. Keep `--branch` in the command if the user gave it. Print no multi-step git script
+- [x] write tests: after `continueWithImplementation` in branch mode and in worktree mode, the story branch has the plan and the epic, and the default branch has no new commit; the decline path prints the branch hint or the worktree hint
+- [x] run `go test ./cmd/...` - must pass before task 8
 
 ### Task 8: Verify acceptance criteria
 

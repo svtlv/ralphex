@@ -4444,3 +4444,121 @@ func TestRunRoutesStoryMode(t *testing.T) {
 	assert.Contains(t, string(args), "--model opus", "a story run plans with plan_model")
 	assert.FileExists(t, filepath.Join(fx.dir, ".ralphex", "progress", "progress-story-20260101-export-2.txt"))
 }
+
+func TestContinueWithImplementation_EpicGoesWithStory(t *testing.T) {
+	const epicPath, planPath = "docs/designs/20260101-export.md", "docs/plans/feature.md"
+	tests := []struct {
+		name     string
+		worktree bool
+	}{
+		{name: "branch mode"},
+		{name: "worktree mode", worktree: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupStoryFixture(t)
+			require.NoError(t, fx.req.GitSvc.EnsureLocalGitignore())
+			fx.req.Config.WorktreeEnabled = tc.worktree
+			fx.req.WtCleanup = &worktreeCleanupFn{}
+			fx.req.EpicFile = fx.epicFile
+			head := gitOut(t, fx.dir, "rev-parse", "master")
+
+			// a canceled context stops the execution right after the git setup, before any model session
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			err := continueWithImplementation(ctx, opts{MaxIterations: 1, NoColor: true}, fx.req, fx.planFile)
+			require.ErrorIs(t, err, context.Canceled)
+
+			files := gitOut(t, fx.dir, "ls-tree", "-r", "--name-only", "feature")
+			assert.Contains(t, files, planPath)
+			assert.Contains(t, files, epicPath)
+			assert.Equal(t, head, gitOut(t, fx.dir, "rev-parse", "master"), "no commit on the default branch")
+		})
+	}
+}
+
+func TestRunStoryMode_UncommittedEpicMessages(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	const (
+		epicLine = "the epic is not committed: the story run commits it with the plan on the story branch"
+		newPlan  = "docs/plans/created.md"
+		epic     = "docs/designs/20260101-export.md"
+		files    = `"` + newPlan + `" "` + epic + `"`
+	)
+	tests := []struct {
+		name      string
+		worktree  bool
+		branch    string // --branch value
+		checkout  []string
+		committed bool
+		want      []string
+		notWant   []string
+	}{
+		{
+			name: "default branch",
+			want: []string{epicLine, "git checkout -b created ", "git add -- " + files,
+				`git commit -m "add plan: created" -- ` + files, `ralphex "` + newPlan + `"`},
+		},
+		{
+			name: "branch override", branch: "story-x",
+			want: []string{"git checkout -b story-x ", `git commit -m "add plan: story-x"`},
+		},
+		{
+			name: "feature branch", checkout: []string{"checkout", "-b", "work"},
+			want:    []string{`git commit -m "add plan: work" -- ` + files},
+			notWant: []string{"git checkout"},
+		},
+		{
+			name: "detached head", checkout: []string{"checkout", "--detach"},
+			want: []string{"git checkout -b created "},
+		},
+		{
+			name: "worktree mode", worktree: true,
+			want: []string{`a later "ralphex --worktree ` + newPlan + `" run does not take it`,
+				"commit the epic on the story branch created by hand"},
+			notWant: []string{"git add", "git commit", "git checkout"},
+		},
+		{
+			name: "worktree mode with branch override", worktree: true, branch: "story-x",
+			want: []string{`"ralphex --worktree --branch=story-x ` + newPlan + `"`, "story branch story-x by hand"},
+		},
+		{
+			name: "committed epic", committed: true,
+			notWant: []string{"not committed", "git add"},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupStoryFixture(t)
+			if tc.committed {
+				runGit(t, fx.dir, "add", epic)
+				runGit(t, fx.dir, "commit", "-m", "add epic")
+			}
+			if len(tc.checkout) > 0 {
+				runGit(t, fx.dir, tc.checkout...)
+			}
+			fx.req.Config.WorktreeEnabled = tc.worktree
+			fx.req.BranchOverride = tc.branch
+			stubReviewerAnswer(t, "Skip review")
+			impl := stubContinue(t, false)
+			fx.fakePlanner(t)
+
+			var err error
+			out := captureStdout(t, func() {
+				err = runStoryMode(t.Context(), opts{Story: "2", NoColor: true, MaxIterations: 2}, fx.req,
+					plan.NewSelector(fx.req.Config.PlansDir, testColors()))
+			})
+			require.NoError(t, err)
+
+			assert.Empty(t, *impl)
+			for _, want := range tc.want {
+				assert.Contains(t, out, want)
+			}
+			for _, notWant := range tc.notWant {
+				assert.NotContains(t, out, notWant)
+			}
+		})
+	}
+}

@@ -1676,6 +1676,17 @@ func TestService_FileHasChanges(t *testing.T) {
 		assert.True(t, changed)
 	})
 
+	t.Run("resolves the on-disk case of an absolute path", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		svc, err := NewService(dir, &mockLogger{})
+		require.NoError(t, err)
+
+		require.NoError(t, os.WriteFile(filepath.Join(svc.Root(), "Dirty.txt"), []byte("data"), 0o600))
+		changed, err := svc.FileHasChanges(filepath.Join(svc.Root(), "dirty.txt"))
+		require.NoError(t, err)
+		assert.True(t, changed)
+	})
+
 	t.Run("returns false for clean file", func(t *testing.T) {
 		dir := setupExternalTestRepo(t)
 		svc, err := NewService(dir, &mockLogger{})

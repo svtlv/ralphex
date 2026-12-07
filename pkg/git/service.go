@@ -799,8 +799,9 @@ func (s *Service) EnsureLocalGitignore() error {
 }
 
 // FileHasChanges returns true if the given file has uncommitted changes (staged or unstaged).
+// the path is resolved to its on-disk case first, because git status matches it case-sensitively.
 func (s *Service) FileHasChanges(path string) (bool, error) {
-	changed, err := s.repo.fileHasChanges(path)
+	changed, err := s.repo.fileHasChanges(s.resolveFilesystemCase(path))
 	if err != nil {
 		return false, fmt.Errorf("file has changes %q: %w", path, err)
 	}

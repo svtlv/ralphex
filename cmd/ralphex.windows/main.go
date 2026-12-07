@@ -734,7 +734,8 @@ func executePlan(ctx context.Context, o opts, req executePlanRequest) error {
 // restored; the worktree is removed unless the plan archive left state behind in it, in which
 // case it is kept for recovery. req.WtCleanup is populated for interrupt handler use.
 func runWithWorktree(ctx context.Context, o opts, req executePlanRequest) (err error) {
-	wtPath, planNeedsCommit, err := req.GitSvc.CreateWorktreeForPlan(req.PlanFile, req.DefaultBranch, req.BranchOverride)
+	wtPath, planNeedsCommit, err := req.GitSvc.CreateWorktreeForPlan(req.PlanFile, req.DefaultBranch,
+		req.BranchOverride, req.EpicFile)
 	if err != nil {
 		return fmt.Errorf("create worktree: %w", err)
 	}
@@ -825,7 +826,7 @@ func runWithWorktree(ctx context.Context, o opts, req executePlanRequest) (err e
 
 	// commit plan file on the feature branch (inside worktree), not on the default branch
 	if planNeedsCommit {
-		if commitErr := wtGitSvc.CommitPlanFile(req.PlanFile, req.GitSvc.Root()); commitErr != nil {
+		if commitErr := wtGitSvc.CommitPlanFile(req.PlanFile, req.GitSvc.Root(), req.EpicFile); commitErr != nil {
 			return fmt.Errorf("commit plan in worktree: %w", commitErr)
 		}
 	}
@@ -1363,6 +1364,9 @@ func runStoryMode(ctx context.Context, o opts, req executePlanRequest, selector 
 	}
 	req.Colors.Info().Printf("story %s: %s\n", story.ID, story.Title)
 	req.Colors.Info().Printf("depends on: %s\n", deps)
+	if epicUncommitted(req) {
+		req.Colors.Info().Printf("the epic is not committed: the story run commits it with the plan on the story branch\n")
+	}
 
 	o.PlanDescription, _ = epic.Brief(story.ID, epicName) // the story exists, checked above
 	// the full epic file name keeps its date, so two epics with the same slug never share a file
@@ -1382,6 +1386,55 @@ func repoRelPath(root, path string) (rel string, inside bool) {
 		return "", false
 	}
 	return filepath.ToSlash(rel), true
+}
+
+// epicUncommitted reports whether the run has an epic with uncommitted changes. a failed status check
+// only warns, because the answer selects messages and nothing else.
+func epicUncommitted(req executePlanRequest) bool {
+	if req.EpicFile == "" {
+		return false
+	}
+	changed, err := req.GitSvc.FileHasChanges(req.EpicFile)
+	if err != nil {
+		req.Colors.Warn().Printf("warning: check epic status: %v\n", err)
+		return false
+	}
+	return changed
+}
+
+// printEpicHint tells a user who did not continue with the implementation how the uncommitted epic of a
+// story reaches the story branch. a later "ralphex <plan>" run knows nothing about the epic.
+func printEpicHint(req executePlanRequest, planFile string) {
+	if !epicUncommitted(req) {
+		return
+	}
+	info := req.Colors.Info()
+	planPath, epicPath := toRelPath(planFile), toRelPath(req.EpicFile)
+	branch := req.GitSvc.EffectiveBranchName(planFile, req.BranchOverride)
+
+	if req.Config.WorktreeEnabled {
+		// the epic does not block a worktree run, so a hint is enough
+		runFlags := "--worktree"
+		if req.BranchOverride != "" {
+			runFlags += " --branch=" + req.BranchOverride
+		}
+		info.Printf("\nthe epic %s is not committed, and a later \"ralphex %s %s\" run does not take it\n"+
+			"commit the epic on the story branch %s by hand\n", epicPath, runFlags, planPath, branch)
+		return
+	}
+
+	info.Printf("\nthe epic %s is not committed; before a later run, commit it with the plan on a story branch:\n", epicPath)
+	// an existing feature branch is the story branch; the default branch and a detached HEAD are not
+	current, curErr := req.GitSvc.CurrentBranch()
+	isDefault, defErr := req.GitSvc.IsDefaultBranch(req.DefaultBranch)
+	if curErr != nil || defErr != nil || current == "" || isDefault {
+		info.Printf("  git checkout -b %s   # leave out -b if the branch exists\n", branch)
+	} else {
+		branch = current
+	}
+	info.Printf("  git add -- \"%s\" \"%s\"\n", planPath, epicPath)
+	info.Printf("  git commit -m \"add plan: %s\" -- \"%s\" \"%s\"\n", branch, planPath, epicPath)
+	info.Printf("  ralphex \"%s\"\n", planPath)
 }
 
 // runPlanMode executes interactive plan creation mode.
@@ -1472,6 +1525,7 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 
 	// ask user if they want to continue with plan implementation
 	if !confirmContinue(ctx) {
+		printEpicHint(req, planFile)
 		return nil
 	}
 
@@ -1580,11 +1634,12 @@ func continueWithImplementation(ctx context.Context, o opts, req executePlanRequ
 			NotifySvc:      req.NotifySvc,
 			WtCleanup:      req.WtCleanup,
 			BranchOverride: req.BranchOverride,
+			EpicFile:       req.EpicFile,
 		})
 	}
 
 	// normal mode: create branch and run in place
-	if err := req.GitSvc.CreateBranchForPlan(planFile, req.DefaultBranch, req.BranchOverride); err != nil {
+	if err := req.GitSvc.CreateBranchForPlan(planFile, req.DefaultBranch, req.BranchOverride, req.EpicFile); err != nil {
 		return fmt.Errorf("create branch for plan: %w", err)
 	}
 
