@@ -1,6 +1,7 @@
 package git
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
 	"io"
@@ -265,7 +266,7 @@ func (s *Service) preparePlanBranch(planFile string, worktreeMode bool, defaultB
 }
 
 // CreateBranchForPlan creates or switches to a feature branch for plan execution.
-// If already on a feature branch (not the default branch), returns nil immediately.
+// If already on a feature branch (not the default branch), it only commits changed companions.
 // If on the default branch, extracts branch name from plan file and creates/switches to it.
 // If plan file has uncommitted changes and is the only dirty file, auto-commits it.
 // defaultBranch is the resolved default branch name (e.g. "main", "develop").
@@ -303,10 +304,7 @@ func (s *Service) CreateBranchForPlan(planFile, defaultBranch, branchOverride st
 	// with companions the commit is restricted to its paths: a bare commit would take a staged
 	// companion even when the target is the default branch (--branch names it)
 	if len(companions) > 0 {
-		var files []string
-		if planHasChanges {
-			files = append(files, planFile)
-		}
+		files := []string{planFile}
 		if !s.matchesDefaultBranch(branchName, defaultBranch) {
 			files = append(files, companions...)
 		}
@@ -338,7 +336,8 @@ func (s *Service) CreateBranchForPlan(planFile, defaultBranch, branchOverride st
 // ordinary uncommitted files in the source checkout are logged but do not block creation. an
 // uncommitted selected plan is copied into the worktree and committed on the feature branch.
 // companions are absolute paths of files that go with the plan. the uncommitted ones are copied too,
-// and planNeedsCommit is also true when only a companion was copied.
+// and planNeedsCommit is also true when only a companion was copied. an existing branch that already
+// holds a companion keeps its own version.
 func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride string,
 	companions ...string) (string, bool, error) {
 	planFile = s.resolveFilesystemCase(planFile)
@@ -373,7 +372,8 @@ func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride 
 	}
 
 	// create worktree with branch
-	if s.repo.branchExists(branchName) {
+	existing := s.repo.branchExists(branchName)
+	if existing {
 		s.log.Printf("creating worktree with existing branch: %s\n", branchName)
 		if err := s.repo.addWorktree(wtPath, branchName, false); err != nil {
 			return "", false, fmt.Errorf("add worktree with existing branch: %w", err)
@@ -387,14 +387,19 @@ func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride 
 
 	// copy the uncommitted files into the worktree so the caller can commit them on the feature branch.
 	// without this, they only exist in main's working tree (not committed to HEAD).
+	copied := 0
 	for _, file := range toCopy {
+		if existing && file != planFile && s.branchHasOwnCopy(file, wtPath, branchName) {
+			continue
+		}
 		if cpErr := s.copyToWorktree(file, wtPath); cpErr != nil {
 			_ = s.repo.removeWorktree(wtPath)
 			return "", false, fmt.Errorf("copy %s to worktree: %w", filepath.Base(file), cpErr)
 		}
+		copied++
 	}
 
-	return wtPath, len(toCopy) > 0, nil
+	return wtPath, copied > 0, nil
 }
 
 // CommitPlanFile stages and commits a plan file on the current branch.
@@ -491,15 +496,8 @@ func (s *Service) changedFiles(files []string) ([]string, error) {
 
 // commitOnFeatureBranch commits the plan and its companions on the checked-out feature branch.
 // it commits only when a companion has changes, so a run with a committed epic leaves the branch as
-// it is. a detached HEAD gets no commit.
+// it is. a detached HEAD gets no commit, only a warning.
 func (s *Service) commitOnFeatureBranch(planFile, branchOverride string, companions []string) error {
-	current, err := s.repo.currentBranch()
-	if err != nil {
-		return fmt.Errorf("check current branch: %w", err)
-	}
-	if current == "" {
-		return nil
-	}
 	changed, err := s.changedFiles(companions)
 	if err != nil {
 		return err
@@ -507,8 +505,17 @@ func (s *Service) commitOnFeatureBranch(planFile, branchOverride string, compani
 	if len(changed) == 0 {
 		return nil
 	}
+	current, err := s.repo.currentBranch()
+	if err != nil {
+		return fmt.Errorf("check current branch: %w", err)
+	}
+	if current == "" {
+		s.log.Printf("warning: HEAD is detached, %s is not committed; commit it on a branch\n",
+			filepath.Base(changed[0]))
+		return nil
+	}
 	return s.commitChanged(current, s.EffectiveBranchName(planFile, branchOverride),
-		append([]string{planFile}, changed...))
+		append([]string{planFile}, companions...))
 }
 
 // commitChanged commits those of files that have uncommitted changes, restricted to their paths, so
@@ -543,26 +550,15 @@ func (s *Service) commitChanged(branch, planName string, files []string) error {
 // copyToWorktree copies a file from the main repo working tree into the worktree,
 // preserving its relative path from the repo root.
 func (s *Service) copyToWorktree(srcPath, wtPath string) error {
-	absSrc, err := filepath.Abs(srcPath)
+	absSrc, dstPath, err := s.worktreeTarget(srcPath, wtPath)
 	if err != nil {
-		return fmt.Errorf("resolve source path: %w", err)
+		return err
 	}
-	// resolve symlinks to match s.repo.root() which is also resolved (via EvalSymlinks in NewService)
-	absSrc, err = filepath.EvalSymlinks(absSrc)
-	if err != nil {
-		return fmt.Errorf("eval symlinks for source: %w", err)
-	}
-	relPath, err := filepath.Rel(s.repo.root(), absSrc)
-	if err != nil {
-		return fmt.Errorf("relative path: %w", err)
-	}
-
-	dstPath := filepath.Join(wtPath, relPath)
 	if err = os.MkdirAll(filepath.Dir(dstPath), 0o750); err != nil {
 		return fmt.Errorf("create directories: %w", err)
 	}
 
-	src, err := os.Open(absSrc)
+	src, err := os.Open(absSrc) //nolint:gosec // a file of this repository
 	if err != nil {
 		return fmt.Errorf("open source: %w", err)
 	}
@@ -578,6 +574,43 @@ func (s *Service) copyToWorktree(srcPath, wtPath string) error {
 		return fmt.Errorf("copy file: %w", err)
 	}
 	return nil
+}
+
+// worktreeTarget returns the resolved source of a file of this repository and its path in the worktree.
+func (s *Service) worktreeTarget(srcPath, wtPath string) (src, dst string, err error) {
+	abs, err := filepath.Abs(srcPath)
+	if err != nil {
+		return "", "", fmt.Errorf("resolve source path: %w", err)
+	}
+	// resolve symlinks to match s.repo.root() which is also resolved (via EvalSymlinks in NewService)
+	abs, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", "", fmt.Errorf("eval symlinks for source: %w", err)
+	}
+	rel, err := filepath.Rel(s.repo.root(), abs)
+	if err != nil {
+		return "", "", fmt.Errorf("relative path: %w", err)
+	}
+	return abs, filepath.Join(wtPath, rel), nil
+}
+
+// branchHasOwnCopy reports whether the worktree of an existing branch already holds the file. that
+// version is committed on the branch, so the source checkout must not replace it. it warns when the
+// two versions differ. on a path error it returns false, so copyToWorktree reports that error.
+func (s *Service) branchHasOwnCopy(file, wtPath, branch string) bool {
+	src, dst, err := s.worktreeTarget(file, wtPath)
+	if err != nil {
+		return false
+	}
+	own, err := os.ReadFile(dst) //nolint:gosec // a path inside the worktree that ralphex created
+	if err != nil {
+		return false
+	}
+	if data, readErr := os.ReadFile(src); readErr != nil || !bytes.Equal(data, own) { //nolint:gosec // repository file
+		s.log.Printf("warning: branch %s has its own %s, the worktree keeps it and does not take the uncommitted one\n",
+			branch, filepath.Base(file))
+	}
+	return true
 }
 
 // resolveFilesystemCase returns the path with the actual on-disk filename case.

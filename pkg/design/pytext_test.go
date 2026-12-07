@@ -2,7 +2,6 @@ package design
 
 import (
 	"regexp"
-	"strings"
 	"testing"
 	"unicode"
 	"unicode/utf8"
@@ -109,23 +108,20 @@ func TestDecodeAndSplitLines(t *testing.T) {
 }
 
 func TestDecodeBrokenSequences(t *testing.T) {
-	tests := []struct {
-		name, in string
-		want     int // number of U+FFFD runes, as Python gives them
-	}{
-		{name: "two bad bytes", in: "\xff\xff", want: 2},
-		{name: "cut sequence is one", in: "\xe2\x82", want: 1},
-		{name: "cut sequence before text", in: "\xf0\x9f\x92x", want: 1},
-		{name: "surrogate", in: "\xed\xa0\x80", want: 3},
-		{name: "overlong", in: "\xc0\xaf", want: 2},
-		{name: "above the last rune", in: "\xf4\x90\x80\x80", want: 4},
-		{name: "a real U+FFFD stays one", in: "\ufffd", want: 1},
+	// want is the exact result of Python's decode with errors="replace"
+	tests := []struct{ name, in, want string }{
+		{name: "two bad bytes", in: "\xff\xff", want: "\ufffd\ufffd"},
+		{name: "cut sequence is one", in: "\xe2\x82", want: "\ufffd"},
+		{name: "cut sequence before text", in: "\xf0\x9f\x92x", want: "\ufffdx"},
+		{name: "text around a bad byte", in: "a\xffb", want: "a\ufffdb"},
+		{name: "surrogate", in: "\xed\xa0\x80", want: "\ufffd\ufffd\ufffd"},
+		{name: "overlong", in: "\xc0\xaf", want: "\ufffd\ufffd"},
+		{name: "above the last rune", in: "\xf4\x90\x80\x80", want: "\ufffd\ufffd\ufffd\ufffd"},
+		{name: "a real U+FFFD stays one", in: "\ufffd", want: "\ufffd"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := decode([]byte(tt.in))
-			assert.Equal(t, tt.want, strings.Count(got, "\ufffd"), "%q", got)
-			assert.True(t, utf8.ValidString(got))
+			assert.Equal(t, tt.want, decode([]byte(tt.in)))
 		})
 	}
 }

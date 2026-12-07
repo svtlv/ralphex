@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -1969,6 +1970,18 @@ func headFiles(t *testing.T, dir string) []string {
 	return strings.Fields(runGit(t, dir, "show", "--name-only", "--format=", "HEAD"))
 }
 
+// rejectCommits installs a commit-msg hook that rejects every commit of the repository.
+func rejectCommits(t *testing.T, dir string) {
+	t.Helper()
+	if runtime.GOOS == "windows" {
+		t.Skip("the hook is a shell script")
+	}
+	runGit(t, dir, "config", "core.hooksPath", filepath.Join(dir, ".git", "hooks"))
+	hook := filepath.Join(dir, ".git", "hooks", "commit-msg")
+	require.NoError(t, os.MkdirAll(filepath.Dir(hook), 0o750))
+	require.NoError(t, os.WriteFile(hook, []byte("#!/bin/sh\nexit 1\n"), 0o700)) //nolint:gosec // test hook
+}
+
 func revOf(t *testing.T, dir, ref string) string {
 	t.Helper()
 	return strings.TrimSpace(runGit(t, dir, "rev-parse", ref))
@@ -2081,6 +2094,15 @@ func TestService_CreateBranchForPlan_companions(t *testing.T) {
 		require.NoError(t, r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic))
 
 		assert.Equal(t, head, revOf(t, r.dir, "HEAD"))
+		assert.Contains(t, strings.Join(r.log.logs, ""), "HEAD is detached, 20261207-epic.md is not committed")
+	})
+
+	t.Run("a rejected commit is an error", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		rejectCommits(t, r.dir)
+
+		err := r.svc.CreateBranchForPlan(r.plan, "master", "", r.epic)
+		require.ErrorContains(t, err, "commit plan files")
 	})
 
 	t.Run("override naming the default branch leaves the epic uncommitted", func(t *testing.T) {
@@ -2198,6 +2220,55 @@ func TestService_CreateWorktreeForPlan_companions(t *testing.T) {
 		require.NoError(t, err)
 		require.NoError(t, wtSvc.CommitPlanFile(r.plan, r.svc.Root(), r.epic))
 		assert.Equal(t, head, revOf(t, wtPath, "HEAD"))
+	})
+
+	t.Run("existing branch keeps its own epic", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		runGit(t, r.dir, "checkout", "-b", "story")
+		require.NoError(t, os.WriteFile(r.epic, []byte("# Epic\n\nanswer of the branch\n"), 0o600))
+		runGit(t, r.dir, "add", "docs/designs")
+		runGit(t, r.dir, "commit", "-m", "newer epic")
+		head := revOf(t, r.dir, "HEAD")
+		runGit(t, r.dir, "checkout", "master")
+		require.NoError(t, os.MkdirAll(filepath.Dir(r.epic), 0o750))
+		require.NoError(t, os.WriteFile(r.epic, []byte("# Epic\n"), 0o600)) // the old copy of the main checkout
+		runGit(t, r.dir, "add", companionPlan)
+		runGit(t, r.dir, "commit", "-m", "add plan", "--", companionPlan)
+
+		wtPath, needsCommit, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+		require.NoError(t, err)
+		defer r.svc.RemoveWorktree(wtPath) //nolint:errcheck // test cleanup
+
+		assert.False(t, needsCommit, "nothing was copied")
+		got, err := os.ReadFile(filepath.Join(wtPath, companionEpic)) //nolint:gosec // test file
+		require.NoError(t, err)
+		assert.Contains(t, string(got), "answer of the branch")
+		assert.Equal(t, head, revOf(t, wtPath, "HEAD"))
+		assert.Contains(t, strings.Join(r.log.logs, ""), "branch story has its own 20261207-epic.md")
+	})
+
+	t.Run("a failed copy leaves no worktree", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a file that the user cannot read")
+		}
+		r := setupCompanionRepo(t, "untracked")
+		require.NoError(t, os.Chmod(r.epic, 0o000))
+
+		_, _, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+		require.ErrorContains(t, err, "20261207-epic.md")
+		assert.NoDirExists(t, filepath.Join(r.dir, ".ralphex", "worktrees", "story"))
+	})
+
+	t.Run("a rejected commit is an error", func(t *testing.T) {
+		r := setupCompanionRepo(t, "untracked")
+		wtPath, _, err := r.svc.CreateWorktreeForPlan(r.plan, "master", "", r.epic)
+		require.NoError(t, err)
+		defer r.svc.RemoveWorktree(wtPath) //nolint:errcheck // test cleanup
+		rejectCommits(t, r.dir)
+
+		wtSvc, err := NewService(wtPath, r.log)
+		require.NoError(t, err)
+		require.ErrorContains(t, wtSvc.CommitPlanFile(r.plan, r.svc.Root(), r.epic), "commit plan files")
 	})
 
 	t.Run("epic outside the repository leaves no worktree", func(t *testing.T) {

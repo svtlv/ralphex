@@ -4407,10 +4407,8 @@ func TestRunStoryMode_EpicOutsideRepository(t *testing.T) {
 	stubReviewerAnswer(t, "Skip review")
 	impl := stubImplementationRequest(t)
 	_, promptFile, _ := fx.fakePlanner(t)
-	head, err := fx.req.GitSvc.HeadHash()
-	require.NoError(t, err)
 
-	err = runStoryMode(t.Context(), opts{Story: "1", PlanFile: outside, NoColor: true, MaxIterations: 2}, fx.req,
+	err := runStoryMode(t.Context(), opts{Story: "1", PlanFile: outside, NoColor: true, MaxIterations: 2}, fx.req,
 		plan.NewSelector(fx.req.Config.PlansDir, testColors()))
 	require.NoError(t, err)
 
@@ -4419,9 +4417,42 @@ func TestRunStoryMode_EpicOutsideRepository(t *testing.T) {
 	assert.Contains(t, string(prompt), "one story of the epic "+outside)
 	assert.Empty(t, impl.EpicFile, "no git call may get an epic outside the repository")
 	assert.NotEmpty(t, impl.PlanFile)
-	after, err := fx.req.GitSvc.HeadHash()
+}
+
+func TestRepoRelPath(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("symlinks need a privilege")
+	}
+	base, err := filepath.EvalSymlinks(t.TempDir())
 	require.NoError(t, err)
-	assert.Equal(t, head, after, "no commit")
+	root := filepath.Join(base, "repo")
+	require.NoError(t, os.MkdirAll(filepath.Join(root, "docs"), 0o750))
+	inside, outside := filepath.Join(root, "docs", "epic.md"), filepath.Join(base, "outside.md")
+	require.NoError(t, os.WriteFile(inside, []byte("# Epic"), 0o600))
+	require.NoError(t, os.WriteFile(outside, []byte("# Epic"), 0o600))
+	require.NoError(t, os.Symlink(root, filepath.Join(base, "repo-link")))
+	require.NoError(t, os.Symlink(outside, filepath.Join(root, "docs", "out-link.md")))
+	require.NoError(t, os.Symlink(inside, filepath.Join(root, "docs", "in-link.md")))
+
+	tests := []struct {
+		name, path, want string
+		inside           bool
+	}{
+		{name: "inside", path: inside, want: "docs/epic.md", inside: true},
+		{name: "through a linked repository directory", path: filepath.Join(base, "repo-link", "docs", "epic.md"),
+			want: "docs/epic.md", inside: true},
+		{name: "link to a file of the repository", path: filepath.Join(root, "docs", "in-link.md"),
+			want: "docs/epic.md", inside: true},
+		{name: "link that points out", path: filepath.Join(root, "docs", "out-link.md")},
+		{name: "outside", path: outside},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			rel, ok := repoRelPath(root, tc.path)
+			assert.Equal(t, tc.inside, ok)
+			assert.Equal(t, tc.want, rel)
+		})
+	}
 }
 
 func TestRunRoutesStoryMode(t *testing.T) {

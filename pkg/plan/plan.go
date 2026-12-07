@@ -137,8 +137,15 @@ func (s *Selector) selectEpic(ctx context.Context, file, dir string) (string, er
 		return file, nil
 	}
 
-	// glob only direct epic files; completed/ is not matched recursively.
-	epics, err := filepath.Glob(filepath.Join(dir, "*.md"))
+	// only direct epic files, not completed/. no glob: dir holds the repository path, and a
+	// character such as "[" in it would be read as a pattern.
+	entries, err := os.ReadDir(dir)
+	var epics []string
+	for _, entry := range entries {
+		if !entry.IsDir() && strings.HasSuffix(entry.Name(), ".md") {
+			epics = append(epics, filepath.Join(dir, entry.Name()))
+		}
+	}
 	if err != nil || len(epics) == 0 {
 		return "", fmt.Errorf("no epics found in %s, pass the epic file as argument", dir)
 	}

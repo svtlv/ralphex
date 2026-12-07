@@ -44,7 +44,7 @@ This plan implements Story 2 of `docs/designs/20261207-native-design-step.md`.
 | `(?i)[a-z]` | also matches U+0130 and U+0131 (Go folding already covers U+017F and U+212A) |
 | `str.lower()` | U+0130 becomes `i` + U+0307 before `strings.ToLower` |
 | `len(s)`, `s[:n]` | count runes, not bytes |
-| `decode(errors='replace')` | `strings.ToValidUTF8` with U+FFFD; keep a BOM |
+| `decode(errors='replace')` | own `decode` loop, one U+FFFD for each broken sequence; keep a BOM |
 | `split('\n')` after `replace('\r\n','\n')` | the same; a lone `\r` stays in the line |
 | `(?<!\\)\|` | split table rows by hand (RE2 has no lookbehind) |
 | `FENCE_RE` closer rule | same character, run at least as long; an info string is allowed. Do not reuse `fenceTracker` of `pkg/plan`, its rules differ. |

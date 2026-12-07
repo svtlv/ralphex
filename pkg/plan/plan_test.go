@@ -193,14 +193,35 @@ func TestSelector_SelectEpic_Fzf(t *testing.T) {
 			t.Setenv("PATH", bin)
 
 			got, err := NewSelector("docs/plans", colors).SelectEpic(context.Background(), "", dir)
+			planGot, planErr := NewSelector(dir, colors).Select(context.Background(), "", false)
 			if tc.wantErr != "" {
 				require.EqualError(t, err, tc.wantErr)
+				// the plan picker shares the fzf call and names its own kind of file
+				wantPlanErr := strings.ReplaceAll(tc.wantErr, "epic", "plan")
+				require.EqualError(t, planErr, strings.TrimSuffix(wantPlanErr, ", pass the plan file as argument"))
 				return
 			}
 			require.NoError(t, err)
+			require.NoError(t, planErr)
 			assert.Equal(t, filepath.Join(dir, tc.want), got)
+			assert.Equal(t, filepath.Join(dir, tc.want), planGot)
 		})
 	}
+}
+
+func TestSelector_SelectEpic_PatternCharactersInPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "app[old]")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "completed.md"), 0o750)) // a directory is no epic
+	epic := filepath.Join(dir, "epic.md")
+	require.NoError(t, os.WriteFile(epic, []byte("# Epic"), 0o600))
+
+	got, err := NewSelector("docs/plans", progress.NewColors(config.ColorConfig{
+		Task: "0,255,0", Review: "255,255,0", Codex: "255,165,0",
+		ClaudeEval: "0,255,255", Warn: "255,165,0", Error: "255,0,0",
+		Signal: "255,0,255", Timestamp: "128,128,128", Info: "255,255,255",
+	})).SelectEpic(context.Background(), "", dir)
+	require.NoError(t, err)
+	assert.Equal(t, epic, got)
 }
 
 func TestSelector_FindRecent(t *testing.T) {

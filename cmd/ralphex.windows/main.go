@@ -1339,7 +1339,8 @@ func runStoryMode(ctx context.Context, o opts, req executePlanRequest, selector 
 	// an epic outside the repository keeps its absolute path in the task text and is never committed
 	epicName := epicFile
 	if rel, inside := repoRelPath(req.GitSvc.Root(), epicFile); inside {
-		epicName, req.EpicFile = rel, epicFile
+		// the resolved path, so git and the worktree copy get the file that a symlink points to
+		epicName, req.EpicFile = rel, filepath.Join(req.GitSvc.Root(), filepath.FromSlash(rel))
 	}
 
 	epic := design.Parse(data)
@@ -1375,11 +1376,11 @@ func runStoryMode(ctx context.Context, o opts, req executePlanRequest, selector 
 }
 
 // repoRelPath returns path relative to the repository root, with forward slashes. inside is false for
-// a path outside the repository, which no git call accepts. symlinks in the directory of path are
-// resolved, as the git service does, because its root has them resolved.
+// a path outside the repository, which no git call accepts. all symlinks of path are resolved: the git
+// service has a resolved root, and a link that points out of the repository must count as outside.
 func repoRelPath(root, path string) (rel string, inside bool) {
-	if dir, err := filepath.EvalSymlinks(filepath.Dir(path)); err == nil {
-		path = filepath.Join(dir, filepath.Base(path))
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
 	}
 	rel, err := filepath.Rel(root, path)
 	if err != nil || strings.HasPrefix(rel, "..") {
