@@ -82,6 +82,7 @@ type planReviewEnv struct {
 	custom   *executor.CustomExecutor
 	runner   *fakeCustomRunner
 	cfg      Config
+	kind     PlanKind // the zero value reviews a plan
 	holder   *status.PhaseHolder
 	policy   *testPolicy
 	answers  []string
@@ -122,9 +123,15 @@ func newPlanReviewEnv(t *testing.T, reviewer string) *planReviewEnv {
 		PlanRevisionPromptFunc: func(planFile, description, findings string) string {
 			return "revision prompt " + findings
 		},
+		DesignReviewPromptFunc: func(epicFile, description string) string {
+			return "design review prompt " + epicFile + " " + description
+		},
+		DesignRevisionPromptFunc: func(epicFile, description, findings string) string {
+			return "design revision prompt " + findings
+		},
 	}
 	e.input = &inputCollectorMock{AskQuestionFunc: func(_ context.Context, question string, _ []string) (string, error) {
-		if question == planReviewerQuestion && e.reviewer != "" {
+		if (question == planReviewerQuestion || question == designReviewerQuestion) && e.reviewer != "" {
 			return e.reviewer, nil
 		}
 		if len(e.answers) == 0 {
@@ -152,7 +159,7 @@ func (e *planReviewEnv) withCustom(output string) {
 
 func (e *planReviewEnv) phase() *PlanReviewPhase {
 	return NewPlanReviewPhase(PlanReviewPhaseOpts{
-		Cfg: e.cfg, Log: e.log, Planner: e.planner, External: e.externalIface(), Custom: e.custom,
+		Kind: e.kind, Cfg: e.cfg, Log: e.log, Planner: e.planner, External: e.externalIface(), Custom: e.custom,
 		Policy: e.policy, Prompts: e.prompts,
 		Deps:        &Deps{InputCollector: e.input, RepoState: e.reader},
 		PhaseHolder: e.holder,
@@ -831,4 +838,393 @@ func TestResolveReviewerHelpers(t *testing.T) {
 		assert.Equal(t, "abcdef12", shortHash("abcdef1234567"))
 		assert.Equal(t, "abc", shortHash("abc"))
 	})
+}
+
+// designReview turns the fixture into a design review of an epic that passes the format check.
+func (e *planReviewEnv) designReview() {
+	e.t.Helper()
+	e.kind = KindDesign
+	require.NoError(e.t, os.WriteFile(e.planFile, []byte(validDesign), 0o600))
+}
+
+// lines returns the section headers and the printed lines, without the text of an OS error, which
+// holds a temp path and differs by platform.
+func (e *planReviewEnv) lines() []string {
+	var out []string
+	for _, event := range e.events.all() {
+		line, printed := strings.CutPrefix(event, "print: ")
+		if !printed && !strings.HasPrefix(event, "section: ") {
+			continue
+		}
+		line, _, _ = strings.Cut(line, ": open ")
+		out = append(out, line)
+	}
+	return out
+}
+
+// TestPlanReviewPhase_Run_LogLines pins each line of a plan review and of a design review verbatim.
+// drivers such as autopilot read them, so a change here changes a contract.
+func TestPlanReviewPhase_Run_LogLines(t *testing.T) {
+	const (
+		round1   = "section: plan review round 1"
+		round2   = "section: plan review round 2"
+		findings = "plan review findings:"
+	)
+	reviews := func(results ...executor.Result) func(e *planReviewEnv) {
+		return func(e *planReviewEnv) { e.planner.RunFunc = fixedResults(results...) }
+	}
+	found := executor.Result{Output: findingsOutput}
+	ready := executor.Result{Signal: status.PlanReady}
+
+	tests := []struct {
+		name     string
+		reviewer string
+		answers  []string
+		setup    func(e *planReviewEnv)
+		plan     []string
+		design   []string
+	}{
+		{
+			name: "skip", reviewer: reviewerOptionSkip,
+			plan: []string{"plan review skipped"}, design: []string{"design review skipped"},
+		},
+		{
+			name: "unknown choice", reviewer: "banana",
+			plan: []string{`warning: unknown reviewer choice "banana", skipping plan review`, "plan review skipped"},
+			design: []string{`warning: unknown reviewer choice "banana", skipping design review`,
+				"design review skipped"},
+		},
+		{
+			name: "revision then no issues", answers: []string{findingsOptionAll, reviewerOptionSame},
+			setup: reviews(found, ready, executor.Result{Output: noIssuesSentinel}),
+			plan: []string{round1, findings, "applying selected findings to the plan...", "plan revised",
+				round2, "plan review found no issues"},
+			design: []string{round1, findings, "applying selected findings to the epic...", "design revised",
+				round2, "design review found no issues"},
+		},
+		{
+			name: "no findings selected", answers: []string{findingsOptionNone}, setup: reviews(found),
+			plan:   []string{round1, findings, "no findings selected, plan left unchanged"},
+			design: []string{round1, findings, "no findings selected, epic left unchanged"},
+		},
+		{
+			name: "revision without PLAN_READY", answers: []string{findingsOptionAll}, setup: reviews(found),
+			plan: []string{round1, findings, "applying selected findings to the plan...",
+				"warning: plan revision ended without PLAN_READY, plan review ends"},
+			design: []string{round1, findings, "applying selected findings to the epic...",
+				"warning: design revision ended without PLAN_READY, design review ends"},
+		},
+		{
+			name: "unparseable output", setup: reviews(executor.Result{Output: "fine"}),
+			plan:   []string{round1, "warning: plan review output has no findings in the expected format, skipping"},
+			design: []string{round1, "warning: design review output has no findings in the expected format, skipping"},
+		},
+		{
+			name: "no output", setup: reviews(executor.Result{}),
+			plan:   []string{round1, "warning: plan review returned no output, skipping"},
+			design: []string{round1, "warning: design review returned no output, skipping"},
+		},
+		{
+			name: "reviewer failed", setup: reviews(executor.Result{Error: errors.New("exit 1")}),
+			plan:   []string{round1, "warning: claude plan review failed: exit 1"},
+			design: []string{round1, "warning: claude design review failed: exit 1"},
+		},
+		{
+			name:   "plan file missing",
+			setup:  func(e *planReviewEnv) { require.NoError(e.t, os.Remove(e.planFile)) },
+			plan:   []string{round1, "warning: cannot read plan file for plan review: read plan file"},
+			design: []string{round1, "warning: cannot read epic file for design review: read epic file"},
+		},
+		{
+			name: "no repo state", answers: []string{findingsOptionNone},
+			setup: func(e *planReviewEnv) {
+				e.reader.headErr = errors.New("no git")
+				e.planner.RunFunc = fixedResults(found)
+			},
+			plan: []string{round1, "warning: repo state unavailable, read-only guard checks the plan file only: read HEAD: no git",
+				findings, "no findings selected, plan left unchanged"},
+			design: []string{round1, "warning: repo state unavailable, read-only guard checks the epic file only: read HEAD: no git",
+				findings, "no findings selected, epic left unchanged"},
+		},
+		{
+			name: "repo state lost during the review", answers: []string{findingsOptionNone},
+			setup: func(e *planReviewEnv) {
+				e.planner.RunFunc = func(context.Context, string) executor.Result {
+					e.reader.statusErr = errors.New("git died")
+					return found
+				}
+			},
+			plan: []string{round1,
+				"warning: repo state unreadable after plan review, read-only guard checks the plan file only: read status: git died",
+				findings, "no findings selected, plan left unchanged"},
+			design: []string{round1,
+				"warning: repo state unreadable after design review, read-only guard checks the epic file only: read status: git died",
+				findings, "no findings selected, epic left unchanged"},
+		},
+		{
+			name: "guard tripped",
+			setup: func(e *planReviewEnv) {
+				e.planner.RunFunc = func(context.Context, string) executor.Result {
+					e.tamperPlan()
+					writeGuardFile(e.t, e.reader.root, "main.go", "package main")
+					e.reader.status = zStatus("?? docs/plans/p.md", "?? main.go")
+					e.reader.head = "bbbbbbbbbbbb"
+					return found
+				}
+			},
+			plan: []string{round1,
+				"warning: plan review changed the plan file, restored it from the saved copy",
+				"warning: plan review is read-only but the repository changed during the review: main.go (HEAD moved from aaa to bbbbbbbb)",
+				"note: ralphex does not revert these changes; check them with git status",
+				"warning: findings of this review round are discarded, plan review ends"},
+			design: []string{round1,
+				"warning: design review changed the epic file, restored it from the saved copy",
+				"warning: design review is read-only but the repository changed during the review: main.go (HEAD moved from aaa to bbbbbbbb)",
+				"note: ralphex does not revert these changes; check them with git status",
+				"warning: findings of this review round are discarded, design review ends"},
+		},
+		{
+			name: "restore failed",
+			setup: func(e *planReviewEnv) {
+				e.planner.RunFunc = func(context.Context, string) executor.Result {
+					require.NoError(e.t, os.Remove(e.planFile))
+					require.NoError(e.t, os.Mkdir(e.planFile, 0o700))
+					return found
+				}
+			},
+			plan: []string{round1,
+				"warning: plan review changed the plan file and it could not be restored: restore plan file",
+				"warning: findings of this review round are discarded, plan review ends"},
+			design: []string{round1,
+				"warning: design review changed the epic file and it could not be restored: restore epic file",
+				"warning: findings of this review round are discarded, design review ends"},
+		},
+	}
+
+	for _, tc := range tests {
+		for _, kind := range []PlanKind{KindPlan, KindDesign} {
+			name, want := tc.name+"/plan", tc.plan
+			if kind == KindDesign {
+				name, want = tc.name+"/design", tc.design
+			}
+			t.Run(name, func(t *testing.T) {
+				reviewer := tc.reviewer
+				if reviewer == "" {
+					reviewer = reviewerOptionSame
+				}
+				e := newPlanReviewEnv(t, "")
+				if kind == KindDesign {
+					e.designReview()
+				}
+				e.answers = append([]string{reviewer}, tc.answers...)
+				if tc.setup != nil {
+					tc.setup(e)
+				}
+
+				require.NoError(t, e.run(t.Context()))
+
+				assert.Equal(t, want, e.lines())
+			})
+		}
+	}
+}
+
+func TestPlanReviewPhase_Run_LastRoundAndErrorTexts(t *testing.T) {
+	tests := []struct {
+		kind        PlanKind
+		lastLine    string
+		noFile      string
+		noCollector string
+		canceled    string
+	}{
+		{
+			kind: KindPlan, lastLine: "max plan review rounds (5) reached, continuing...",
+			noFile:      "plan file required for plan review",
+			noCollector: "input collector required for plan review",
+			canceled:    "plan review: context canceled",
+		},
+		{
+			kind: KindDesign, lastLine: "max design review rounds (5) reached, continuing...",
+			noFile:      "epic file required for design review",
+			noCollector: "input collector required for design review",
+			canceled:    "design review: context canceled",
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.canceled, func(t *testing.T) {
+			e := newPlanReviewEnv(t, reviewerOptionSame)
+			if tc.kind == KindDesign {
+				e.designReview()
+			}
+			for range maxPlanReviewRounds {
+				e.answers = append(e.answers, findingsOptionAll)
+			}
+			e.planner.RunFunc = func(_ context.Context, prompt string) executor.Result {
+				if strings.Contains(prompt, "revision prompt") {
+					return executor.Result{Signal: status.PlanReady}
+				}
+				return executor.Result{Output: findingsOutput}
+			}
+
+			require.NoError(t, e.run(t.Context()))
+			lines := e.lines()
+			assert.Equal(t, tc.lastLine, lines[len(lines)-1])
+
+			require.EqualError(t, e.phase().Run(t.Context(), PlanReviewRequest{}), tc.noFile)
+
+			p := e.phase()
+			p.deps = &Deps{}
+			require.EqualError(t, p.Run(t.Context(), PlanReviewRequest{PlanFile: e.planFile}), tc.noCollector)
+
+			ctx, cancel := context.WithCancel(t.Context())
+			cancel()
+			require.EqualError(t, e.run(ctx), tc.canceled)
+		})
+	}
+}
+
+func TestPlanReviewPhase_Run_DesignQuestionAndPrompts(t *testing.T) {
+	e := newPlanReviewEnv(t, "")
+	e.designReview()
+	e.answers = []string{reviewerOptionExternal, findingsOptionAll, reviewerOptionSkip}
+	e.external.RunFunc = fixedResults(executor.Result{Output: findingsOutput})
+	e.planner.RunFunc = fixedResults(executor.Result{Signal: status.PlanReady})
+
+	require.NoError(t, e.run(t.Context()))
+
+	const question = "Review the design before planning?"
+	assert.Equal(t, []string{question, findingsQuestion, question}, questionTexts(e.input))
+	assert.Equal(t, []string{reviewerOptionExternal, reviewerOptionSame, reviewerOptionSkip},
+		e.input.AskQuestionCalls()[0].Options)
+	assert.Contains(t, e.events.all(), "question: "+question+" | External reviewer,Same agent,Skip review")
+	require.Len(t, e.external.RunCalls(), 1)
+	assert.Equal(t, "design review prompt "+e.planFile+" add feature", e.external.RunCalls()[0].Prompt)
+	require.Len(t, e.planner.RunCalls(), 1)
+	assert.Equal(t, "design revision prompt 1. MAJOR: Task 2 - wrong test command\n2. MINOR: Overview - typo",
+		e.planner.RunCalls()[0].Prompt)
+	assert.Empty(t, e.prompts.PlanReviewPromptCalls())
+	assert.Empty(t, e.prompts.PlanRevisionPromptCalls())
+	assert.Equal(t, status.PhasePlan, e.holder.Get())
+}
+
+func TestPlanReviewPhase_Run_DesignFormatCheck(t *testing.T) {
+	const warning = "warning: epic format: " + designProblem
+	ready := ExecutionResult{Result: executor.Result{Signal: status.PlanReady}}
+
+	tests := []struct {
+		name     string
+		kind     PlanKind
+		content  string // epic that the revision session leaves behind
+		revision ExecutionResult
+		wantErr  bool
+		want     []string // lines after "applying selected findings to the ...", before the next round
+	}{
+		{name: "valid epic", kind: KindDesign, content: validDesign, revision: ready, want: []string{"design revised"}},
+		{
+			name: "problem after a revision", kind: KindDesign, content: invalidDesign, revision: ready,
+			want: []string{"design revised", warning},
+		},
+		{
+			name: "no PLAN_READY", kind: KindDesign, content: invalidDesign,
+			want: []string{"warning: design revision ended without PLAN_READY, design review ends", warning},
+		},
+		{
+			name: "timeout", kind: KindDesign, content: invalidDesign, revision: ExecutionResult{TimedOut: true},
+			want: []string{"warning: claude session timed out, skipping", warning},
+		},
+		{
+			name: "failed session", kind: KindDesign, content: invalidDesign,
+			revision: ExecutionResult{Result: executor.Result{Error: errors.New("exit 1")}},
+			want:     []string{"warning: claude design review failed: exit 1", warning},
+		},
+		{
+			name: "pattern error", kind: KindDesign, content: invalidDesign, wantErr: true,
+			revision: ExecutionResult{Result: executor.Result{Error: &executor.PatternMatchError{Pattern: "quota"}}},
+			want:     []string{warning},
+		},
+		{name: "plan has no format check", kind: KindPlan, content: invalidDesign, revision: ready, want: []string{"plan revised"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newPlanReviewEnv(t, reviewerOptionSame)
+			if tc.kind == KindDesign {
+				e.designReview()
+			}
+			e.answers = []string{findingsOptionAll}
+			e.policy = newScriptedTestPolicy(&printAdapter{log: e.events},
+				ExecutionResult{Result: executor.Result{Output: findingsOutput}}, tc.revision,
+				ExecutionResult{Result: executor.Result{Output: noIssuesSentinel}})
+			p := e.phase()
+			p.policy = &afterRevisionPolicy{Policy: e.policy, write: func() {
+				require.NoError(t, os.WriteFile(e.planFile, []byte(tc.content), 0o600))
+			}}
+
+			err := p.Run(t.Context(), PlanReviewRequest{PlanFile: e.planFile, Description: "add feature"})
+
+			assert.Equal(t, tc.wantErr, err != nil, "%v", err)
+			var got []string
+			after := false
+			for _, line := range e.lines() {
+				if strings.HasPrefix(line, "section: ") {
+					after = false
+				}
+				// the other lines of the policy name the pattern match, not the review
+				if after && (strings.HasPrefix(line, "warning: ") || strings.HasSuffix(line, " revised")) {
+					got = append(got, line)
+				}
+				if strings.HasPrefix(line, "applying selected findings") {
+					after = true
+				}
+			}
+			assert.Equal(t, tc.want, got, e.events.all())
+			if tc.revision.Result.Signal == status.PlanReady {
+				assert.Equal(t, 2, e.events.count("section:", ""), "a format problem never ends the review")
+			}
+		})
+	}
+}
+
+// afterRevisionPolicy edits the reviewed file when a revision session runs.
+type afterRevisionPolicy struct {
+	Policy
+	write func()
+}
+
+func (p *afterRevisionPolicy) Run(ctx context.Context, run func(context.Context, string) executor.Result, prompt, tool string) ExecutionResult {
+	if strings.Contains(prompt, "revision prompt") {
+		p.write()
+	}
+	return p.Policy.Run(ctx, run, prompt, tool)
+}
+
+func TestPlanReviewPhase_Run_DesignRevisionRemovesEpic(t *testing.T) {
+	e := newPlanReviewEnv(t, reviewerOptionSame)
+	e.designReview()
+	e.answers = []string{findingsOptionAll}
+	e.planner.RunFunc = func(_ context.Context, prompt string) executor.Result {
+		if strings.Contains(prompt, "revision prompt") {
+			require.NoError(t, os.Remove(e.planFile))
+			return executor.Result{}
+		}
+		return executor.Result{Output: findingsOutput}
+	}
+
+	require.NoError(t, e.run(t.Context()))
+
+	assert.True(t, e.events.has("print: warning: cannot read epic file for the format check", ""), e.events.all())
+}
+
+func TestPlanReviewPhase_Run_DesignGuardRestoresEpic(t *testing.T) {
+	e := newPlanReviewEnv(t, reviewerOptionSame)
+	e.designReview()
+	e.planner.RunFunc = func(context.Context, string) executor.Result {
+		e.tamperPlan()
+		return executor.Result{Output: findingsOutput}
+	}
+
+	require.NoError(t, e.run(t.Context()))
+
+	assert.Equal(t, validDesign, e.readPlan(), "the guard restores the epic")
+	assert.Empty(t, findingsCalls(e.input))
+	assert.Empty(t, e.prompts.DesignRevisionPromptCalls())
 }

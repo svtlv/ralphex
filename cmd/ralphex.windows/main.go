@@ -20,6 +20,7 @@ import (
 	"github.com/jessevdk/go-flags"
 
 	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/design"
 	"github.com/svtlv/ralphex/pkg/git"
 	"github.com/svtlv/ralphex/pkg/input"
 	"github.com/svtlv/ralphex/pkg/notify"
@@ -37,6 +38,7 @@ type opts struct {
 	MaxExternalIterations   int           `long:"max-external-iterations" default:"0" description:"override external review iteration limit (0 = auto)"`
 	ReviewPatience          int           `long:"review-patience" default:"0" description:"terminate external review after N unchanged rounds (0 = disabled)"`
 	PlanModel               string        `long:"plan-model" description:"model for plan creation as model[:effort] (falls back to --task-model)"`
+	DesignModel             string        `long:"design-model" description:"model for design creation and design review as model[:effort] (falls back to --plan-model, then --task-model)"`
 	TaskModel               string        `long:"task-model" description:"model for task execution as model[:effort] (e.g., opus, opus:high, :medium)"`
 	ReviewModel             string        `long:"review-model" description:"model for review phases as model[:effort] (falls back to --task-model)"`
 	ClaudeCommand           string        `long:"claude-command" description:"override claude-compatible command for this run"`
@@ -53,12 +55,15 @@ type opts struct {
 	IdleTimeout             time.Duration `long:"idle-timeout" description:"kill claude/codex executor session after no output for this duration (e.g. 5m, 10m)"`
 	SkipFinalize            bool          `long:"skip-finalize" description:"skip finalize step even if enabled in config"`
 	PreserveAnthropicAPIKey bool          `long:"preserve-anthropic-api-key" description:"pass ANTHROPIC_API_KEY through to claude (for users authenticating Claude Code via API key rather than OAuth/keychain)"`
-	Codex                   bool          `long:"codex" description:"use codex CLI as the executor for task, review, and finalize phases (skips external review)"`
+	Codex                   bool          `long:"codex" description:"use codex CLI as the executor for plan and design creation, task, review, and finalize phases (skips external review)"`
 	PassClaudeMd            bool          `long:"pass-claude-md" description:"pass project CLAUDE.md to codex via project_doc_fallback_filenames; user-level ~/.claude/CLAUDE.md is NOT auto-passed but a one-time setup hint is shown (codex executor only)"`
 	Worktree                bool          `long:"worktree" description:"run in isolated git worktree"`
 	Branch                  string        `long:"branch" description:"override branch name for worktree/branch creation (default: derived from plan filename)"`
 	PlanDescription         string        `long:"plan" description:"create plan interactively (enter plan description)"`
 	PlanReview              bool          `long:"plan-review" description:"review an existing plan file before implementation (plan file as argument, optional)"`
+	Story                   string        `long:"story" description:"plan one story of an epic (story id; epic file as argument, optional)"`
+	Design                  string        `long:"design" description:"write a design epic interactively (enter the task)"`
+	DesignReview            bool          `long:"design-review" description:"review an existing design epic (epic file as argument, optional)"`
 	Debug                   bool          `short:"d" long:"debug" description:"enable debug logging"`
 	NoColor                 bool          `long:"no-color" description:"disable color output"`
 	Version                 bool          `short:"v" long:"version" description:"print version and exit"`
@@ -71,7 +76,7 @@ type opts struct {
 	DumpDefaults            string        `long:"dump-defaults" description:"extract raw embedded defaults to specified directory"`
 	ConfigDir               string        `long:"config-dir" env:"RALPHEX_CONFIG_DIR" description:"custom config directory"`
 
-	PlanFile string `positional-arg-name:"plan-file" description:"path to plan file (optional, uses fzf if omitted)"`
+	PlanFile string `positional-arg-name:"plan-file" description:"path to plan file (optional, uses fzf if omitted); the epic file with --story or --design-review"`
 
 	// set by markFlagsSet after parsing; true when the flag was explicitly provided on the CLI
 	waitSet           bool
@@ -82,6 +87,8 @@ type opts struct {
 	claudeArgsSet         bool
 	externalReviewToolSet bool
 	customReviewScriptSet bool
+	storySet              bool
+	designSet             bool
 }
 
 // markFlagsSet detects which duration flags were explicitly provided on the CLI
@@ -97,6 +104,8 @@ func (o *opts) markFlagsSet(parser *flags.Parser) {
 	o.claudeArgsSet = isFlagSet(parser, "claude-args")
 	o.externalReviewToolSet = isFlagSet(parser, "external-review-tool")
 	o.customReviewScriptSet = isFlagSet(parser, "custom-review-script")
+	o.storySet = isFlagSet(parser, "story")
+	o.designSet = isFlagSet(parser, "design")
 }
 
 var revision = "unknown"
@@ -135,7 +144,8 @@ func (stderrLog) Print(format string, args ...any) {
 // startupInfo holds parameters for printing startup information.
 type startupInfo struct {
 	PlanFile                string
-	PlanDescription         string // used for plan mode instead of PlanFile
+	PlanDescription         string // used for plan and design mode instead of PlanFile
+	DesignModel             string // model[:effort] spec of the design session; empty outside the design modes
 	Branch                  string
 	Mode                    processor.Mode
 	MaxIterations           int
@@ -165,6 +175,8 @@ type executePlanRequest struct {
 	WtPreserve     *atomic.Bool        // set on archive failure to keep the worktree; nil when not in worktree mode
 	ProgressLog    *progress.Logger    // pre-created logger (worktree mode); nil in normal mode
 	PhaseHolder    *status.PhaseHolder // pre-created holder (worktree mode); nil in normal mode
+	EpicFile       string              // absolute path of the epic of a --story run; empty without one or outside the repository
+	ProgressStem   string              // progress filename stem of plan creation; empty = derive from the description
 }
 
 // worktreeCleanupFn holds a worktree cleanup function with mutex for safe cross-goroutine access.
@@ -324,37 +336,7 @@ func run(ctx context.Context, o opts) error {
 	// create plan selector for use by plan selection and plan mode
 	selector := plan.NewSelector(cfg.PlansDir, colors)
 
-	// plan mode has different flow - doesn't require plan file selection
-	if mode == processor.ModePlan {
-		return runPlanMode(ctx, o, executePlanRequest{
-			Mode:           processor.ModePlan,
-			GitSvc:         gitSvc,
-			Config:         cfg,
-			Colors:         colors,
-			DefaultBranch:  defaultBranch,
-			BaseRef:        baseRef,
-			NotifySvc:      notifySvc,
-			WtCleanup:      wtCleanup,
-			BranchOverride: o.Branch,
-		}, selector)
-	}
-
-	// plan-review mode reviews an existing plan without a branch or worktree
-	if mode == processor.ModePlanReview {
-		return runPlanReviewMode(ctx, o, executePlanRequest{
-			Mode:           processor.ModePlanReview,
-			GitSvc:         gitSvc,
-			Config:         cfg,
-			Colors:         colors,
-			DefaultBranch:  defaultBranch,
-			BaseRef:        baseRef,
-			NotifySvc:      notifySvc,
-			WtCleanup:      wtCleanup,
-			BranchOverride: o.Branch,
-		}, selector)
-	}
-
-	return selectAndExecutePlan(ctx, o, executePlanRequest{
+	req := executePlanRequest{
 		Mode:           mode,
 		GitSvc:         gitSvc,
 		Config:         cfg,
@@ -364,7 +346,34 @@ func run(ctx context.Context, o opts) error {
 		NotifySvc:      notifySvc,
 		WtCleanup:      wtCleanup,
 		BranchOverride: o.Branch,
-	}, selector)
+	}
+
+	if runMode := documentModeRunner(o, mode); runMode != nil {
+		return runMode(ctx, o, req, selector)
+	}
+	return selectAndExecutePlan(ctx, o, req, selector)
+}
+
+// documentModeRunner returns the run function of a mode that creates or reviews a document and has
+// its own flow, with no plan to execute selected first. it returns nil for every other mode.
+func documentModeRunner(o opts, mode processor.Mode) func(context.Context, opts, executePlanRequest, *plan.Selector) error {
+	switch mode {
+	case processor.ModePlan:
+		// --story is plan mode too: it only builds the plan description from an epic
+		if o.Story != "" {
+			return runStoryMode
+		}
+		return runPlanMode
+	case processor.ModeDesign:
+		return runDesignMode
+	case processor.ModeDesignReview:
+		return runDesignReviewMode
+	case processor.ModePlanReview:
+		// reviews an existing plan without a branch or worktree
+		return runPlanReviewMode
+	default:
+		return nil
+	}
 }
 
 // selectAndExecutePlan selects a plan file, sets up branch or worktree, and runs execution.
@@ -620,12 +629,13 @@ func executePlan(ctx context.Context, o opts, req executePlanRequest) error {
 	if o.Serve {
 		params := runHeaderParams(o, req.Config, req.Mode)
 		dashboard := web.NewDashboard(web.DashboardConfig{
-			BaseLog:         plr.baseLog,
-			Port:            o.Port,
-			Host:            o.Host,
-			PlanFile:        req.PlanFile,
-			Branch:          branch,
-			RunParams:       web.FormatRunParams(params.Executor, params.PlanModel, params.TaskModel, params.ReviewModel),
+			BaseLog:  plr.baseLog,
+			Port:     o.Port,
+			Host:     o.Host,
+			PlanFile: req.PlanFile,
+			Branch:   branch,
+			RunParams: web.FormatRunParams(params.Executor, params.DesignModel, params.PlanModel,
+				params.TaskModel, params.ReviewModel),
 			WatchDirs:       o.Watch,
 			ConfigWatchDirs: req.Config.WatchDirs,
 			Colors:          req.Colors,
@@ -723,7 +733,8 @@ func executePlan(ctx context.Context, o opts, req executePlanRequest) error {
 // restored; the worktree is removed unless the plan archive left state behind in it, in which
 // case it is kept for recovery. req.WtCleanup is populated for interrupt handler use.
 func runWithWorktree(ctx context.Context, o opts, req executePlanRequest) (err error) {
-	wtPath, planNeedsCommit, err := req.GitSvc.CreateWorktreeForPlan(req.PlanFile, req.DefaultBranch, req.BranchOverride)
+	wtPath, planNeedsCommit, err := req.GitSvc.CreateWorktreeForPlan(req.PlanFile, req.DefaultBranch,
+		req.BranchOverride, req.EpicFile)
 	if err != nil {
 		return fmt.Errorf("create worktree: %w", err)
 	}
@@ -814,7 +825,7 @@ func runWithWorktree(ctx context.Context, o opts, req executePlanRequest) (err e
 
 	// commit plan file on the feature branch (inside worktree), not on the default branch
 	if planNeedsCommit {
-		if commitErr := wtGitSvc.CommitPlanFile(req.PlanFile, req.GitSvc.Root()); commitErr != nil {
+		if commitErr := wtGitSvc.CommitPlanFile(req.PlanFile, req.GitSvc.Root(), req.EpicFile); commitErr != nil {
 			return fmt.Errorf("commit plan in worktree: %w", commitErr)
 		}
 	}
@@ -921,7 +932,8 @@ func checkCodexDep(cfg *config.Config) error {
 // isWatchOnlyMode returns true if running in watch-only mode.
 // watch-only mode runs the web dashboard without executing any plan.
 func isWatchOnlyMode(o opts, configWatchDirs []string) bool {
-	return o.Serve && o.PlanFile == "" && o.PlanDescription == "" && (len(o.Watch) > 0 || len(configWatchDirs) > 0)
+	return o.Serve && o.PlanFile == "" && o.PlanDescription == "" && o.Story == "" && o.Design == "" &&
+		!o.DesignReview && !o.PlanReview && (len(o.Watch) > 0 || len(configWatchDirs) > 0)
 }
 
 // runWatchOnly starts the web dashboard in watch-only mode without plan execution.
@@ -941,7 +953,11 @@ func runWatchOnly(ctx context.Context, o opts, cfg *config.Config, colors *progr
 // determineMode returns the execution mode based on CLI flags.
 func determineMode(o opts) processor.Mode {
 	switch {
-	case o.PlanDescription != "":
+	case o.Design != "":
+		return processor.ModeDesign
+	case o.DesignReview:
+		return processor.ModeDesignReview
+	case o.PlanDescription != "" || o.Story != "":
 		return processor.ModePlan
 	case o.PlanReview:
 		return processor.ModePlanReview
@@ -1028,6 +1044,15 @@ func shouldMovePlan(req executePlanRequest) bool {
 
 // validateFlags checks for conflicting CLI flags.
 func validateFlags(o opts) error {
+	if err := validateDesignReviewFlags(o); err != nil {
+		return err
+	}
+	if err := validateDesignFlags(o); err != nil {
+		return err
+	}
+	if err := validateStoryFlags(o); err != nil {
+		return err
+	}
 	if o.PlanDescription != "" && o.PlanFile != "" {
 		return errors.New("--plan flag conflicts with plan file argument; use one or the other")
 	}
@@ -1049,27 +1074,90 @@ func validateFlags(o opts) error {
 	return nil
 }
 
+// flagConflict is a flag or argument that a mode flag cannot be combined with.
+type flagConflict struct {
+	set  bool
+	flag string
+}
+
+// checkFlagConflicts returns an error for the first set conflict of the mode flag name.
+func checkFlagConflicts(name string, conflicts []flagConflict) error {
+	for _, c := range conflicts {
+		if c.set {
+			return fmt.Errorf("%s flag conflicts with %s; use one or the other", name, c.flag)
+		}
+	}
+	return nil
+}
+
+// validateDesignFlags checks --design for an empty value, and for conflicts with other mode flags and
+// with a file argument.
+func validateDesignFlags(o opts) error {
+	if !o.designSet && o.Design == "" {
+		return nil
+	}
+	if strings.TrimSpace(o.Design) == "" {
+		return errors.New(`--design needs a task, for example --design="add data export"`)
+	}
+	return checkFlagConflicts("--design", []flagConflict{
+		{o.PlanDescription != "", "--plan"},
+		{o.storySet || o.Story != "", "--story"},
+		{o.PlanReview, "--plan-review"},
+		{o.Review, "--review"},
+		{o.ExternalOnly, "--external-only"},
+		{o.CodexOnly, "--codex-only"},
+		{o.TasksOnly, "--tasks-only"},
+		{o.PlanFile != "", "a file argument"},
+	})
+}
+
+// validateDesignReviewFlags checks --design-review for conflicts with other mode flags.
+func validateDesignReviewFlags(o opts) error {
+	if !o.DesignReview {
+		return nil
+	}
+	return checkFlagConflicts("--design-review", []flagConflict{
+		{o.designSet || o.Design != "", "--design"},
+		{o.PlanDescription != "", "--plan"},
+		{o.storySet || o.Story != "", "--story"},
+		{o.PlanReview, "--plan-review"},
+		{o.Review, "--review"},
+		{o.ExternalOnly, "--external-only"},
+		{o.CodexOnly, "--codex-only"},
+		{o.TasksOnly, "--tasks-only"},
+	})
+}
+
 // validatePlanReviewFlags checks --plan-review for conflicts with other mode flags.
 func validatePlanReviewFlags(o opts) error {
 	if !o.PlanReview {
 		return nil
 	}
-	conflicts := []struct {
-		set  bool
-		flag string
-	}{
+	return checkFlagConflicts("--plan-review", []flagConflict{
 		{o.PlanDescription != "", "--plan"},
 		{o.Review, "--review"},
 		{o.ExternalOnly, "--external-only"},
 		{o.CodexOnly, "--codex-only"},
 		{o.TasksOnly, "--tasks-only"},
+	})
+}
+
+// validateStoryFlags checks --story for an empty value and for conflicts with other mode flags.
+func validateStoryFlags(o opts) error {
+	if !o.storySet && o.Story == "" {
+		return nil
 	}
-	for _, c := range conflicts {
-		if c.set {
-			return fmt.Errorf("--plan-review flag conflicts with %s; use one or the other", c.flag)
-		}
+	if strings.TrimSpace(o.Story) == "" {
+		return errors.New("--story needs a story id, for example --story=1")
 	}
-	return nil
+	return checkFlagConflicts("--story", []flagConflict{
+		{o.PlanDescription != "", "--plan"},
+		{o.PlanReview, "--plan-review"},
+		{o.Review, "--review"},
+		{o.ExternalOnly, "--external-only"},
+		{o.CodexOnly, "--codex-only"},
+		{o.TasksOnly, "--tasks-only"},
+	})
 }
 
 // createRunner creates a processor.Runner with the given configuration.
@@ -1121,11 +1209,15 @@ func createRunner(req executePlanRequest, o opts, log processor.Logger, holder *
 }
 
 func printStartupInfo(info startupInfo, colors *progress.Colors) {
-	if info.Mode == processor.ModePlan {
-		colors.Info().Printf("starting interactive plan creation\n")
+	if info.Mode == processor.ModePlan || info.Mode == processor.ModeDesign {
+		// the mode names are the words for what the run creates
+		colors.Info().Printf("starting interactive %s creation\n", info.Mode)
 		colors.Info().Printf("request: %s\n", info.PlanDescription)
 		colors.Info().Printf("branch: %s (max %d iterations)\n", info.Branch, info.MaxIterations)
 		colors.Info().Printf("progress log: %s\n", toRelPath(info.ProgressPath))
+		if info.DesignModel != "" {
+			colors.Info().Printf("design model: %s\n", info.DesignModel)
+		}
 		printExecutorInfo(info, colors)
 		if info.PreserveAnthropicAPIKey {
 			colors.Warn().Printf("auth: ANTHROPIC_API_KEY passthrough enabled\n")
@@ -1134,17 +1226,26 @@ func printStartupInfo(info startupInfo, colors *progress.Colors) {
 		return
 	}
 
-	if info.Mode == processor.ModePlanReview {
-		// plan review runs a capped number of rounds, not max_iterations
+	// the review modes run a capped number of rounds, not max_iterations
+	switch info.Mode {
+	case processor.ModePlanReview:
 		colors.Info().Printf("starting plan review\n")
-	} else {
+		displayMeta(colors, 0, info.PlanFile, "", info.Branch, info.ProgressPath)
+	case processor.ModeDesignReview:
+		colors.Info().Printf("starting design review\n")
+		colors.Info().Printf("epic: %s\n", toRelPath(info.PlanFile))
+		displayMeta(colors, 0, "", "", info.Branch, info.ProgressPath)
+		if info.DesignModel != "" {
+			colors.Info().Printf("design model: %s\n", info.DesignModel)
+		}
+	default:
 		modeStr := ""
 		if info.Mode != processor.ModeFull {
 			modeStr = fmt.Sprintf(" (%s mode)", info.Mode)
 		}
 		colors.Info().Printf("starting ralphex loop (max %d iterations)%s\n", info.MaxIterations, modeStr)
+		displayMeta(colors, 0, info.PlanFile, "", info.Branch, info.ProgressPath)
 	}
-	displayMeta(colors, 0, info.PlanFile, "", info.Branch, info.ProgressPath)
 	printExecutorInfo(info, colors)
 	if info.PreserveAnthropicAPIKey {
 		colors.Warn().Printf("auth: ANTHROPIC_API_KEY passthrough enabled\n")
@@ -1213,8 +1314,8 @@ func resolveSpec(cliVal, cfgVal string) string {
 // runHeaderParams returns the user-set run parameters recorded in the progress
 // file header (and shown in the web dashboard). only explicitly configured
 // values are included: the review model is recorded only when set directly
-// (not its task_model fallback), while plan mode records the effective plan
-// spec since plan_model falls back to task_model by design.
+// (not its task_model fallback), while the plan and design modes record the effective
+// spec since plan_model and design_model have fallbacks by design.
 func runHeaderParams(o opts, cfg *config.Config, mode processor.Mode) progress.RunParams {
 	p := progress.RunParams{}
 	if cfg == nil {
@@ -1222,6 +1323,10 @@ func runHeaderParams(o opts, cfg *config.Config, mode processor.Mode) progress.R
 	}
 	if cfg.Executor == config.ExecutorCodex {
 		p.Executor = config.ExecutorCodex
+	}
+	if isDesignMode(mode) {
+		p.DesignModel = resolveDesignSpec(o, cfg)
+		return p
 	}
 	if mode == processor.ModePlan || mode == processor.ModePlanReview {
 		p.PlanModel = resolvePlanSpec(o, cfg)
@@ -1237,6 +1342,28 @@ func resolvePlanSpec(o opts, cfg *config.Config) string {
 		return planSpec
 	}
 	return resolveSpec(o.TaskModel, cfg.TaskModel)
+}
+
+// isDesignMode reports whether mode creates or reviews an epic, so its session uses the design model.
+func isDesignMode(mode processor.Mode) bool {
+	return mode == processor.ModeDesign || mode == processor.ModeDesignReview
+}
+
+// resolveDesignSpec returns the model spec of the design modes: --design-model or design_model, then
+// the plan spec. a spec such as ":" is set, so it stops the fallback and keeps the CLI defaults.
+func resolveDesignSpec(o opts, cfg *config.Config) string {
+	if designSpec := resolveSpec(o.DesignModel, cfg.DesignModel); designSpec != "" {
+		return designSpec
+	}
+	return resolvePlanSpec(o, cfg)
+}
+
+// creationSpec returns the model spec of the session that creates or reviews the document of mode.
+func creationSpec(o opts, cfg *config.Config, mode processor.Mode) string {
+	if isDesignMode(mode) {
+		return resolveDesignSpec(o, cfg)
+	}
+	return resolvePlanSpec(o, cfg)
 }
 
 func resolveReviewSpec(o opts, cfg *config.Config) string {
@@ -1273,10 +1400,133 @@ func codexModelBanner(o opts, cfg *config.Config) codexBannerInfo {
 	return info
 }
 
-// codexPlanBanner resolves the codex model/effort for plan creation. plan_model
-// falls back to task_model, then to codex_model/codex_reasoning_effort defaults.
-func codexPlanBanner(o opts, cfg *config.Config) codexBannerInfo {
-	return codexBannerForSpec(resolvePlanSpec(o, cfg), cfg)
+// codexPlanBanner resolves the codex model/effort of the creation session of mode. plan_model
+// falls back to task_model, and design_model to plan_model first. an empty spec leaves the
+// codex_model/codex_reasoning_effort defaults.
+func codexPlanBanner(o opts, cfg *config.Config, mode processor.Mode) codexBannerInfo {
+	return codexBannerForSpec(creationSpec(o, cfg, mode), cfg)
+}
+
+// runStoryMode plans one story of an epic (--story). it selects and checks the epic, builds the task
+// text of the story and then runs plan mode with it. a bad epic or an unknown story id stops here,
+// before a progress file or a model session exists.
+func runStoryMode(ctx context.Context, o opts, req executePlanRequest, selector *plan.Selector) error {
+	// the path comes back absolute, so it stays valid after the chdir into a worktree
+	epicFile, err := selector.SelectEpic(ctx, o.PlanFile, filepath.Join(req.GitSvc.Root(), design.Dir))
+	if err != nil {
+		return fmt.Errorf("select epic: %w", err)
+	}
+	data, err := os.ReadFile(epicFile) //nolint:gosec // the epic path is the user's own argument
+	if err != nil {
+		return fmt.Errorf("read epic: %w", err)
+	}
+
+	// an epic outside the repository keeps its absolute path in the task text and is never committed
+	epicName := epicFile
+	if rel, inside := repoRelPath(req.GitSvc.Root(), epicFile); inside {
+		// the resolved path, so git and the worktree copy get the file that a symlink points to
+		epicName, req.EpicFile = rel, filepath.Join(req.GitSvc.Root(), filepath.FromSlash(rel))
+	}
+
+	epic := design.Parse(data)
+	if problems := epic.Check(); len(problems) > 0 {
+		return fmt.Errorf("epic %s is not ready, fix these problems and run the command again:\n- %s",
+			epicName, strings.Join(problems, "\n- "))
+	}
+	story, ok := epic.Story(o.Story)
+	if !ok {
+		ids := make([]string, 0, len(epic.Stories))
+		for _, s := range epic.Stories {
+			ids = append(ids, s.ID)
+		}
+		return fmt.Errorf("epic %s has no story %q, pass one of these ids with --story: %s",
+			epicName, o.Story, strings.Join(ids, ", "))
+	}
+
+	// ralphex keeps no story states, so the dependencies are information only
+	deps := "none"
+	if len(story.DependsOn) > 0 {
+		deps = strings.Join(story.DependsOn, ", ")
+	}
+	req.Colors.Info().Printf("story %s: %s\n", story.ID, story.Title)
+	req.Colors.Info().Printf("depends on: %s\n", deps)
+	printEpicCommitNote(req)
+
+	o.PlanDescription, _ = epic.Brief(story.ID, epicName) // the story exists, checked above
+	// the full epic file name keeps its date, so two epics with the same slug never share a file
+	req.ProgressStem = fmt.Sprintf("story-%s-%s", strings.TrimSuffix(filepath.Base(epicFile), ".md"), story.ID)
+	return runPlanMode(ctx, o, req, selector)
+}
+
+// repoRelPath returns path relative to the repository root, with forward slashes. inside is false for
+// a path outside the repository, which no git call accepts. all symlinks of path are resolved: the git
+// service has a resolved root, and a link that points out of the repository must count as outside.
+func repoRelPath(root, path string) (rel string, inside bool) {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		path = resolved
+	}
+	rel, err := filepath.Rel(root, path)
+	if err != nil || strings.HasPrefix(rel, "..") {
+		return "", false
+	}
+	return filepath.ToSlash(rel), true
+}
+
+// epicUncommitted reports whether the run has an epic with uncommitted changes. a failed status check
+// only warns, because the answer selects messages and nothing else.
+func epicUncommitted(req executePlanRequest) bool {
+	if req.EpicFile == "" {
+		return false
+	}
+	changed, err := req.GitSvc.FileHasChanges(req.EpicFile)
+	if err != nil {
+		req.Colors.Warn().Printf("warning: check epic status: %v\n", err)
+		return false
+	}
+	return changed
+}
+
+// printEpicCommitNote tells a user how an uncommitted epic reaches the repository.
+func printEpicCommitNote(req executePlanRequest) {
+	if epicUncommitted(req) {
+		req.Colors.Info().Printf("the epic is not committed: the story run commits it with the plan on the story branch\n")
+	}
+}
+
+// printEpicHint tells a user who did not continue with the implementation how the uncommitted epic of a
+// story reaches the story branch. a later "ralphex <plan>" run knows nothing about the epic.
+func printEpicHint(req executePlanRequest, planFile string) {
+	if !epicUncommitted(req) {
+		return
+	}
+	info := req.Colors.Info()
+	planPath, epicPath := toRelPath(planFile), toRelPath(req.EpicFile)
+	branch := req.GitSvc.EffectiveBranchName(planFile, req.BranchOverride)
+	program := programName(os.Args[0])
+
+	if req.Config.WorktreeEnabled {
+		// the epic does not block a worktree run, so a hint is enough
+		runFlags := "--worktree"
+		if req.BranchOverride != "" {
+			runFlags += " --branch=" + req.BranchOverride
+		}
+		info.Printf("\nthe epic %s is not committed, and a later \"%s %s %s\" run does not take it\n"+
+			"commit the epic on the story branch %s by hand\n", epicPath, program, runFlags, planPath, branch)
+		return
+	}
+
+	info.Printf("\nthe epic %s is not committed; before a later run, commit it with the plan on a story branch:\n", epicPath)
+	// an existing feature branch is the story branch; the default branch and a detached HEAD are not
+	current, curErr := req.GitSvc.CurrentBranch()
+	isDefault, defErr := req.GitSvc.IsDefaultBranch(req.DefaultBranch)
+	if curErr != nil || defErr != nil || current == "" || isDefault {
+		info.Printf("  git checkout -b %s   # leave out -b if the branch exists\n", branch)
+	} else {
+		branch = current
+	}
+	info.Printf("  git add -- \"%s\" \"%s\"\n", planPath, epicPath)
+	info.Printf("  git commit -m \"add plan: %s\" -- \"%s\" \"%s\"\n", branch, planPath, epicPath)
+	info.Printf("  %s \"%s\"\n", program, planPath)
 }
 
 // runPlanMode executes interactive plan creation mode.
@@ -1299,6 +1549,7 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 		Branch:          branch,
 		Params:          runHeaderParams(o, req.Config, processor.ModePlan),
 		NoColor:         o.NoColor,
+		Stem:            req.ProgressStem,
 	}, req.Colors, holder)
 	if err != nil {
 		return fmt.Errorf("create progress logger: %w", err)
@@ -1306,7 +1557,8 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 	// planCreationErr is scoped to the plan-creation phase only. If r.Run fails, the
 	// deferred Close writes "Failed:" so restart preserves Q&A history (issue #288).
 	// Follow-on execution errors (executePlan/runWithWorktree below) do not affect
-	// this log since plan creation already succeeded by that point.
+	// this log since plan creation already succeeded by that point. an interrupted
+	// continue question also sets it, so the restart keeps the plan state.
 	var planCreationErr error
 	defer func() { closePlanLog(baseLog, planCreationErr) }()
 
@@ -1324,22 +1576,13 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 	// create input collector
 	collector := newInputCollector(o.NoColor)
 
-	// record start time for finding the created plan
-	startTime := time.Now()
-
 	r := newPlanRunner(o, req, processor.Config{
 		PlanDescription: o.PlanDescription,
 		ProgressPath:    baseLog.Path(),
 		Mode:            processor.ModePlan,
 		MaxIterations:   maxIter,
 	}, baseLog, holder, collector, selector)
-	if req.GitSvc != nil {
-		// plan creation resumes the session of an interrupted iteration after a restart. the record
-		// sits beside the progress file, whose lock the run holds. --plan-review keeps no record
-		r.SetGitChecker(req.GitSvc)
-		r.SetSessionStore(session.NewStore(baseLog.Path()))
-		r.SetBranchReader(req.GitSvc)
-	}
+	setRestartStores(r, req, baseLog.Path())
 
 	// run the plan creation loop
 	if runErr := r.Run(ctx); runErr != nil {
@@ -1348,8 +1591,7 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 		return wrapped
 	}
 
-	// find the newly created plan file
-	planFile := selector.FindRecent(startTime)
+	planFile := r.PlanFile()
 	elapsed := baseLog.Elapsed()
 
 	// print completion message with plan file path if found
@@ -1366,10 +1608,263 @@ func runPlanMode(ctx context.Context, o opts, req executePlanRequest, selector *
 
 	// ask user if they want to continue with plan implementation
 	if !confirmContinue(ctx) {
+		// Ctrl+C is not a "no": a "Failed:" footer keeps the plan state, so the restart finds
+		// the written plan and asks again
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			planCreationErr = fmt.Errorf("continue question interrupted: %w", ctxErr)
+		}
+		printEpicHint(req, planFile)
 		return nil
 	}
 
 	return runImplementation(ctx, o, req, planFile)
+}
+
+// setRestartStores gives a creation runner the stores that a restart reads. their files sit beside the
+// progress file, whose lock the run holds. with the plan state, a restart shows the saved question or
+// draft again, or finds the file that is already written. with git, it also resumes the session of an
+// interrupted iteration. --plan-review keeps neither.
+func setRestartStores(r *processor.Runner, req executePlanRequest, progressPath string) {
+	r.SetPlanStateStore(session.NewPlanStateStore(progressPath))
+	if req.GitSvc != nil {
+		r.SetGitChecker(req.GitSvc)
+		r.SetSessionStore(session.NewStore(progressPath))
+		r.SetBranchReader(req.GitSvc)
+	}
+}
+
+// the last question of a design run and its fixed answers
+const (
+	startStoryQuestion = "Start the first story now?"
+	startNowAnswer     = "Start now"
+	stopHereAnswer     = "Stop here"
+)
+
+// runDesignMode writes an epic for the task of --design. when the user starts a story at the end, it
+// plans that story in this process. the design log is closed by then, so the result of the story
+// never changes the result of the design.
+func runDesignMode(ctx context.Context, o opts, req executePlanRequest, selector *plan.Selector) error {
+	epicFile, storyID, err := createDesign(ctx, o, req, selector)
+	if err != nil || storyID == "" {
+		return err
+	}
+	return startStory(ctx, o, req, selector, epicFile, storyID)
+}
+
+// runDesignReviewMode reviews an existing epic (--design-review). it ends as a design run does, and a
+// started story never changes the result of the review.
+func runDesignReviewMode(ctx context.Context, o opts, req executePlanRequest, selector *plan.Selector) error {
+	epicFile, storyID, err := reviewDesign(ctx, o, req, selector)
+	if err != nil || storyID == "" {
+		return err
+	}
+	return startStory(ctx, o, req, selector, epicFile, storyID)
+}
+
+// startStory plans a story of the epic that a design mode created or reviewed, as --story does. every
+// flag applies to the story, except the design flags.
+func startStory(ctx context.Context, o opts, req executePlanRequest, selector *plan.Selector,
+	epicFile, storyID string) error {
+	o.Design, o.DesignModel, o.designSet, o.DesignReview = "", "", false, false
+	o.Story, o.PlanFile = storyID, epicFile
+	req.Mode = processor.ModePlan
+	return runStoryMode(ctx, o, req, selector)
+}
+
+// createDesign runs the interactive design creation, which writes the epic, and asks whether to start
+// a story. storyID is empty when the run ends here. the function owns the design progress log: every
+// error, an interrupted last question included, ends the log with "Failed:", so a restart keeps the
+// saved state.
+func createDesign(ctx context.Context, o opts, req executePlanRequest,
+	selector *plan.Selector) (epicFile, storyID string, err error) {
+	if ignoreErr := req.GitSvc.EnsureLocalGitignore(); ignoreErr != nil {
+		return "", "", fmt.Errorf("ensure gitignore: %w", ignoreErr)
+	}
+
+	branch := getCurrentBranch(req.GitSvc)
+	holder := &status.PhaseHolder{}
+	baseLog, err := progress.NewLogger(progress.Config{
+		PlanDescription: o.Design,
+		Mode:            string(processor.ModeDesign),
+		Branch:          branch,
+		Params:          runHeaderParams(o, req.Config, processor.ModeDesign),
+		NoColor:         o.NoColor,
+	}, req.Colors, holder)
+	if err != nil {
+		return "", "", fmt.Errorf("create progress logger: %w", err)
+	}
+	defer func() { closePlanLog(baseLog, err) }()
+
+	maxIter := resolveMaxIterations(o.MaxIterations, req.Config)
+	printPlanStartup(o, req, startupInfo{
+		PlanDescription: o.Design,
+		Branch:          branch,
+		Mode:            processor.ModeDesign,
+		MaxIterations:   maxIter,
+		ProgressPath:    baseLog.Path(),
+	})
+
+	collector := newInputCollector(o.NoColor)
+	r := newPlanRunner(o, req, processor.Config{
+		PlanDescription: o.Design,
+		ProgressPath:    baseLog.Path(),
+		Mode:            processor.ModeDesign,
+		MaxIterations:   maxIter,
+	}, baseLog, holder, collector, selector)
+	setRestartStores(r, req, baseLog.Path())
+	r.SetEpicStore(design.NewStore(filepath.Join(req.GitSvc.Root(), design.Dir)))
+
+	if runErr := r.Run(ctx); runErr != nil {
+		if errors.Is(runErr, processor.ErrUserRejectedPlan) {
+			return "", "", errors.New("design creation: user rejected the design")
+		}
+		return "", "", fmt.Errorf("design creation: %w", runErr)
+	}
+
+	// the name is relative to the repository root, the form that --story and drivers read
+	epicFile = r.PlanFile()
+	req.Colors.Info().Printf("\ndesign creation completed in %s, created %s\n", baseLog.Elapsed(),
+		design.Dir+"/"+filepath.Base(epicFile))
+
+	storyID, err = finishDesign(ctx, req, collector, baseLog, epicFile)
+	if err != nil {
+		return "", "", err
+	}
+	return epicFile, storyID, nil
+}
+
+// reviewDesign selects an epic, runs the design review on it and asks whether to start a story. it owns
+// the review progress log, as createDesign does. the review keeps no restart state.
+func reviewDesign(ctx context.Context, o opts, req executePlanRequest,
+	selector *plan.Selector) (epicFile, storyID string, err error) {
+	if ignoreErr := req.GitSvc.EnsureLocalGitignore(); ignoreErr != nil {
+		return "", "", fmt.Errorf("ensure gitignore: %w", ignoreErr)
+	}
+
+	epicFile, err = selector.SelectEpic(ctx, o.PlanFile, filepath.Join(req.GitSvc.Root(), design.Dir))
+	if err != nil {
+		return "", "", fmt.Errorf("select epic: %w", err)
+	}
+
+	branch := getCurrentBranch(req.GitSvc)
+	holder := &status.PhaseHolder{}
+	baseLog, err := progress.NewLogger(progress.Config{
+		PlanFile: epicFile,
+		Mode:     string(processor.ModeDesignReview),
+		Branch:   branch,
+		Params:   runHeaderParams(o, req.Config, processor.ModeDesignReview),
+		NoColor:  o.NoColor,
+	}, req.Colors, holder)
+	if err != nil {
+		return "", "", fmt.Errorf("create progress logger: %w", err)
+	}
+	defer func() { closePlanLog(baseLog, err) }()
+
+	maxIter := resolveMaxIterations(o.MaxIterations, req.Config)
+	printPlanStartup(o, req, startupInfo{
+		PlanFile:      epicFile,
+		Branch:        branch,
+		Mode:          processor.ModeDesignReview,
+		MaxIterations: maxIter,
+		ProgressPath:  baseLog.Path(),
+	})
+
+	collector := newInputCollector(o.NoColor)
+	r := newPlanRunner(o, req, processor.Config{
+		PlanFile:      epicFile,
+		ProgressPath:  baseLog.Path(),
+		Mode:          processor.ModeDesignReview,
+		MaxIterations: maxIter,
+	}, baseLog, holder, collector, selector)
+
+	if runErr := r.Run(ctx); runErr != nil {
+		return "", "", fmt.Errorf("design review: %w", runErr)
+	}
+	req.Colors.Info().Printf("\ndesign review completed in %s\n", baseLog.Elapsed())
+
+	storyID, err = finishDesign(ctx, req, collector, baseLog, epicFile)
+	if err != nil {
+		return "", "", err
+	}
+	return epicFile, storyID, nil
+}
+
+// finishDesign is the common end of --design and --design-review. it checks the epic, prints the command
+// that starts a story and asks whether to start one now. storyID is empty when the run ends here.
+func finishDesign(ctx context.Context, req executePlanRequest, collector processor.InputCollector,
+	log *progress.Logger, epicFile string) (storyID string, err error) {
+	data, err := os.ReadFile(epicFile) //nolint:gosec // the epic that this run wrote or reviewed
+	if err != nil {
+		return "", fmt.Errorf("read epic: %w", err)
+	}
+	epic := design.Parse(data)
+	// a user can accept a draft or keep a review result with problems. no story of such an epic can start
+	if problems := epic.Check(); len(problems) > 0 {
+		req.Colors.Warn().Printf("the epic has problems, fix them first, because no story of it can start:\n- %s\n",
+			strings.Join(problems, "\n- "))
+		return "", nil
+	}
+
+	// a printed command takes the path from the repository root. git gets only an epic inside it
+	epicArg := epicFile
+	if rel, inside := repoRelPath(req.GitSvc.Root(), epicFile); inside {
+		epicArg, req.EpicFile = rel, filepath.Join(req.GitSvc.Root(), filepath.FromSlash(rel))
+	}
+	if strings.Contains(epicArg, " ") {
+		epicArg = `"` + epicArg + `"`
+	}
+	first, _ := epic.FirstStory() // an epic without problems has a story that needs no other one
+	req.Colors.Info().Printf("start a story: %s --story=%s %s\n", programName(os.Args[0]), first.ID, epicArg)
+
+	storyID, err = askStartStory(ctx, collector, log, epic, first.ID)
+	if err == nil && storyID == "" {
+		printEpicCommitNote(req)
+	}
+	return storyID, err
+}
+
+// askStartStory asks whether to start a story of the epic now. it returns the id of the story to
+// plan, or an empty string to stop. an Other answer can name any story of the epic. only an interrupt
+// is an error: Ctrl+C, or a canceled fzf selection, which can leave the context active. every other
+// answer and every input error stops with success.
+func askStartStory(ctx context.Context, collector processor.InputCollector, log *progress.Logger,
+	epic *design.Epic, firstID string) (string, error) {
+	options := []string{startNowAnswer, stopHereAnswer}
+	log.LogQuestion(startStoryQuestion, options)
+	answer, err := collector.AskQuestion(ctx, startStoryQuestion, options)
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return "", fmt.Errorf("start question interrupted: %w", ctxErr)
+	}
+	if errors.Is(err, input.ErrSelectionCanceled) {
+		return "", fmt.Errorf("start question interrupted: %w", err)
+	}
+	if err != nil {
+		log.Print("warning: no story started: %v", err)
+		return "", nil
+	}
+	log.LogAnswer(answer)
+
+	switch answer = strings.TrimSpace(answer); answer {
+	case startNowAnswer:
+		return firstID, nil
+	case stopHereAnswer:
+		return "", nil
+	}
+	story, ok := epic.Story(answer)
+	if !ok {
+		log.Print("the epic has no story %q, no story started", answer)
+		return "", nil
+	}
+	return story.ID, nil
+}
+
+// programName returns the name of the running program, for a command that the user can copy.
+func programName(path string) string {
+	name := filepath.Base(path)
+	if ext := filepath.Ext(name); strings.EqualFold(ext, ".exe") {
+		return strings.TrimSuffix(name, ext)
+	}
+	return name
 }
 
 // newInputCollector creates the terminal input collector for plan questions. it is a variable so
@@ -1384,13 +1879,16 @@ var confirmContinue = func(ctx context.Context) bool {
 	return input.AskYesNo(ctx, "Continue with plan implementation?", os.Stdin, os.Stdout)
 }
 
-// printPlanStartup completes the startup banner of a plan mode with the executor settings and prints it.
-// the codex model/effort is resolved only under the codex executor, so the max-effort warning is not a
-// false positive in claude mode.
+// printPlanStartup completes the startup banner of a plan or design mode (creation or review) with the executor settings and
+// prints it. the codex model/effort is resolved only under the codex executor, so the max-effort warning
+// is not a false positive in claude mode.
 func printPlanStartup(o opts, req executePlanRequest, info startupInfo) {
 	var codex codexBannerInfo
 	if req.Config.Executor == config.ExecutorCodex {
-		codex = codexPlanBanner(o, req.Config)
+		codex = codexPlanBanner(o, req.Config, info.Mode)
+	}
+	if isDesignMode(info.Mode) {
+		info.DesignModel = resolveDesignSpec(o, req.Config)
 	}
 	info.Executor = req.Config.Executor
 	info.PassClaudeMd = req.Config.PassClaudeMd
@@ -1406,8 +1904,8 @@ func printPlanStartup(o opts, req executePlanRequest, info startupInfo) {
 	}
 }
 
-// closePlanLog closes a plan mode progress log. a non-nil runErr is recorded as the failure first, so a
-// restart keeps the history (issue #288).
+// closePlanLog closes a plan or design mode progress log. a non-nil runErr is recorded as the failure
+// first, so a restart keeps the history (issue #288).
 func closePlanLog(log *progress.Logger, runErr error) {
 	if runErr != nil {
 		log.SetFailed(runErr)
@@ -1417,10 +1915,11 @@ func closePlanLog(log *progress.Logger, runErr error) {
 	}
 }
 
-// newPlanRunner builds the runner shared by plan creation and plan-review modes. base carries the
-// mode-specific fields; the common settings are filled in here. CodexEnabled and ExternalReviewToolSet
-// must be set so the plan review offers the External reviewer (ExternalReviewPhase.Tool() returns
-// none when codex is disabled). the plan finder and repo state back plan review and its read-only guard.
+// newPlanRunner builds the runner shared by plan creation, design creation and both review modes. base
+// carries the mode-specific fields; the common settings are filled in here. CodexEnabled and
+// ExternalReviewToolSet must be set so the plan review offers the External reviewer
+// (ExternalReviewPhase.Tool() returns none when codex is disabled). the plan finder and repo state back
+// plan review and its read-only guard.
 func newPlanRunner(o opts, req executePlanRequest, base processor.Config, log processor.Logger,
 	holder *status.PhaseHolder, collector processor.InputCollector, selector *plan.Selector) *processor.Runner {
 	r := processor.New(planProcessorConfig(o, req, base), log, holder)
@@ -1432,7 +1931,8 @@ func newPlanRunner(o opts, req executePlanRequest, base processor.Config, log pr
 	return r
 }
 
-// planProcessorConfig fills the processor settings that plan creation and plan-review modes share.
+// planProcessorConfig fills the processor settings that plan creation, design creation and both review
+// modes share.
 func planProcessorConfig(o opts, req executePlanRequest, base processor.Config) processor.Config {
 	base.Debug = o.Debug
 	base.NoColor = o.NoColor
@@ -1440,7 +1940,7 @@ func planProcessorConfig(o opts, req executePlanRequest, base processor.Config) 
 	base.CodexEnabled = req.Config.CodexEnabled
 	base.ExternalReviewToolSet = o.externalReviewToolSet
 	base.DefaultBranch = req.BaseRef
-	base.TaskModel = resolvePlanSpec(o, req.Config)
+	base.TaskModel = creationSpec(o, req.Config, base.Mode)
 	base.AppConfig = req.Config
 	return base
 }
@@ -1474,23 +1974,26 @@ func continueWithImplementation(ctx context.Context, o opts, req executePlanRequ
 			NotifySvc:      req.NotifySvc,
 			WtCleanup:      req.WtCleanup,
 			BranchOverride: req.BranchOverride,
+			EpicFile:       req.EpicFile,
 		})
 	}
 
 	// normal mode: create branch and run in place
-	if err := req.GitSvc.CreateBranchForPlan(planFile, req.DefaultBranch, req.BranchOverride); err != nil {
+	if err := req.GitSvc.CreateBranchForPlan(planFile, req.DefaultBranch, req.BranchOverride, req.EpicFile); err != nil {
 		return fmt.Errorf("create branch for plan: %w", err)
 	}
 
+	// the branch override names the progress file, so a restart with --branch finds the restart state
 	return executePlan(ctx, o, executePlanRequest{
-		PlanFile:      planFile,
-		Mode:          processor.ModeFull,
-		GitSvc:        req.GitSvc,
-		Config:        req.Config,
-		Colors:        req.Colors,
-		DefaultBranch: req.DefaultBranch,
-		BaseRef:       req.BaseRef,
-		NotifySvc:     req.NotifySvc,
+		PlanFile:       planFile,
+		Mode:           processor.ModeFull,
+		GitSvc:         req.GitSvc,
+		Config:         req.Config,
+		Colors:         req.Colors,
+		DefaultBranch:  req.DefaultBranch,
+		BaseRef:        req.BaseRef,
+		NotifySvc:      req.NotifySvc,
+		BranchOverride: req.BranchOverride,
 	})
 }
 
@@ -1698,6 +2201,9 @@ func isResetOnly(o opts) bool {
 		!o.CodexOnly &&
 		!o.TasksOnly &&
 		!o.PlanReview &&
+		!o.DesignReview &&
+		o.Story == "" &&
+		o.Design == "" &&
 		!o.Serve &&
 		o.PlanDescription == "" &&
 		len(o.Watch) == 0 &&

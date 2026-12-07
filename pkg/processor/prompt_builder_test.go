@@ -5,9 +5,12 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/design"
 	"github.com/svtlv/ralphex/pkg/processor/phase"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 // compile-time check that the prompt builder satisfies the plan review consumer interface.
@@ -52,6 +55,56 @@ func TestPromptBuilder_NilConfigDependencies(t *testing.T) {
 		assert.Empty(t, builder.CodexEvaluationPrompt("findings"))
 		assert.Empty(t, builder.FinalizePrompt())
 	})
+}
+
+func TestPromptBuilder_DesignPrompt(t *testing.T) {
+	tests := []struct {
+		name        string
+		description string
+		trailer     string
+		want        string
+	}{
+		{name: "base variables and description", description: "add feature",
+			want: "design add feature from progress.txt on main"},
+		{name: "placeholders in the description stay literal", description: "use {{PROGRESS_FILE}} and {{PLAN_DESCRIPTION}}",
+			want: "design use {{PROGRESS_FILE}} and {{PLAN_DESCRIPTION}} from progress.txt on main"},
+		{name: "no commit trailer", description: "add feature", trailer: "Co-authored-by: x <x@y>",
+			want: "design add feature from progress.txt on main"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			appCfg := &config.Config{
+				MakeDesignPrompt: "design {{PLAN_DESCRIPTION}} from {{PROGRESS_FILE}} on {{DEFAULT_BRANCH}}",
+				CommitTrailer:    tc.trailer,
+			}
+			cfg := Config{ProgressPath: "progress.txt", PlanDescription: tc.description, DefaultBranch: "main", AppConfig: appCfg}
+			builder := newPromptBuilder(promptBuilderOpts{cfg: cfg, log: newMockLogger()})
+
+			assert.Equal(t, tc.want, builder.DesignPrompt())
+		})
+	}
+}
+
+// the model copies the template of the prompt, so the template itself must pass the epic check.
+func TestPromptBuilder_DesignPrompt_EmbeddedTemplatePassesCheck(t *testing.T) {
+	cfg := Config{ProgressPath: "progress.txt", PlanDescription: "add feature", AppConfig: testAppConfig(t)}
+	builder := newPromptBuilder(promptBuilderOpts{cfg: cfg, log: newMockLogger()})
+
+	prompt := builder.DesignPrompt()
+	assert.NotContains(t, prompt, "{{", "every variable of the embedded prompt is replaced")
+
+	draft, err := phase.ParsePlanDraftPayload(prompt)
+	require.NoError(t, err)
+	epic := design.Parse([]byte(draft))
+	assert.Empty(t, epic.Check())
+	assert.Equal(t, "<Epic title>", epic.Title)
+
+	deps := make(map[string][]string, len(epic.Stories))
+	for _, s := range epic.Stories {
+		deps[s.ID] = s.DependsOn
+	}
+	assert.Equal(t, map[string][]string{"1": nil, "2": {"1"}, "3": {"1"}, "4": {"2", "3"}}, deps)
 }
 
 func TestPromptBuilder_CodexTaskGuidance(t *testing.T) {
@@ -136,5 +189,80 @@ func TestPromptBuilder_PlanRevisionPrompt(t *testing.T) {
 	t.Run("findings with placeholders stay literal", func(t *testing.T) {
 		got := builder.PlanRevisionPrompt("a.md", "d", "1. MINOR: x - {{PLAN_FILE}}")
 		assert.Contains(t, got, "{{PLAN_FILE}}")
+	})
+}
+
+func TestPromptBuilder_DesignReviewPrompt(t *testing.T) {
+	const template = "review {{PLAN_FILE}} for {{PLAN_DESCRIPTION}} log {{PROGRESS_FILE}} base {{DEFAULT_BRANCH}}"
+	const epic = "docs/designs/20260101-x.md"
+
+	tests := []struct {
+		name        string
+		description string
+		progress    string
+		trailer     string
+		want        string
+	}{
+		{name: "variables", description: "add export", progress: "p.txt",
+			want: "review " + epic + " for add export log p.txt base main"},
+		{name: "placeholders in the description stay literal", description: "use {{PLAN_FILE}} and {{DEFAULT_BRANCH}}", progress: "p.txt",
+			want: "review " + epic + " for use {{PLAN_FILE}} and {{DEFAULT_BRANCH}} log p.txt base main"},
+		{name: "no progress file", description: "x",
+			want: "review " + epic + " for x log (no progress file available) base main"},
+		{name: "no commit trailer", description: "x", progress: "p.txt", trailer: "Co-authored-by: x <x@y>",
+			want: "review " + epic + " for x log p.txt base main"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			appCfg := &config.Config{DesignReviewPrompt: template, PlanReviewPrompt: "plan", CommitTrailer: tc.trailer}
+			cfg := Config{PlanFile: "docs/plans/other.md", ProgressPath: tc.progress, DefaultBranch: "main", AppConfig: appCfg}
+			builder := newPromptBuilder(promptBuilderOpts{cfg: cfg, log: newMockLogger()})
+
+			assert.Equal(t, tc.want, builder.DesignReviewPrompt(epic, tc.description))
+		})
+	}
+
+	t.Run("embedded prompt has no unknown variable", func(t *testing.T) {
+		cfg := Config{ProgressPath: "p.txt", AppConfig: testAppConfig(t)}
+		builder := newPromptBuilder(promptBuilderOpts{cfg: cfg, log: newMockLogger()})
+
+		got := builder.DesignReviewPrompt(epic, "add export")
+		assert.Contains(t, got, "Epic file: "+epic)
+		assert.NotContains(t, got, "{{")
+	})
+}
+
+func TestPromptBuilder_DesignRevisionPrompt(t *testing.T) {
+	appCfg := &config.Config{CommitTrailer: "Co-authored-by: x <x@y>"}
+	builder := newPromptBuilder(promptBuilderOpts{cfg: Config{ProgressPath: "progress-x.txt", AppConfig: appCfg}, log: newMockLogger()})
+
+	got := builder.DesignRevisionPrompt("docs/designs/x.md", "use {{DEFAULT_BRANCH}}", "1. MAJOR: Story 2 - wrong path")
+
+	tests := []struct{ name, want string }{
+		{name: "epic path", want: "The epic file already exists at: docs/designs/x.md"},
+		{name: "literal description", want: "Design task: use {{DEFAULT_BRANCH}}"},
+		{name: "progress file", want: "progress-x.txt"},
+		{name: "findings", want: "Findings to apply:\n1. MAJOR: Story 2 - wrong path"},
+		{name: "only the findings", want: "Apply only the findings"},
+		{name: "in place", want: "Edit the epic file in place. Do not create a new file"},
+		{name: "format", want: "Keep the epic format."},
+		{name: "story heading", want: `"### Story <id> —" heading start`},
+		{name: "graph", want: "Keep the story graph in a code block with a **Note:** line under it."},
+		{name: "status row", want: "Do not change the Status row."},
+		{name: "autopilot table", want: "Do not change the autopilot story table"},
+		{name: "no commit", want: "Do not make a git commit."},
+		{name: "no draft or question", want: "Do not emit PLAN_DRAFT or QUESTION signals."},
+		{name: "ready signal", want: "end your response with " + status.PlanReady + "."},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, got, tc.want)
+		})
+	}
+	assert.NotContains(t, got, "Co-authored-by", "the revision session makes no commit")
+
+	t.Run("empty description", func(t *testing.T) {
+		assert.NotContains(t, builder.DesignRevisionPrompt("docs/designs/x.md", " ", "f"), "Design task:")
 	})
 }

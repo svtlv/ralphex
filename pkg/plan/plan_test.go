@@ -4,6 +4,7 @@ import (
 	"context"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -103,6 +104,150 @@ func TestSelector_SelectWithFzf(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, planFile, result)
 	})
+}
+
+func TestSelector_Find(t *testing.T) {
+	dir := t.TempDir()
+	plansDir := filepath.Join(dir, "plans")
+	require.NoError(t, os.MkdirAll(filepath.Join(plansDir, "completed"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(plansDir, "feature.md"), []byte("# x"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "outside.md"), []byte("# x"), 0o600))
+	sel := NewSelector(plansDir, nil)
+
+	tests := []struct {
+		name string
+		file string
+		want string
+	}{
+		{name: "existing plan", file: "feature.md", want: filepath.Join(plansDir, "feature.md")},
+		{name: "missing plan", file: "other.md"},
+		{name: "directory", file: "completed"},
+		{name: "empty name", file: ""},
+		{name: "parent path", file: filepath.Join("..", "outside.md")},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, sel.Find(tc.file))
+		})
+	}
+}
+
+func TestSelector_SelectEpic(t *testing.T) {
+	colors := progress.NewColors(config.ColorConfig{
+		Task: "0,255,0", Review: "255,255,0", Codex: "255,165,0",
+		ClaudeEval: "0,255,255", Warn: "255,165,0", Error: "255,0,0",
+		Signal: "255,0,255", Timestamp: "128,128,128", Info: "255,255,255",
+	})
+
+	tests := []struct {
+		name    string
+		files   []string // created below the temp dir, which is the working directory
+		file    string
+		want    string // relative to the temp dir
+		wantErr string
+	}{
+		{name: "explicit file", files: []string{"other/my-epic.md", "docs/designs/a.md"}, file: "other/my-epic.md",
+			want: "other/my-epic.md"},
+		{name: "explicit file missing", files: []string{"docs/designs/a.md"}, file: "nope.md",
+			wantErr: "epic file not found: nope.md, pass the path of an existing epic file"},
+		{name: "explicit directory", files: []string{"docs/designs/a.md"}, file: "docs/designs",
+			wantErr: "epic file not found"},
+		{name: "single epic is auto-selected", files: []string{"docs/designs/a.md"}, want: "docs/designs/a.md"},
+		{name: "completed epics and other files are ignored",
+			files: []string{"docs/designs/a.md", "docs/designs/completed/b.md", "docs/designs/notes.txt"},
+			want:  "docs/designs/a.md"},
+		{name: "directory missing", wantErr: "no epics found in docs/designs, pass the epic file"},
+		{name: "only completed epics", files: []string{"docs/designs/completed/b.md"},
+			wantErr: "no epics found in docs/designs, pass the epic file"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir, err := filepath.EvalSymlinks(t.TempDir())
+			require.NoError(t, err)
+			t.Chdir(tmpDir)
+			for _, f := range tc.files {
+				require.NoError(t, os.MkdirAll(filepath.Dir(f), 0o750))
+				require.NoError(t, os.WriteFile(f, []byte("# Epic"), 0o600))
+			}
+
+			got, err := NewSelector("docs/plans", colors).SelectEpic(context.Background(), tc.file, "docs/designs")
+			if tc.wantErr != "" {
+				require.Error(t, err)
+				assert.Contains(t, filepath.ToSlash(err.Error()), tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, filepath.Join(tmpDir, filepath.FromSlash(tc.want)), got)
+		})
+	}
+}
+
+func TestSelector_SelectEpic_Fzf(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("the fake fzf is a shell script")
+	}
+	colors := progress.NewColors(config.ColorConfig{
+		Task: "0,255,0", Review: "255,255,0", Codex: "255,165,0",
+		ClaudeEval: "0,255,255", Warn: "255,165,0", Error: "255,0,0",
+		Signal: "255,0,255", Timestamp: "128,128,128", Info: "255,255,255",
+	})
+
+	tests := []struct {
+		name    string
+		script  string // body of the fake fzf, empty means that there is no fzf
+		want    string
+		wantErr string
+	}{
+		{name: "chosen epic", script: `while read -r line || [ -n "$line" ]; do last="$line"; done; echo "$last"`, want: "b.md"},
+		{name: "canceled", script: "exit 130", wantErr: "no epic selected, pass the epic file as argument"},
+		{name: "nothing chosen", script: "exit 0", wantErr: "no epic selected, pass the epic file as argument"},
+		{name: "no fzf", wantErr: "fzf not found, please provide epic file as argument"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			for _, name := range []string{"a.md", "b.md"} {
+				require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("# Epic"), 0o600))
+			}
+			bin := t.TempDir()
+			if tc.script != "" {
+				fzf := filepath.Join(bin, "fzf")
+				require.NoError(t, os.WriteFile(fzf, []byte("#!/bin/sh\n"+tc.script+"\n"), 0o700)) //nolint:gosec // test script
+			}
+			t.Setenv("PATH", bin)
+
+			got, err := NewSelector("docs/plans", colors).SelectEpic(context.Background(), "", dir)
+			planGot, planErr := NewSelector(dir, colors).Select(context.Background(), "", false)
+			if tc.wantErr != "" {
+				require.EqualError(t, err, tc.wantErr)
+				// the plan picker shares the fzf call and names its own kind of file
+				wantPlanErr := strings.ReplaceAll(tc.wantErr, "epic", "plan")
+				require.EqualError(t, planErr, strings.TrimSuffix(wantPlanErr, ", pass the plan file as argument"))
+				return
+			}
+			require.NoError(t, err)
+			require.NoError(t, planErr)
+			assert.Equal(t, filepath.Join(dir, tc.want), got)
+			assert.Equal(t, filepath.Join(dir, tc.want), planGot)
+		})
+	}
+}
+
+func TestSelector_SelectEpic_PatternCharactersInPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "app[old]")
+	require.NoError(t, os.MkdirAll(filepath.Join(dir, "completed.md"), 0o750)) // a directory is no epic
+	epic := filepath.Join(dir, "epic.md")
+	require.NoError(t, os.WriteFile(epic, []byte("# Epic"), 0o600))
+
+	got, err := NewSelector("docs/plans", progress.NewColors(config.ColorConfig{
+		Task: "0,255,0", Review: "255,255,0", Codex: "255,165,0",
+		ClaudeEval: "0,255,255", Warn: "255,165,0", Error: "255,0,0",
+		Signal: "255,0,255", Timestamp: "128,128,128", Info: "255,255,255",
+	})).SelectEpic(context.Background(), "", dir)
+	require.NoError(t, err)
+	assert.Equal(t, epic, got)
 }
 
 func TestSelector_FindRecent(t *testing.T) {

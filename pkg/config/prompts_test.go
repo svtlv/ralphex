@@ -31,6 +31,7 @@ func TestPromptLoader_Load_FromUserDir(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "custom_eval.txt"), []byte("custom eval prompt"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "codex_review.txt"), []byte("custom codex review prompt"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "plan_review.txt"), []byte("custom plan review prompt"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "design_review.txt"), []byte("custom design review prompt"), 0o600))
 
 	loader := newPromptLoader(defaultsFS)
 	prompts, err := loader.Load("", globalDir)
@@ -46,6 +47,7 @@ func TestPromptLoader_Load_FromUserDir(t *testing.T) {
 	assert.Equal(t, "custom eval prompt", prompts.CustomEval)
 	assert.Equal(t, "custom codex review prompt", prompts.CodexReview)
 	assert.Equal(t, "custom plan review prompt", prompts.PlanReview)
+	assert.Equal(t, "custom design review prompt", prompts.DesignReview)
 }
 
 func TestPromptLoader_Load_PartialUserFiles(t *testing.T) {
@@ -321,6 +323,28 @@ func TestPromptLoader_loadPromptFromEmbedFS_StripsLeadingCommentsPreservesBodyHe
 	assert.Contains(t, content, "## Overview")
 }
 
+func TestPromptLoader_loadPromptFromEmbedFS_MakePlanDraftDecisionRules(t *testing.T) {
+	pl := &promptLoader{embedFS: defaultsFS}
+	content, err := pl.loadPromptFromEmbedFS("defaults/prompts/make_plan.txt")
+	require.NoError(t, err)
+
+	tests := []struct{ name, want string }{
+		{name: "last line wins", want: "The last DRAFT REVIEW line is the current decision."},
+		{name: "reject of an earlier run", want: `a reject with a "--- restarted at" line after it belongs to an earlier run. Ignore that reject.`},
+		{name: "decision for a removed plan", want: `a DRAFT REVIEW line with a "starting plan creation again" line after it belongs to a plan that was removed or to an earlier task text.`},
+		{name: "accept rule", want: `If user ACCEPTS (the last DRAFT REVIEW line is "DRAFT REVIEW: accept")`},
+		{name: "revise rule", want: `If user requests REVISION (the last DRAFT REVIEW line is "DRAFT REVIEW: revise")`},
+		{name: "reject rule", want: `If user REJECTS (the last DRAFT REVIEW line is "DRAFT REVIEW: reject" and no "--- restarted at" line`},
+		{name: "write step rule", want: `(the last DRAFT REVIEW line in the progress file is "DRAFT REVIEW: accept")`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, content, tc.want)
+		})
+	}
+	assert.NotContains(t, content, `progress file contains "DRAFT REVIEW`, "no rule may match an earlier decision")
+}
+
 func TestPromptLoader_loadPromptFromEmbedFS_FinalizeStripsMetaComments(t *testing.T) {
 	pl := &promptLoader{embedFS: defaultsFS}
 	content, err := pl.loadPromptFromEmbedFS("defaults/prompts/finalize.txt")
@@ -569,6 +593,7 @@ func TestPromptLoader_Load_AllCommentedPromptsFallbackToEmbedded(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "custom_eval.txt"), []byte(commentedContent), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "codex_review.txt"), []byte(commentedContent), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "plan_review.txt"), []byte(commentedContent), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "design_review.txt"), []byte(commentedContent), 0o600))
 
 	loader := newPromptLoader(defaultsFS)
 	prompts, err := loader.Load("", globalDir)
@@ -584,6 +609,7 @@ func TestPromptLoader_Load_AllCommentedPromptsFallbackToEmbedded(t *testing.T) {
 	assert.Contains(t, prompts.CustomEval, "{{CUSTOM_OUTPUT}}", "custom_eval prompt should fall back to embedded")
 	assert.Contains(t, prompts.CodexReview, "{{DIFF_INSTRUCTION}}", "codex_review prompt should fall back to embedded")
 	assert.Contains(t, prompts.PlanReview, "{{PLAN_DESCRIPTION}}", "plan_review prompt should fall back to embedded")
+	assert.Contains(t, prompts.DesignReview, "{{PLAN_DESCRIPTION}}", "design_review prompt should fall back to embedded")
 }
 
 func TestPromptLoader_Load_MixedCommentedAndCustomPrompts(t *testing.T) {
@@ -833,4 +859,145 @@ func TestPromptLoader_Load_PlanReviewFallbackChain(t *testing.T) {
 	prompts, err = loader.Load(localDir, globalDir)
 	require.NoError(t, err)
 	assert.Equal(t, "local plan review", prompts.PlanReview)
+}
+
+func TestPromptLoader_Load_DesignReviewFallbackChain(t *testing.T) {
+	tmpDir := t.TempDir()
+	globalDir := filepath.Join(tmpDir, "global")
+	localDir := filepath.Join(tmpDir, "local")
+	require.NoError(t, os.MkdirAll(globalDir, 0o700))
+	require.NoError(t, os.MkdirAll(localDir, 0o700))
+	loader := newPromptLoader(defaultsFS)
+
+	tests := []struct {
+		name string
+		dir  string // folder that gets the file, empty to add no file
+		text string
+		want string // start of the loaded prompt
+	}{
+		{name: "embedded only", want: "Review the design for: {{PLAN_DESCRIPTION}}"},
+		{name: "all-commented global falls back", dir: globalDir, text: "# one\n# two", want: "Review the design for:"},
+		{name: "global overrides embedded", dir: globalDir, text: "global design review", want: "global design review"},
+		{name: "local overrides global", dir: localDir, text: "local design review", want: "local design review"},
+	}
+
+	// the steps build on each other, so the subtests run in this order
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.dir != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(tc.dir, "design_review.txt"), []byte(tc.text), 0o600))
+			}
+			prompts, err := loader.Load(localDir, globalDir)
+			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(prompts.DesignReview, tc.want), "got %q", prompts.DesignReview)
+		})
+	}
+}
+
+func TestPromptLoader_loadPromptFromEmbedFS_DesignReviewRules(t *testing.T) {
+	pl := &promptLoader{embedFS: defaultsFS}
+	content, err := pl.loadPromptFromEmbedFS("defaults/prompts/design_review.txt")
+	require.NoError(t, err)
+
+	tests := []struct{ name, want string }{
+		{name: "read only", want: "This is a read-only review. Do NOT edit, create or delete any file."},
+		{name: "facts about the code", want: "Verify every claim against the code."},
+		{name: "design", want: "- Design: a target architecture that does not reach the goal"},
+		{name: "story split", want: "- Story split:"},
+		{name: "dependencies against the graph", want: `a graph that does not show the same dependencies as the "Depends on" lines`},
+		{name: "fixed tokens", want: "Do NOT report these:"},
+		{name: "autopilot table", want: `"<!-- autopilot:steps -->" and "<!-- /autopilot:steps -->" comments, empty or filled`},
+		{name: "critical form", want: "CRITICAL: <section> - <text>"},
+		{name: "major form", want: "MAJOR: <section> - <text>"},
+		{name: "minor form", want: "MINOR: <section> - <text>"},
+		{name: "no findings", want: "NO ISSUES FOUND"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, content, tc.want)
+		})
+	}
+
+	// the reviewer sends no signal
+	assert.NotContains(t, content, "<<<RALPHEX:")
+}
+
+func TestPromptLoader_Load_MakeDesignFallbackChain(t *testing.T) {
+	tmpDir := t.TempDir()
+	globalDir := filepath.Join(tmpDir, "global")
+	localDir := filepath.Join(tmpDir, "local")
+	require.NoError(t, os.MkdirAll(globalDir, 0o700))
+	require.NoError(t, os.MkdirAll(localDir, 0o700))
+	loader := newPromptLoader(defaultsFS)
+
+	tests := []struct {
+		name  string
+		dir   string // folder that gets the file, empty to add no file
+		text  string
+		check func(t *testing.T, got string)
+	}{
+		{name: "embedded only", check: func(t *testing.T, got string) {
+			t.Helper()
+			assert.True(t, strings.HasPrefix(got, "You are writing an epic for this task:"), "meta-comments are stripped")
+		}},
+		{name: "all-commented global falls back", dir: globalDir, text: "# one\n# two", check: func(t *testing.T, got string) {
+			t.Helper()
+			assert.Contains(t, got, "{{PLAN_DESCRIPTION}}")
+		}},
+		{name: "global overrides embedded", dir: globalDir, text: "global design", check: func(t *testing.T, got string) {
+			t.Helper()
+			assert.Equal(t, "global design", got)
+		}},
+		{name: "local overrides global", dir: localDir, text: "local design", check: func(t *testing.T, got string) {
+			t.Helper()
+			assert.Equal(t, "local design", got)
+		}},
+	}
+
+	// the steps build on each other, so the subtests run in this order
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.dir != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(tc.dir, "make_design.txt"), []byte(tc.text), 0o600))
+			}
+			prompts, err := loader.Load(localDir, globalDir)
+			require.NoError(t, err)
+			tc.check(t, prompts.MakeDesign)
+		})
+	}
+}
+
+func TestPromptLoader_loadPromptFromEmbedFS_MakeDesignRules(t *testing.T) {
+	pl := &promptLoader{embedFS: defaultsFS}
+	content, err := pl.loadPromptFromEmbedFS("defaults/prompts/make_design.txt")
+	require.NoError(t, err)
+
+	tests := []struct{ name, want string }{
+		{name: "no file writes", want: "Never write or change a file"},
+		{name: "context epics", want: "The epics in docs/designs/"},
+		{name: "context backlog", want: "The open items in docs/backlog/"},
+		{name: "one question at a time", want: "Ask ONE question at a time"},
+		{name: "last line wins", want: "The last DRAFT REVIEW line is the current decision."},
+		{name: "reject of an earlier run", want: `a reject with a "--- restarted at" line after it belongs to an earlier run. Ignore that reject.`},
+		{name: "decision for a removed design", want: `a DRAFT REVIEW line with a "starting design creation again" line after it belongs to a design that was removed or to an earlier task text.`},
+		{name: "no failure without a current reject", want: "Do not send TASK_FAILED for it"},
+		{name: "revise rule", want: `If user requests REVISION (the last DRAFT REVIEW line is "DRAFT REVIEW: revise")`},
+		{name: "reject rule", want: `If user REJECTS (the last DRAFT REVIEW line is "DRAFT REVIEW: reject" and no "--- restarted at" line`},
+		{name: "story rules", want: "One story is one plan of about ten tasks or fewer and one pull request."},
+		{name: "writing rules", want: "| Today | Facts from the code and the context files, with paths | Guesses |"},
+		{name: "fixed tokens", want: "Do not translate these structural tokens"},
+		{name: "no ready signal", want: "DO NOT send a ready signal."},
+		{name: "signals rule", want: "SIGNALS: a TASK_FAILED marker takes effect wherever it appears in your output"},
+		{name: "signals bare name", want: "write its bare name (TASK_FAILED), never the full marker."},
+		{name: "output format", want: "OUTPUT FORMAT: No markdown formatting in your response text"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, content, tc.want)
+		})
+	}
+
+	// the design kind has no ready step, and the only failure marker is the one of the reject rule
+	assert.NotContains(t, content, "PLAN_READY")
+	assert.Equal(t, 1, strings.Count(content, "<<<RALPHEX:TASK_FAILED>>>"))
 }

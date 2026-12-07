@@ -19,6 +19,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
    A killed `--worktree` run blocks the restart, so session resume cannot start.
 6. [Correct the Git path-quoting comment](unquote-comment-understates-git-quoting.md).
    Keep the existing unquote behavior. This item changes comments, not path handling.
+7. [Worktree rerun overwrites the branch plan](20261207-worktree-rerun-overwrites-branch-plan.md).
+   A second `--worktree` run of an uncommitted plan removes the ticks of the branch plan.
 
 ## Design decisions (`worth: maybe`, not rejected)
 
@@ -28,11 +30,10 @@ The linked records contain the requirements and the `worth` decisions. This orde
   The decisions are related. The required results are different.
 - [Mid-operation worktree guard](worktree-guard-refuses-mid-operation-checkout.md).
   Do not remove the guard as routine cleanup.
-
-## Features (`worth: yes`)
-
-- [Native design step for epics](no-native-design-step-for-epics.md).
-  Add a ralphex design step that writes an epic and splits it into story plans, as autopilot design does.
+- [Uncommitted epic blocks a later plan run](20261207-story-epic-blocks-later-plan-run.md).
+  Decide how a plain plan run learns which epic belongs to the plan.
+- [Copilot wrapper and the design prompt](20261207-copilot-wrapper-design-prompt.md).
+  Decide whether Copilot must support the design step.
 
 ## Deferred (`worth: later`, not obsolete)
 
@@ -44,13 +45,14 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Durable completed-worktree progress](worktree-archives-unticked-plan.md)
 - [Decomposed plan names on macOS](nfd-plan-name-refused-on-macos.md)
 - [Plan commits and a staged case-twin](plan-commit-sweeps-staged-case-twin.md)
-- [Use the last draft-review decision](plan-prompt-revise-then-accept-ambiguous.md)
 - [Codex rollout lookup ignores CODEX_HOME](20261203-codex-rollout-ignores-codex-home.md)
 - [Codex session id in the error tail](20261206-codex-session-id-in-error-tail.md)
 - [Orphan executor after a ralphex kill](20261206-orphan-executor-survives-ralphex-kill.md)
 - [Finalize restart after a moved HEAD](20261206-finalize-restart-after-head-moved.md)
 - [Evaluation timeout runs codex again](20261206-external-eval-timeout-reruns-codex.md)
-- [Plan written before a crash skips the plan review](20261206-plan-written-before-crash-skips-plan-review.md)
+- [Plan restart can select another plan](20261207-plan-restart-can-select-another-plan.md)
+- [Plan progress name collision](20261207-plan-progress-name-collision.md)
+- [Plan run and design run share a progress file](20261207-progress-name-of-plan-file-and-task.md)
 
 ## Existing plans
 

@@ -28,6 +28,8 @@ const (
 //go:generate moq -out mocks/session_executor.go -pkg mocks -skip-ensure -fmt goimports . SessionExecutor
 //go:generate moq -out mocks/session_store.go -pkg mocks -skip-ensure -fmt goimports . SessionStore
 //go:generate moq -out mocks/phases_store.go -pkg mocks -skip-ensure -fmt goimports . PhasesStore
+//go:generate moq -out mocks/plan_state_store.go -pkg mocks -skip-ensure -fmt goimports . PlanStateStore
+//go:generate moq -out mocks/epic_store.go -pkg mocks -skip-ensure -fmt goimports . EpicStore
 
 // retryBackoff is the pause before re-running an iteration that timed out or hit
 // a transient retry pattern, applied in the task and review retry loops.
@@ -123,6 +125,20 @@ type PhasesStore interface {
 	Clear() error
 }
 
+// PlanStateStore keeps the plan state file that belongs to the current progress file: the open
+// question, the open draft or the written plan of a plan creation, so a restarted run can continue
+// with it. it does no locking: the run holds the progress file lock. *session.PlanStateStore
+// satisfies it.
+type PlanStateStore interface {
+	// Read returns the stored state. ok is false with a nil error when there is no file. a file with
+	// unusable content is deleted and the error wraps session.ErrDiscarded.
+	Read() (st session.PlanState, ok bool, err error)
+	// Write replaces the stored state.
+	Write(st session.PlanState) error
+	// Clear deletes the stored state. a missing file is not an error.
+	Clear() error
+}
+
 // BranchReader reports the current branch and the start of the review range. the session round
 // compares them with the values of a stored session record. *git.Service satisfies it.
 type BranchReader interface {
@@ -175,7 +191,7 @@ type PlanCreationLogger interface {
 // InputCollector collects user input for interactive plan creation.
 type InputCollector interface {
 	AskQuestion(ctx context.Context, question string, options []string) (string, error)
-	AskDraftReview(ctx context.Context, question string, planContent string) (action string, feedback string, err error)
+	AskDraftReview(ctx context.Context, title, question, draft string) (action string, feedback string, err error)
 }
 
 // GitChecker reports git state used by review loops.
@@ -197,6 +213,8 @@ type PlanReviewLogger interface {
 type PlanFinder interface {
 	// FindRecent returns the most recently modified plan file changed after the given time, or "" when none.
 	FindRecent(startTime time.Time) string
+	// Find returns the plan file with this base name in the plans directory, or "" when there is none.
+	Find(name string) string
 }
 
 // Deps holds late-bound dependencies shared by phase engines.
@@ -210,6 +228,16 @@ type Deps struct {
 	Sessions       SessionStore
 	Phases         PhasesStore
 	Branch         BranchReader
+	PlanState      PlanStateStore
+	Epics          EpicStore
+}
+
+// EpicStore writes and finds the epics that a design creation makes. *design.Store satisfies it.
+type EpicStore interface {
+	// Write puts an accepted draft in an epic file and returns its path.
+	Write(draft string) (string, error)
+	// Find returns the path of the epic with this base name, or "" when there is none.
+	Find(name string) string
 }
 
 // ExecutionResult is the execution output plus phase-level timeout metadata.
@@ -244,15 +272,18 @@ type ExternalReviewPrompts interface {
 	CustomEvaluationPrompt(customOutput string) string
 }
 
-// PlanCreationPrompts renders interactive plan creation prompts.
+// PlanCreationPrompts renders interactive plan and design creation prompts.
 type PlanCreationPrompts interface {
 	PlanPrompt() string
+	DesignPrompt() string
 }
 
-// PlanReviewPrompts renders the plan review prompt and the planner revision prompt.
+// PlanReviewPrompts renders the review prompts and the revision prompts of plans and designs.
 type PlanReviewPrompts interface {
 	PlanReviewPrompt(planFile, description string) string
 	PlanRevisionPrompt(planFile, description, findings string) string
+	DesignReviewPrompt(epicFile, description string) string
+	DesignRevisionPrompt(epicFile, description, findings string) string
 }
 
 // FinalizePrompts renders finalize prompts.

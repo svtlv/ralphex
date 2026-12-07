@@ -79,6 +79,40 @@ func TestNewLogger(t *testing.T) {
 	}
 }
 
+func TestNewLogger_Stem(t *testing.T) {
+	// longer than the 50 characters that sanitizePlanName keeps
+	const longStem = "story-20261207-a-very-long-epic-name-that-must-not-be-shortened-2"
+
+	tests := []struct {
+		name     string
+		cfg      Config
+		wantBase string
+	}{
+		{name: "replaces the plan description", wantBase: "progress-story-20261207-epic-2.txt",
+			cfg: Config{Stem: "story-20261207-epic-2", PlanDescription: "implement story 2", Mode: "plan"}},
+		{name: "replaces branch override and plan file", wantBase: "progress-story-20261207-epic-6a.txt",
+			cfg: Config{Stem: "story-20261207-epic-6a", BranchOverride: "other", PlanFile: "docs/plans/f.md", Mode: "plan"}},
+		{name: "is not shortened", wantBase: "progress-" + longStem + ".txt",
+			cfg: Config{Stem: longStem, Mode: "plan"}},
+		{name: "keeps the mode suffix", wantBase: "progress-story-x-1-review.txt",
+			cfg: Config{Stem: "story-x-1", Mode: "review"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			t.Chdir(tmpDir)
+
+			l, err := NewLogger(tc.cfg, testColors(), &status.PhaseHolder{})
+			require.NoError(t, err)
+			defer l.Close()
+
+			assert.Equal(t, tc.wantBase, filepath.Base(l.Path()))
+			assert.Contains(t, filepath.ToSlash(l.Path()), progressDir+"/")
+		})
+	}
+}
+
 func TestNewLogger_HeaderRunParams(t *testing.T) {
 	colors := testColors()
 
@@ -91,6 +125,12 @@ func TestNewLogger_HeaderRunParams(t *testing.T) {
 		{
 			name:        "no params set omits all lines",
 			params:      RunParams{},
+			absentLines: []string{"Executor: ", "Design model: ", "Plan model: ", "Task model: ", "Review model: "},
+		},
+		{
+			name:        "design model only",
+			params:      RunParams{DesignModel: "opus:max"},
+			wantLines:   []string{"Design model: opus:max\n"},
 			absentLines: []string{"Executor: ", "Plan model: ", "Task model: ", "Review model: "},
 		},
 		{
@@ -1230,6 +1270,14 @@ func writePhasesRecord(t *testing.T, progressPath string) string {
 	return store.Path()
 }
 
+// writePlanState stores a plan state file beside progressPath and returns its path.
+func writePlanState(t *testing.T, progressPath string) string {
+	t.Helper()
+	store := session.NewPlanStateStore(progressPath)
+	require.NoError(t, store.Write(session.PlanState{TaskHash: "abc", Started: time.Date(2026, 1, 15, 10, 0, 0, 0, time.UTC)}))
+	return store.Path()
+}
+
 func TestNewLogger_CompletedLogArchivesAndDeletesRunFiles(t *testing.T) {
 	tmpDir := t.TempDir()
 	origDir, _ := os.Getwd()
@@ -1241,6 +1289,8 @@ func TestNewLogger_CompletedLogArchivesAndDeletesRunFiles(t *testing.T) {
 	recordPath := writeSessionRecord(t, canonical)
 	phasesPath := writePhasesRecord(t, canonical)
 	assert.Equal(t, filepath.Join(filepath.Dir(canonical), "phases-feature.json"), phasesPath)
+	planStatePath := writePlanState(t, canonical)
+	assert.Equal(t, filepath.Join(filepath.Dir(canonical), "plan-state-feature.json"), planStatePath)
 
 	l, err := NewLogger(cfg, testColors(), &status.PhaseHolder{})
 	require.NoError(t, err)
@@ -1248,6 +1298,7 @@ func TestNewLogger_CompletedLogArchivesAndDeletesRunFiles(t *testing.T) {
 
 	assert.NoFileExists(t, recordPath)
 	assert.NoFileExists(t, phasesPath)
+	assert.NoFileExists(t, planStatePath)
 
 	archives, globErr := filepath.Glob(filepath.Join(tmpDir, progressDir, "history", "feature", "*"))
 	require.NoError(t, globErr)
@@ -1290,6 +1341,7 @@ func TestNewLogger_PhasesFileLifecycle(t *testing.T) {
 			phasesPath := writePhasesRecord(t, canonical)
 			before, err := os.ReadFile(phasesPath) //nolint:gosec // test file path from t.TempDir
 			require.NoError(t, err)
+			planStatePath := writePlanState(t, canonical)
 
 			cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
 			l, err := NewLogger(cfg, testColors(), &status.PhaseHolder{})
@@ -1299,6 +1351,7 @@ func TestNewLogger_PhasesFileLifecycle(t *testing.T) {
 			after, readErr := os.ReadFile(phasesPath) //nolint:gosec // test file path from t.TempDir
 			require.NoError(t, readErr, "a failed or interrupted run must keep its phases file")
 			assert.Equal(t, before, after)
+			assert.FileExists(t, planStatePath)
 			content, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
 			require.NoError(t, readErr)
 			assert.Contains(t, string(content), "old run", "the log of a failed run is preserved")
@@ -1384,6 +1437,37 @@ func TestNewLogger_SessionDeleteFailureStillDeletesPhasesFile(t *testing.T) {
 	assert.Contains(t, err.Error(), "clear completed run's session")
 	assert.NotContains(t, err.Error(), "clear completed run's phases")
 	assert.NoFileExists(t, phasesPath, "a session failure must not stop the phases file delete")
+}
+
+func TestNewLogger_PlanStateDeleteFailureKeepsCompletedLog(t *testing.T) {
+	tmpDir := t.TempDir()
+	origDir, _ := os.Getwd()
+	require.NoError(t, os.Chdir(tmpDir))
+	defer func() { _ = os.Chdir(origDir) }()
+
+	cfg := Config{PlanFile: "docs/plans/feature.md", Mode: "full", Branch: "main"}
+	canonical := writeCompletedProgress(t, cfg, "current completed run")
+	before, err := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, err)
+	recordPath := writeSessionRecord(t, canonical)
+	phasesPath := writePhasesRecord(t, canonical)
+	// a non-empty directory at the plan state path cannot be removed on any platform
+	require.NoError(t, os.MkdirAll(filepath.Join(session.PlanStatePath(canonical), "child"), 0o750))
+
+	_, err = NewLogger(cfg, testColors(), &status.PhaseHolder{})
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "clear completed run's plan state")
+	assert.Contains(t, err.Error(), "delete plan state record")
+	assert.NotContains(t, err.Error(), "rollback new archive")
+
+	after, readErr := os.ReadFile(canonical) //nolint:gosec // test file path from t.TempDir
+	require.NoError(t, readErr)
+	assert.Equal(t, before, after, "the Completed: footer must stay until the plan state is gone")
+	archives, globErr := filepath.Glob(filepath.Join(tmpDir, progressDir, "history", "feature", "*"))
+	require.NoError(t, globErr)
+	assert.Empty(t, archives, "the new archive must be withdrawn")
+	assert.NoFileExists(t, recordPath)
+	assert.NoFileExists(t, phasesPath)
 }
 
 // pins the regression where archives matched the dashboard's progress-*.txt walk and each was replayed as its own session
@@ -1693,6 +1777,11 @@ func TestGetProgressFilename(t *testing.T) {
 		{"plan mode with complex description", "", "Add User Authentication!", "plan", "", filepath.Join(progressDir, "progress-plan-add-user-authentication.txt")},
 		{"plan mode no description", "", "", "plan", "", filepath.Join(progressDir, "progress-plan.txt")},
 		{"plan mode with special chars", "", "fix: bug #123", "plan", "", filepath.Join(progressDir, "progress-plan-fix-bug-123.txt")},
+		{"design-review mode with epic", "docs/designs/20260101-export.md", "", "design-review", "", filepath.Join(progressDir, "progress-20260101-export-design-review.txt")},
+		{"design mode with description", "", "implement caching", "design", "", filepath.Join(progressDir, "progress-design-implement-caching.txt")},
+		{"design mode with complex description", "", "Add User Authentication!", "design", "", filepath.Join(progressDir, "progress-design-add-user-authentication.txt")},
+		{"design mode no description", "", "", "design", "", filepath.Join(progressDir, "progress-design.txt")},
+		{"design mode ignores branch override", "", "implement caching", "design", "my-feature", filepath.Join(progressDir, "progress-design-implement-caching.txt")},
 		{"branch override full mode", "docs/plans/tasks.md", "", "full", "my-feature", filepath.Join(progressDir, "progress-my-feature.txt")},
 		{"branch override review mode", "docs/plans/tasks.md", "", "review", "my-feature", filepath.Join(progressDir, "progress-my-feature-review.txt")},
 		{"branch override codex-only mode", "docs/plans/tasks.md", "", "codex-only", "my-feature", filepath.Join(progressDir, "progress-my-feature-codex.txt")},
@@ -2216,6 +2305,12 @@ func TestLogger_PlanModeFilename(t *testing.T) {
 			cfg:         Config{Mode: "plan", Branch: "main"},
 			wantBase:    "progress-plan.txt",
 			wantContent: "Mode: plan",
+		},
+		{
+			name:        "design mode with the description of a plan run",
+			cfg:         Config{Mode: "design", PlanDescription: "implement caching", Branch: "main"},
+			wantBase:    "progress-design-implement-caching.txt",
+			wantContent: "Mode: design",
 		},
 	}
 

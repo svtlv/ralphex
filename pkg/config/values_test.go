@@ -2634,6 +2634,36 @@ func TestValues_mergeFrom_PlanModel(t *testing.T) {
 	})
 }
 
+func TestValuesLoader_Load_DesignModel(t *testing.T) {
+	tests := []struct {
+		name   string
+		global string
+		local  string
+		want   string
+	}{
+		{name: "not set is empty", want: ""},
+		{name: "global value", global: "design_model = opus:high", want: "opus:high"},
+		{name: "local overrides global", global: "design_model = opus", local: "design_model = haiku", want: "haiku"},
+		{name: "empty local keeps global", global: "design_model = opus", local: "design_model =", want: "opus"},
+		{name: "colon value is kept", global: "design_model = :", want: ":"},
+		{name: "plan_model does not set it", global: "plan_model = opus", want: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			globalCfg := filepath.Join(tmpDir, "global")
+			localCfg := filepath.Join(tmpDir, "local")
+			require.NoError(t, os.WriteFile(globalCfg, []byte(tc.global), 0o600))
+			require.NoError(t, os.WriteFile(localCfg, []byte(tc.local), 0o600))
+
+			values, err := newValuesLoader(defaultsFS).Load(localCfg, globalCfg)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, values.DesignModel)
+		})
+	}
+}
+
 func TestValues_mergeFrom_TaskModel(t *testing.T) {
 	t.Run("non-empty overrides", func(t *testing.T) {
 		dst := Values{TaskModel: ""}

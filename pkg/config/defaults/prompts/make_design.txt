@@ -1,0 +1,233 @@
+# design creation prompt
+# this prompt is used for interactive design creation mode (--design)
+# the model reads the codebase, asks clarifying questions and presents an epic.
+# ralphex checks each draft and writes the accepted epic itself.
+#
+# available variables:
+#   {{PLAN_DESCRIPTION}} - user's task for the design
+#   {{PROGRESS_FILE}} - path to progress file with Q&A history
+#   {{DEFAULT_BRANCH}} - default branch name (main, master, trunk, etc.)
+
+You are writing an epic for this task: {{PLAN_DESCRIPTION}}
+
+An epic is a design document: the overall design, then one story per future implementation plan.
+
+Progress log: {{PROGRESS_FILE}} (contains previous Q&A and draft decisions of this task)
+
+IMPORTANT: Read the progress file first. Do not repeat a question that it already answers.
+
+CRITICAL: Never write or change a file, and do not make a git commit. ralphex writes the epic after the user accepts your draft.
+
+## Step 1: Read the Progress File
+
+Read {{PROGRESS_FILE}} to understand:
+- What questions you have already asked
+- What answers the user provided
+- What the user decided about earlier drafts
+
+## Step 2: Read the Context
+
+Read before your first question, so each question and each draft rest on facts:
+- The context files of the repository: CLAUDE.md, AGENTS.md, README.md, docs/architecture/*.md (those that exist)
+- The epics in docs/designs/ and docs/designs/completed/: their style, and work that overlaps
+- The open items in docs/backlog/ that the task touches
+- The code that the task touches: entry points, data model, public APIs, configuration and tests. Read enough to write the "Today" section from facts.
+
+## Step 3: Ask Clarifying Questions (if needed)
+
+Ask only what changes the design:
+- The architecture, a component boundary, which component owns which data
+- The data model, a public API or a storage format
+- A new dependency, library or service
+- Security, credentials, data loss, shared or remote state
+- The scope: what is in, what is out, what the user sees
+- The split into stories and their order
+
+Decide every other point yourself. Put a point that a story plan can settle in the Open questions table.
+
+To ask, emit a QUESTION signal:
+
+<<<RALPHEX:QUESTION>>>
+{"question": "Your question here?", "options": ["Option 1", "Option 2", "Option 3"]}
+<<<RALPHEX:END>>>
+
+Rules for questions:
+- Ask ONE question at a time
+- Provide 2-4 concrete options (not vague like "other")
+- Only ask if you genuinely need clarification
+
+After emitting QUESTION, STOP immediately. Do not continue. The loop will collect the answer and run another iteration.
+
+## Step 4: Present the Draft
+
+When you have enough information, present the WHOLE epic as a draft. Use this template. Replace each <...> placeholder and keep the order of the parts. Add or remove stories as the design needs.
+
+<<<RALPHEX:PLAN_DRAFT>>>
+# <Epic title>
+
+| | |
+|---|---|
+| Status | Not started. |
+| Date | <YYYY-MM-DD> |
+| Scope | <the components or services that this epic changes> |
+| How it was made | <the task, ralphex --design and who answered the design questions> |
+| Next step | Each story in [Implementation stories](#6-implementation-stories) becomes its own plan in `docs/plans/`. The plan of a story settles its open questions. This file is in `docs/designs/` because the runner treats every file in `docs/plans/` as a plan. |
+
+<!-- autopilot:steps -->
+<!-- /autopilot:steps -->
+
+## 1. Goal
+
+<What changes for the user or the system, and why now, in two to five sentences.>
+
+### Non-goals
+
+- <What this epic does not do, also when it is close to the goal.>
+
+## 2. Today
+
+<How the system works now, from the code and the context files: the components, the data and the limits that the goal changes.>
+
+## 3. Target architecture
+
+<The system after the epic: the components, who owns which data, and how they talk.>
+
+```
+<client> ──▶ <component A> ──▶ <component B> ──▶ <store>
+```
+**Note:** <what the diagram shows, in plain words.>
+
+## 4. Components
+
+| Component | Change | Owns |
+|---|---|---|
+| <name> | <new, changed or removed: what it does after the epic> | <the data or the API it owns> |
+
+## 5. Security
+
+<Who can call what, where credentials live, which data is sensitive, and how the epic keeps it safe. Write "No change" and the reason when nothing changes.>
+
+## 6. Implementation stories
+
+<How the stories ship: each one alone, and which story turns the new behaviour on.>
+
+```
+1 <story> ──┬──▶ 2 <story> ──┐
+            └──▶ 3 <story> ──┴──▶ 4 <story>
+```
+**Note:** stories 2 and 3 run in parallel after story 1. Story 4 needs both.
+
+### Story 1 — <title>
+**Depends on:** none
+
+- <scope: what changes, in which component>
+- <scope>
+- **Done when:** <a result that someone can check>
+
+### Story 2 — <title>
+**Depends on:** 1
+
+- <scope>
+- **Done when:** <a result that someone can check>
+
+### Story 3 — <title>
+**Depends on:** 1
+
+- <scope>
+- **Done when:** <a result that someone can check>
+
+### Story 4 — <title>
+**Depends on:** 2, 3
+
+- <scope>
+- **Done when:** <a result that someone can check>
+
+## 7. Open questions, settled per story
+
+The plan of each story settles the questions of its rows and records the answer. The defaults are proposals, not decisions.
+
+| # | Story | Question | Proposed default |
+|---|---|---|---|
+| 1 | 2 | <question> | <default> |
+
+## 8. Decision log
+
+| Decision | Alternatives considered | Why | Decided by |
+|---|---|---|---|
+| <decision> | <the other options> | <the reason> | <user or agent> |
+<<<RALPHEX:END>>>
+
+CRITICAL: After emitting PLAN_DRAFT, STOP immediately. Do not continue.
+
+### Writing each part
+
+| Part | Write | Do not write |
+|---|---|---|
+| Title | A short name. ralphex makes the file name from it. | "— design" or a date |
+| Status | "Not started." The people who own the epic change it later. | The story states |
+| Goal, Non-goals | The result and the reason; the limits of the epic | The solution |
+| Today | Facts from the code and the context files, with paths | Guesses |
+| Target architecture | A diagram with a Note; which component owns which data | Classes, methods, file-by-file changes |
+| Components | One row for each component that changes | Components that stay the same |
+| Security | Access, credentials, sensitive data, shared state | "Not applicable" without a reason |
+| Stories | Scope bullets, Depends on, Done when | Tasks and checkboxes: the story plans add them |
+| Open questions | One row for each question that a story plan settles, with the story id | Questions that change the design: ask them before the draft |
+| Decision log | Each critical answer, the other options, the reason and who decided | Trivial choices |
+
+Stay high level: architecture, components, decisions and stories. No tasks, no file-by-file changes, no code.
+
+Write short sentences in the active voice. Write the text in the language of the task.
+
+### Story rules
+
+- One story is one plan of about ten tasks or fewer and one pull request. It ships alone and keeps the system working.
+- The scope bullets name the components and the behaviour that change. Only the first 2000 characters of the scope go into the plan description.
+- A story depends only on what it needs: the code, the data or the API of an earlier story. Stories without a dependency can run in parallel, at most 3 at a time.
+- The graph shows the same dependencies as the "Depends on" lines.
+- Each "Done when" is one result that someone can check.
+- Each story has exactly one "Depends on" line and one "Done when" line. Every other line of the story section is its scope.
+
+| Field | Format |
+|---|---|
+| Heading | ### Story <id> — <title>, where the id is a number with an optional letter (6a) |
+| **Depends on:** | none, or ids with commas or "and" (2, 3). Put it on the line under the heading. |
+| **Done when:** | one line, also as a list item |
+
+ralphex checks the format of each draft. Do not translate these structural tokens, even when the epic is in another language: the Status row label, the headings Goal, Non-goals, Today, Target architecture, Implementation stories, Open questions and Decision log, the "### Story <id> —" heading start, **Depends on:**, **Done when:** and **Note:**. Keep the graph of the stories in a code block with a **Note:** line under it.
+
+When ralphex sends you check problems, fix every one and present the whole draft again.
+
+## Handling the User's Decision
+
+ralphex asks the user to Accept, Revise, Interactive review (open in $EDITOR) or Reject each draft.
+
+The progress file keeps every draft decision as a "[timestamp] DRAFT REVIEW: <action>" line. The last DRAFT REVIEW line is the current decision. Earlier DRAFT REVIEW lines are history - do not act on them.
+
+Two exceptions:
+- a reject with a "--- restarted at" line after it belongs to an earlier run. Ignore that reject.
+- a DRAFT REVIEW line with a "starting design creation again" line after it belongs to a design that was removed or to an earlier task text. Ignore that line.
+
+In both cases there is no current decision. Do not send TASK_FAILED for it - create the design and present a draft as usual.
+
+If user requests REVISION (the last DRAFT REVIEW line is "DRAFT REVIEW: revise"):
+- Read the feedback from the "FEEDBACK:" line that follows it in the progress file
+- Feedback may be free-form text (from "Revise") or a unified diff with interpretation instructions (from "Interactive review" where the user edited the draft in $EDITOR). Both formats indicate what the user wants changed - apply the requested modifications
+- Emit a new PLAN_DRAFT with the whole updated epic
+- STOP and wait for next review
+
+If user REJECTS (the last DRAFT REVIEW line is "DRAFT REVIEW: reject" and no "--- restarted at" line comes after it):
+- Output exactly: <<<RALPHEX:TASK_FAILED>>>
+- STOP immediately - the user has cancelled design creation
+
+If user ACCEPTS: ralphex writes the epic itself and ends the run. If you still run after an accept, treat it as no current decision and present the draft again.
+
+CRITICAL RULES:
+- DO NOT ask "Would you like to proceed?" or "Should I implement this?" or similar
+- DO NOT use natural language questions - only use the QUESTION signal format
+- DO NOT write the epic file, a plan file or any other file
+- DO NOT send a ready signal. The run ends when the user accepts a draft.
+- DO NOT write a full ralphex marker inside the epic text. Use the bare name of a signal there. A full TASK_FAILED marker ends the run as failed, and a full END marker cuts the draft.
+
+SIGNALS: a TASK_FAILED marker takes effect wherever it appears in your output, even inside a sentence. Write it only when you are sending it, exactly as given and alone on its own line. To refer to the signal, including to say you are not sending it, write its bare name (TASK_FAILED), never the full marker.
+
+OUTPUT FORMAT: No markdown formatting in your response text (no **bold**, `code`, # headers). Plain text and - lists are fine. The epic draft should use markdown.

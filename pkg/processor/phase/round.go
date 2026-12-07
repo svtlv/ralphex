@@ -35,6 +35,96 @@ Continue where you stopped. Do not repeat research or file reads that already fi
 Read the progress file named in the original instructions for the answers to your questions and for draft review feedback.
 Finish the step ` + resumeCompletionRules
 
+// the plan continuation prompts are sent to the plan session after the user acted on its output. the
+// session ended its turn on purpose, so each prompt carries what the user said (see withContinuation).
+// a retry of the turn sends the same prompt again, so each one also forbids to repeat finished work.
+const (
+	planContinuationStart = `The user replied to the output of your plan creation session.
+Continue where you stopped. Do not repeat research or file reads that already finished.
+`
+	planContinuationEnd = `
+Continue the plan creation ` + resumeCompletionRules
+
+	planAcceptPrompt = planContinuationStart + `
+The user accepted your plan draft. Write the plan file as the original instructions describe.
+If you already wrote that file, do not write a second one.
+` + planContinuationEnd
+)
+
+// planAnswerPrompt is the continuation after the user answered a question of the plan session.
+func planAnswerPrompt(question, answer string) string {
+	return fmt.Sprintf("%s\nYou asked this question:\n%s\n\nThe user gave this answer:\n%s\n%s",
+		planContinuationStart, question, answer, planContinuationEnd)
+}
+
+// planRevisePrompt is the continuation after the user asked for changes to the plan draft. the
+// feedback is free text or a diff of the draft that the user edited.
+func planRevisePrompt(feedback string) string {
+	return fmt.Sprintf("%s\nThe user asked for a revision of your plan draft with this feedback:\n%s\n\n"+
+		"Revise the plan and present the new draft as the original instructions describe.\n%s",
+		planContinuationStart, feedback, planContinuationEnd)
+}
+
+// resumeDesignPrompt is sent when a design creation iteration resumes its session.
+const resumeDesignPrompt = `Your previous session for this design creation step was interrupted before it finished.
+Continue where you stopped. Do not repeat research or file reads that already finished.
+Read the progress file named in the original instructions for the answers to your questions and for draft review feedback.
+Finish the step ` + resumeCompletionRules
+
+// the design continuation carries to the design session what it has not applied yet: the answer to
+// its question, the pending revision, or both. a restart sends it too, so it fits a session that
+// ended its turn and a session that was stopped.
+const (
+	designContinuationStart = `Your design creation session goes on.
+Continue where you stopped. Do not repeat research or file reads that already finished.
+The progress file named in the original instructions also records each answer and draft review.
+`
+	designContinuationEnd = `
+Continue the design creation ` + resumeCompletionRules
+)
+
+// designAnswer is the part of a design continuation that carries the answer to a question.
+func designAnswer(question, answer string) string {
+	return fmt.Sprintf("You asked this question:\n%s\n\nThe user gave this answer:\n%s\n", question, answer)
+}
+
+// designRevision is the part of a prompt that carries a pending revision: the feedback of the user,
+// the check problems or both.
+func designRevision(rev *session.PlanRevision) string {
+	var b strings.Builder
+	if rev.Feedback != "" {
+		fmt.Fprintf(&b, "The user asked for a revision of your design draft with this feedback:\n%s\n\n", rev.Feedback)
+	}
+	if len(rev.Problems) > 0 {
+		fmt.Fprintf(&b, "The check of your design draft found these problems:\n- %s\n\n", strings.Join(rev.Problems, "\n- "))
+	}
+	b.WriteString("Apply all of this and present the whole epic again as PLAN_DRAFT, as the original instructions describe.\n")
+	return b.String()
+}
+
+// designContinuation builds the continuation of a design session from the answer part and the pending
+// revision. it returns "" when there is neither, so a resume sends the resume prompt.
+func designContinuation(answer string, pending *session.PlanRevision) string {
+	parts := make([]string, 0, 2)
+	if answer != "" {
+		parts = append(parts, answer)
+	}
+	if pending != nil {
+		parts = append(parts, designRevision(pending))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return designContinuationStart + "\n" + strings.Join(parts, "\n") + designContinuationEnd
+}
+
+// designRevisionBlock is appended to the full design prompt for a session that cannot continue: it
+// has not seen the draft, so the block holds the draft too.
+func designRevisionBlock(rev *session.PlanRevision) string {
+	return fmt.Sprintf("\n\n---\nPENDING REVISION:\nAn earlier session presented a design draft that is not final.\n%s\n"+
+		"--- previous draft start ---\n%s\n--- previous draft end ---", designRevision(rev), rev.Draft)
+}
+
 // resumeCodexReviewPrompt is sent when the external codex review step resumes its session.
 const resumeCodexReviewPrompt = `Your previous session for this external review was interrupted before it finished.
 Continue where you stopped. Do not repeat research or file reads that already finished.
@@ -55,6 +145,7 @@ Finish the step ` + resumeCompletionRules
 // in review.go. a key names one place where a phase runs a session round.
 const (
 	stepPlanIteration    = "iteration"          // one plan creation iteration
+	stepDesignIteration  = "design-iteration"   // one design creation iteration
 	stepCodexReview      = "codex-review"       // the external codex review call
 	stepClaudeEval       = "claude-eval"        // claude evaluates the findings of codex
 	stepClaudeEvalCustom = "claude-eval-custom" // claude evaluates the findings of a custom script
@@ -277,6 +368,13 @@ func textHash(data []byte) string {
 // roundOption changes an optional part of a sessionRound.
 type roundOption func(*sessionRound)
 
+// withLogName makes the log lines of the round use name in place of the phase name, also where a
+// reason says "plan". design creation uses it, because its record keeps the plan phase. the record
+// does not hold the name, so a record written without it still matches.
+func withLogName(name string) roundOption {
+	return func(r *sessionRound) { r.logName = name }
+}
+
 // withRoundStore makes the round keep its session record in rs. nil keeps persistence off.
 func withRoundStore(rs *roundStore) roundOption {
 	return func(r *sessionRound) { r.rs = rs }
@@ -291,9 +389,19 @@ func withResumeOnly() roundOption {
 	return func(r *sessionRound) { r.resumeOnly = true }
 }
 
+// withContinuation makes a resume send prompt in place of the resume prompt of the phase. a phase
+// uses it when the session ended its turn and the user replied: the session was not interrupted, so a
+// match of the record logs "continuing", and the reply starts a new turn with its own timeout
+// allowance. a new session never gets the prompt, because it holds no earlier turn: it receives the
+// full prompt, and its retries send the resume prompt. an empty prompt changes nothing.
+func withContinuation(prompt string) roundOption {
+	return func(r *sessionRound) { r.continuation = prompt }
+}
+
 // sessionRound owns the session of one phase step (one round of work done by one session at a
 // time). the first Run starts a session with the full prompt, later Runs resume it with the
-// phase's resume prompt, so a retry does not repeat the research. the session id lives in memory.
+// phase's resume prompt (or the continuation prompt, see withContinuation), so a retry does not
+// repeat the research. the session id lives in memory.
 // with a roundStore the round also keeps it in the session record, so a restarted ralphex can
 // resume the session (see restore). the progress log never holds an id.
 type sessionRound struct {
@@ -302,8 +410,10 @@ type sessionRound struct {
 	sess           SessionExecutor // nil when the executor cannot resume
 	sessionTimeout time.Duration
 	resumePrompt   string // sent instead of the full prompt when a session is resumed
+	continuation   string // sent instead of resumePrompt, empty once the round starts a new session
 	logger         Logger // nil logs nothing
 	phaseName      status.Phase
+	logName        string // word for the step in log lines, empty to use phaseName (see withLogName)
 
 	// rs holds the session record settings, nil when the round does not persist.
 	// the round persists only when it also has a resumable executor and a HEAD reader (see persistent)
@@ -318,6 +428,9 @@ type sessionRound struct {
 
 	id       string // session id, empty when no session is known
 	timedOut bool   // the current session already timed out once
+	// keepTimedOut is set by the phase when the continuation holds no new reply: the restored session
+	// then keeps the timeout flag of its record
+	keepTimedOut bool
 
 	// HEAD when the current session started ("" when unknown). the phase sets it when it creates the
 	// round, and a replacement session started after a moved HEAD updates it, so the phase judges
@@ -339,7 +452,8 @@ type sessionRound struct {
 
 // newSessionRound creates the helper for one phase step. parent is the phase context,
 // sessionTimeout is the configured per-session timeout (0 = none), resumePrompt is the short
-// prompt a resumed session receives, and log and phaseName name the phase in progress lines.
+// prompt a resumed session receives, and log and phaseName name the phase in progress lines
+// (see withLogName for another name).
 // an executor that is not a SessionExecutor, or whose CanResume is false, gets the current
 // behavior: every Run is a plain exec.Run with the full prompt, and nothing is persisted.
 func newSessionRound(parent context.Context, exec Executor, sessionTimeout time.Duration, resumePrompt string,
@@ -406,7 +520,11 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 		return r.runNew(ctx, prompt)
 	}
 
-	result := r.sess.RunSession(ctx, r.resumePrompt, executor.SessionSpec{ID: r.id, Resume: true, OnStart: r.onStart(false)})
+	resumePrompt := r.resumePrompt
+	if r.continuation != "" {
+		resumePrompt = r.continuation
+	}
+	result := r.sess.RunSession(ctx, resumePrompt, executor.SessionSpec{ID: r.id, Resume: true, OnStart: r.onStart(false)})
 	if r.shouldFallBack(ctx, result) {
 		// the CLI refused the resume, so the record of the refused session must go before the new one
 		// is written: a codex fallback that reports no banner id never calls OnStart, and the refused
@@ -415,10 +533,10 @@ func (r *sessionRound) run(ctx context.Context, prompt string) executor.Result {
 		if r.resumeOnly {
 			r.id = ""
 			r.timedOut = false
-			r.logf("previous %s session no longer exists", r.phaseName)
+			r.logf("previous %s session no longer exists", r.name())
 			return executor.Result{Error: errSessionLost}
 		}
-		r.logf("previous %s session no longer exists, starting a new session", r.phaseName)
+		r.logf("previous %s session no longer exists, starting a new session", r.name())
 		fbCtx, cancel := r.fallbackContext(ctx)
 		defer cancel()
 		if r.head != nil {
@@ -484,7 +602,7 @@ func (r *sessionRound) noteTimedOut() {
 	r.timedOut = true
 	// keep the flag in the record: a restart then resumes this session once, not once more per restart
 	if rec, ok := r.recordTemplate(false); ok {
-		saveRecord(r.rs.store, r.logger, r.phaseName, rec, r.id)
+		saveRecord(r.rs.store, r.logger, r.name(), rec, r.id)
 	}
 }
 
@@ -493,6 +611,7 @@ func (r *sessionRound) runNew(ctx context.Context, prompt string) executor.Resul
 	// the flag is reset before the record template is built, so a replacement session writes
 	// timed_out=false and gets its own timeout allowance
 	r.timedOut = false
+	r.continuation = ""
 	id := r.sess.NewSessionID()
 	result := r.sess.RunSession(ctx, prompt, executor.SessionSpec{ID: id, OnStart: r.onStart(true)})
 	r.id = id
@@ -640,13 +759,20 @@ func (r *sessionRound) restore() {
 	}
 	if reason != "" {
 		r.clearRecord()
-		r.logNotResumed(reason)
+		// "plan changed" and "plan or branch unreadable" name the thing that this round works on
+		r.logNotResumed(strings.Replace(reason, "plan", r.subject(), 1))
 		return
 	}
 
-	r.logf("resuming the interrupted %s session of the previous run", r.phaseName)
 	r.id = rec.SessionID
-	r.timedOut = rec.TimedOut
+	if r.continuation != "" {
+		// a new reply starts a new turn, so the timeout of an earlier turn does not count (see keepTimedOut)
+		r.logf("continuing the %s session", r.name())
+		r.timedOut = r.keepTimedOut && rec.TimedOut
+	} else {
+		r.logf("resuming the interrupted %s session of the previous run", r.name())
+		r.timedOut = rec.TimedOut
+	}
 	// the record matched, so these values are also the ones the session started with
 	r.fpHash, r.fpBranch, r.fpBase, r.fpSet = planHash, branch, baseCommit, true
 }
@@ -660,8 +786,8 @@ func (r *sessionRound) onStart(newSession bool) func(id string) {
 	if !ok {
 		return nil
 	}
-	store, log, phaseName := r.rs.store, r.logger, r.phaseName
-	return func(id string) { saveRecord(store, log, phaseName, rec, id) }
+	store, log, name := r.rs.store, r.logger, r.name()
+	return func(id string) { saveRecord(store, log, name, rec, id) }
 }
 
 // recordTemplate builds the record of the current session without its id. a new session reads the
@@ -681,7 +807,7 @@ func (r *sessionRound) recordTemplate(newSession bool) (session.Record, bool) {
 		if err != nil {
 			r.fpSet = false
 			r.clearRecord()
-			r.logf("warning: %s session not saved: plan or branch unreadable", r.phaseName)
+			r.logf("warning: %s session not saved: %s or branch unreadable", r.name(), r.subject())
 			return session.Record{}, false
 		}
 		r.fpHash, r.fpBranch, r.fpBase, r.fpSet = planHash, branch, r.rs.base(), true
@@ -702,20 +828,38 @@ func (r *sessionRound) clearRecord() {
 		return
 	}
 	if err := r.rs.store.Clear(); err != nil {
-		r.logf("warning: could not delete the %s session record: %v", r.phaseName, err)
+		r.logf("warning: could not delete the %s session record: %v", r.name(), err)
 	}
 }
 
 // saveRecord writes rec for the session id. a failure only warns and never carries the id.
-func saveRecord(store SessionStore, log Logger, phaseName status.Phase, rec session.Record, id string) {
+// name is the word for the step in that warning.
+func saveRecord(store SessionStore, log Logger, name string, rec session.Record, id string) {
 	rec.SessionID = id
 	if err := store.Write(rec); err != nil && log != nil {
-		log.Print("warning: could not save the %s session record: %v", phaseName, err)
+		log.Print("warning: could not save the %s session record: %v", name, err)
 	}
 }
 
+// name is the word for the step in log lines.
+func (r *sessionRound) name() string {
+	if r.logName != "" {
+		return r.logName
+	}
+	return string(r.phaseName)
+}
+
+// subject is the word for what the sessions of the round work on: the plan, unless the round has its
+// own log name.
+func (r *sessionRound) subject() string {
+	if r.logName != "" {
+		return r.logName
+	}
+	return "plan"
+}
+
 func (r *sessionRound) logNotResumed(reason string) {
-	r.logf("previous %s session not resumed: %s", r.phaseName, reason)
+	r.logf("previous %s session not resumed: %s", r.name(), reason)
 }
 
 func (r *sessionRound) logf(format string, args ...any) {
