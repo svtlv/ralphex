@@ -132,17 +132,17 @@ This plan adds the review of an epic and completes the documentation of the desi
 - Modify: `cmd/ralphex.windows/main.go`, `cmd/ralphex.windows/main_test.go`
 - Modify: `pkg/progress/progress.go`, `pkg/progress/progress_test.go`
 
-- [ ] add `--design-review` and update the description of the positional argument
-- [ ] refuse it with `--design`, `--plan`, `--story`, `--plan-review`, `--review`, `--external-only`, `--codex-only` and `--tasks-only`
-- [ ] count it in `determineMode`, `documentModeRunner`, `isResetOnly` and `isWatchOnlyMode`; also count `--plan-review` in `isWatchOnlyMode`, which misses it today
-- [ ] select the epic with `selector.SelectEpic` and `docs/designs`
-- [ ] use the design model spec for the executor, the banner and the progress header; print `starting design review` and the epic path
-- [ ] add the `-design-review` progress file suffix
-- [ ] move the end of `createDesign` (check, command line, end question, commit note) and the story start to functions that both modes use
-- [ ] in that end, set `req.EpicFile` only when `repoRelPath` reports that the epic is inside the repository, as `runStoryMode` does
-- [ ] print `design review completed in <time>` before that end
-- [ ] write tests: flag conflicts, model order for claude and codex, review of an existing epic with a revision, `Start now`, `Stop here`, an epic with problems, an epic outside the repository (no `FileHasChanges` warning), an interrupted question
-- [ ] run `make test` - must pass before task 5
+- [x] add `--design-review` and update the description of the positional argument
+- [x] refuse it with `--design`, `--plan`, `--story`, `--plan-review`, `--review`, `--external-only`, `--codex-only` and `--tasks-only`
+- [x] count it in `determineMode`, `documentModeRunner`, `isResetOnly` and `isWatchOnlyMode`; also count `--plan-review` in `isWatchOnlyMode`, which misses it today
+- [x] select the epic with `selector.SelectEpic` and `docs/designs`
+- [x] use the design model spec for the executor, the banner and the progress header; print `starting design review` and the epic path
+- [x] add the `-design-review` progress file suffix
+- [x] move the end of `createDesign` (check, command line, end question, commit note) and the story start to functions that both modes use
+- [x] in that end, set `req.EpicFile` only when `repoRelPath` reports that the epic is inside the repository, as `runStoryMode` does
+- [x] print `design review completed in <time>` before that end
+- [x] write tests: flag conflicts, model order for claude and codex, review of an existing epic with a revision, `Start now`, `Stop here`, an epic with problems, an epic outside the repository (no `FileHasChanges` warning), an interrupted question
+- [x] run `make test` - must pass before task 5
 
 ### Task 5: Fix the two leftovers of story 3
 

@@ -167,7 +167,7 @@ type Config struct {
 	PlanFile         string    // plan filename (used to derive progress filename)
 	WorktreePlanFile string    // absolute path of the plan copy the run ticks inside the worktree; empty outside worktree mode
 	PlanDescription  string    // plan description for plan mode, task text for design mode (used for filename)
-	Mode             string    // execution mode: full, review, codex-only, plan, plan-review, design
+	Mode             string    // execution mode: full, review, codex-only, plan, plan-review, design, design-review
 	Branch           string    // current git branch
 	BranchOverride   string    // explicit branch name override (--branch flag); when set, used as filename stem instead of plan file
 	Stem             string    // optional filename stem; when set, it replaces every other source of the progress filename
@@ -993,6 +993,8 @@ func modeSuffix(mode string) string {
 		return "-review"
 	case "plan-review":
 		return "-plan-review"
+	case "design-review":
+		return "-design-review"
 	default:
 		return ""
 	}
