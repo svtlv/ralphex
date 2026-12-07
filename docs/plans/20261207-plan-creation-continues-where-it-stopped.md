@@ -183,10 +183,10 @@ type PlanState struct {
 **Files:**
 - Modify: `CLAUDE.md`, `llms.txt`, `README.md`
 
-- [ ] `CLAUDE.md`: update the plan creation rules and the session resume bullets (record kept across questions and drafts, continuation prompt, state file, plan lookup, archive cleanup)
-- [ ] `llms.txt` and `README.md`: describe that one session continues after answers, that a restart shows the saved question or draft, and that a written plan goes to the plan review
-- [ ] correct the text that says the session record is the only thing that survives a restart
-- [ ] run `make test` - documentation changes must not break tests
+- [x] `CLAUDE.md`: update the plan creation rules and the session resume bullets (record kept across questions and drafts, continuation prompt, state file, plan lookup, archive cleanup)
+- [x] `llms.txt` and `README.md`: describe that one session continues after answers, that a restart shows the saved question or draft, and that a written plan goes to the plan review
+- [x] correct the text that says the session record is the only thing that survives a restart
+- [x] run `make test` - documentation changes must not break tests
 
 ## Post-Completion
 
