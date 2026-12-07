@@ -25,6 +25,10 @@ import (
 // failures from fatal read errors.
 var errInvalidInput = errors.New("invalid input")
 
+// ErrSelectionCanceled is returned when the user leaves an fzf selection with Escape or Ctrl+C. fzf
+// reads the terminal in raw mode, so such a Ctrl+C can leave the context of the caller active.
+var ErrSelectionCanceled = errors.New("selection canceled")
+
 // readLineResult holds the result of reading a line
 type readLineResult struct {
 	line string
@@ -132,8 +136,8 @@ func (c *TerminalCollector) selectWithFzf(ctx context.Context, question string, 
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			switch exitErr.ExitCode() {
-			case 130: // user pressed Escape
-				return "", errors.New("selection canceled")
+			case 130: // user pressed Escape or Ctrl+C
+				return "", ErrSelectionCanceled
 			case 1: // no match found — fall back to custom answer
 				return c.readCustomAnswer(ctx, nil)
 			}

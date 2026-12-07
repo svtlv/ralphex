@@ -868,3 +868,39 @@ func TestTerminalCollector_renderMarkdown(t *testing.T) {
 		assert.Contains(t, result, "item 3")
 	})
 }
+
+func TestTerminalCollector_AskQuestion_FzfExit(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fake fzf")
+	}
+	tests := []struct {
+		name     string
+		script   string
+		want     string
+		canceled bool
+		wantErr  string
+	}{
+		{name: "selection", script: "echo B", want: "B"},
+		{name: "escape or ctrl+c", script: "exit 130", canceled: true, wantErr: "selection canceled"},
+		{name: "other failure", script: "exit 2", wantErr: "fzf selection failed"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			script := "#!/bin/sh\n" + tc.script + "\n"
+			require.NoError(t, os.WriteFile(filepath.Join(dir, "fzf"), []byte(script), 0o700)) //nolint:gosec // test needs an executable
+			t.Setenv("PATH", dir)
+
+			c := &TerminalCollector{stdin: strings.NewReader(""), stdout: io.Discard}
+			got, err := c.AskQuestion(t.Context(), "Pick one", []string{"A", "B"})
+
+			assert.Equal(t, tc.want, got)
+			assert.Equal(t, tc.canceled, errors.Is(err, ErrSelectionCanceled))
+			if tc.wantErr == "" {
+				require.NoError(t, err)
+				return
+			}
+			require.ErrorContains(t, err, tc.wantErr)
+		})
+	}
+}

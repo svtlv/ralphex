@@ -156,22 +156,22 @@ The design run uses the plan creation phase with a second kind. It keeps the que
 - Modify: `cmd/ralphex.windows/main.go`, `main_test.go`
 - Modify: `pkg/input/input.go`, `input_test.go`
 
-- [ ] add `--design` and `--design-model`; refuse an empty `--design`; refuse `--design` with `--plan`, `--story`, `--plan-review`, `--review`, `--external-only`, `--codex-only`, `--tasks-only` or a file argument
-- [ ] add `--design` to `determineMode`, `isWatchOnlyMode` and `isResetOnly`
-- [ ] resolve the design spec as `--design-model` or `design_model`, then `--plan-model` or `plan_model`, then `--task-model` or `task_model`; use it in `planProcessorConfig`, the codex banner and `runHeaderParams`
-- [ ] print the design startup banner with a `design model:` line when the spec is not empty
-- [ ] add `runDesignMode`: the same stores and git wiring as `runPlanMode`, plus the epic store at `<root>/docs/designs`
-- [ ] print `design creation completed in <time>, created docs/designs/<file>.md`
-- [ ] when the written epic has check problems, print them and end with success
-- [ ] print `start a story: <program> --story=<id> docs/designs/<file>.md` for `FirstStory()`, with the base name of the program without `.exe`
-- [ ] ask `Start the first story now?` with `Start now` and `Stop here`; an Other answer with a known story id starts that story; every other answer or input error stops with success, except an interrupt (next item)
-- [ ] on Ctrl+C at this question, end the log with `Failed:`, so a restart finds the epic and asks again
-- [ ] do the same for a canceled `fzf` selection (exit code 130, from Ctrl+C or Escape), which can leave the context active: return the sentinel `input.ErrSelectionCanceled` with the text `selection canceled` and check it with `errors.Is`
-- [ ] on stop, print that the story run commits the epic with the plan on the story branch
-- [ ] on start, close the design log first, then call `runStoryMode` with the same options without the design flags; set `o.Story` to the selected id and `o.PlanFile` to the written epic
-- [ ] write tests: flag conflicts; spec order for claude and codex, also the value `:`; a design run with a fake claude command asks a question, shows a draft and writes the epic; `Start now` starts story 1 with `plan_model`; `Stop here`, an unknown answer and an Other id; the contract lines; a restart after an interrupted end question; the design run makes no commit
-- [ ] write tests: `Start now` uses the written epic when `docs/designs/` holds another epic; a canceled `fzf` selection with an active context ends the log with `Failed:`, and a restart asks again
-- [ ] run `make test` - must pass before task 6
+- [x] add `--design` and `--design-model`; refuse an empty `--design`; refuse `--design` with `--plan`, `--story`, `--plan-review`, `--review`, `--external-only`, `--codex-only`, `--tasks-only` or a file argument
+- [x] add `--design` to `determineMode`, `isWatchOnlyMode` and `isResetOnly`
+- [x] resolve the design spec as `--design-model` or `design_model`, then `--plan-model` or `plan_model`, then `--task-model` or `task_model`; use it in `planProcessorConfig`, the codex banner and `runHeaderParams`
+- [x] print the design startup banner with a `design model:` line when the spec is not empty
+- [x] add `runDesignMode`: the same stores and git wiring as `runPlanMode`, plus the epic store at `<root>/docs/designs`
+- [x] print `design creation completed in <time>, created docs/designs/<file>.md`
+- [x] when the written epic has check problems, print them and end with success
+- [x] print `start a story: <program> --story=<id> docs/designs/<file>.md` for `FirstStory()`, with the base name of the program without `.exe`
+- [x] ask `Start the first story now?` with `Start now` and `Stop here`; an Other answer with a known story id starts that story; every other answer or input error stops with success, except an interrupt (next item)
+- [x] on Ctrl+C at this question, end the log with `Failed:`, so a restart finds the epic and asks again
+- [x] do the same for a canceled `fzf` selection (exit code 130, from Ctrl+C or Escape), which can leave the context active: return the sentinel `input.ErrSelectionCanceled` with the text `selection canceled` and check it with `errors.Is`
+- [x] on stop, print that the story run commits the epic with the plan on the story branch
+- [x] on start, close the design log first, then call `runStoryMode` with the same options without the design flags; set `o.Story` to the selected id and `o.PlanFile` to the written epic
+- [x] write tests: flag conflicts; spec order for claude and codex, also the value `:`; a design run with a fake claude command asks a question, shows a draft and writes the epic; `Start now` starts story 1 with `plan_model`; `Stop here`, an unknown answer and an Other id; the contract lines; a restart after an interrupted end question; the design run makes no commit
+- [x] write tests: `Start now` uses the written epic when `docs/designs/` holds another epic; a canceled `fzf` selection with an active context ends the log with `Failed:`, and a restart asks again
+- [x] run `make test` - must pass before task 6
 
 ### Task 6: Verify acceptance criteria
 
