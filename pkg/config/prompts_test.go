@@ -31,6 +31,7 @@ func TestPromptLoader_Load_FromUserDir(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "custom_eval.txt"), []byte("custom eval prompt"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "codex_review.txt"), []byte("custom codex review prompt"), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "plan_review.txt"), []byte("custom plan review prompt"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "design_review.txt"), []byte("custom design review prompt"), 0o600))
 
 	loader := newPromptLoader(defaultsFS)
 	prompts, err := loader.Load("", globalDir)
@@ -46,6 +47,7 @@ func TestPromptLoader_Load_FromUserDir(t *testing.T) {
 	assert.Equal(t, "custom eval prompt", prompts.CustomEval)
 	assert.Equal(t, "custom codex review prompt", prompts.CodexReview)
 	assert.Equal(t, "custom plan review prompt", prompts.PlanReview)
+	assert.Equal(t, "custom design review prompt", prompts.DesignReview)
 }
 
 func TestPromptLoader_Load_PartialUserFiles(t *testing.T) {
@@ -591,6 +593,7 @@ func TestPromptLoader_Load_AllCommentedPromptsFallbackToEmbedded(t *testing.T) {
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "custom_eval.txt"), []byte(commentedContent), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "codex_review.txt"), []byte(commentedContent), 0o600))
 	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "plan_review.txt"), []byte(commentedContent), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(globalDir, "design_review.txt"), []byte(commentedContent), 0o600))
 
 	loader := newPromptLoader(defaultsFS)
 	prompts, err := loader.Load("", globalDir)
@@ -606,6 +609,7 @@ func TestPromptLoader_Load_AllCommentedPromptsFallbackToEmbedded(t *testing.T) {
 	assert.Contains(t, prompts.CustomEval, "{{CUSTOM_OUTPUT}}", "custom_eval prompt should fall back to embedded")
 	assert.Contains(t, prompts.CodexReview, "{{DIFF_INSTRUCTION}}", "codex_review prompt should fall back to embedded")
 	assert.Contains(t, prompts.PlanReview, "{{PLAN_DESCRIPTION}}", "plan_review prompt should fall back to embedded")
+	assert.Contains(t, prompts.DesignReview, "{{PLAN_DESCRIPTION}}", "design_review prompt should fall back to embedded")
 }
 
 func TestPromptLoader_Load_MixedCommentedAndCustomPrompts(t *testing.T) {
@@ -855,6 +859,67 @@ func TestPromptLoader_Load_PlanReviewFallbackChain(t *testing.T) {
 	prompts, err = loader.Load(localDir, globalDir)
 	require.NoError(t, err)
 	assert.Equal(t, "local plan review", prompts.PlanReview)
+}
+
+func TestPromptLoader_Load_DesignReviewFallbackChain(t *testing.T) {
+	tmpDir := t.TempDir()
+	globalDir := filepath.Join(tmpDir, "global")
+	localDir := filepath.Join(tmpDir, "local")
+	require.NoError(t, os.MkdirAll(globalDir, 0o700))
+	require.NoError(t, os.MkdirAll(localDir, 0o700))
+	loader := newPromptLoader(defaultsFS)
+
+	tests := []struct {
+		name string
+		dir  string // folder that gets the file, empty to add no file
+		text string
+		want string // start of the loaded prompt
+	}{
+		{name: "embedded only", want: "Review the design for: {{PLAN_DESCRIPTION}}"},
+		{name: "all-commented global falls back", dir: globalDir, text: "# one\n# two", want: "Review the design for:"},
+		{name: "global overrides embedded", dir: globalDir, text: "global design review", want: "global design review"},
+		{name: "local overrides global", dir: localDir, text: "local design review", want: "local design review"},
+	}
+
+	// the steps build on each other, so the subtests run in this order
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if tc.dir != "" {
+				require.NoError(t, os.WriteFile(filepath.Join(tc.dir, "design_review.txt"), []byte(tc.text), 0o600))
+			}
+			prompts, err := loader.Load(localDir, globalDir)
+			require.NoError(t, err)
+			assert.True(t, strings.HasPrefix(prompts.DesignReview, tc.want), "got %q", prompts.DesignReview)
+		})
+	}
+}
+
+func TestPromptLoader_loadPromptFromEmbedFS_DesignReviewRules(t *testing.T) {
+	pl := &promptLoader{embedFS: defaultsFS}
+	content, err := pl.loadPromptFromEmbedFS("defaults/prompts/design_review.txt")
+	require.NoError(t, err)
+
+	tests := []struct{ name, want string }{
+		{name: "read only", want: "This is a read-only review. Do NOT edit, create or delete any file."},
+		{name: "facts about the code", want: "Verify every claim against the code."},
+		{name: "design", want: "- Design: a target architecture that does not reach the goal"},
+		{name: "story split", want: "- Story split:"},
+		{name: "dependencies against the graph", want: `a graph that does not show the same dependencies as the "Depends on" lines`},
+		{name: "fixed tokens", want: "Do NOT report these:"},
+		{name: "autopilot table", want: `"<!-- autopilot:steps -->" and "<!-- /autopilot:steps -->" comments, empty or filled`},
+		{name: "critical form", want: "CRITICAL: <section> - <text>"},
+		{name: "major form", want: "MAJOR: <section> - <text>"},
+		{name: "minor form", want: "MINOR: <section> - <text>"},
+		{name: "no findings", want: "NO ISSUES FOUND"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Contains(t, content, tc.want)
+		})
+	}
+
+	// the reviewer sends no signal
+	assert.NotContains(t, content, "<<<RALPHEX:")
 }
 
 func TestPromptLoader_Load_MakeDesignFallbackChain(t *testing.T) {

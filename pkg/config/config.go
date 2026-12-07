@@ -27,6 +27,7 @@ const (
 	codexReviewPromptFile  = "codex_review.txt"
 	planReviewPromptFile   = "plan_review.txt"
 	makeDesignPromptFile   = "make_design.txt"
+	designReviewPromptFile = "design_review.txt"
 )
 
 // Executor mode constants for the Config.Executor field.
@@ -131,6 +132,7 @@ type Config struct {
 	CodexReviewPrompt  string `json:"-"`
 	PlanReviewPrompt   string `json:"-"`
 	MakeDesignPrompt   string `json:"-"`
+	DesignReviewPrompt string `json:"-"`
 
 	// custom agents (loaded separately from files)
 	CustomAgents []CustomAgent `json:"-"`
@@ -373,6 +375,7 @@ func loadConfigFromDirs(globalDir, localDir string) (*Config, error) {
 		CodexReviewPrompt:  prompts.CodexReview,
 		PlanReviewPrompt:   prompts.PlanReview,
 		MakeDesignPrompt:   prompts.MakeDesign,
+		DesignReviewPrompt: prompts.DesignReview,
 		CustomAgents:       agents,
 		configDir:          globalDir,
 		localDir:           localDir,
