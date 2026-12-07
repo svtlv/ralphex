@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strings"
 	"sync/atomic"
@@ -4848,7 +4849,7 @@ func TestProgramName(t *testing.T) {
 
 // designFixture is a repo with a fake claude for a design run. the first design session asks a
 // question and every later one presents the draft. a session that plans a story writes a plan file
-// and reports PLAN_READY.
+// and reports PLAN_READY, and a session that revises the epic reports PLAN_READY.
 type designFixture struct {
 	planModeFixture
 	command  string // path of the fake claude
@@ -4889,6 +4890,7 @@ func setupDesignFixture(t *testing.T, edit func(string) string) designFixture {
 	writeExecutable(t, fx.command, "#!/bin/sh\nprompt=$(cat)\necho \"$@\" >> '"+fx.argsFile+"'\n"+
 		"case \"$prompt\" in\n"+
 		"*'one story of the epic'*) printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'; cat '"+ready+"' ;;\n"+
+		"*'Revise an existing epic'*) cat '"+ready+"' ;;\n"+
 		"*) if [ $(wc -l < '"+fx.argsFile+"') -eq 1 ]; then cat '"+question+"'; else cat '"+draftEvent+"'; fi ;;\n"+
 		"esac\n")
 	fx.req.Config.ClaudeCommand = fx.command
@@ -4932,9 +4934,12 @@ func (fx designFixture) run(ctx context.Context, t *testing.T) (out string, err 
 	return out, err
 }
 
+// designReviewQuestion is the reviewer question of a design review, a text that drivers read.
+const designReviewQuestion = "Review the design before planning?"
+
 // stubDesignCollector answers the questions of a design run and of the story that it starts. it takes
-// the first option, takes action on each draft, skips the plan review and gets the reply to the start
-// question from start. it returns the asked questions.
+// the first option, takes action on each draft, skips the design and plan reviews and gets the reply to
+// the start question from start. it returns the asked questions.
 func stubDesignCollector(t *testing.T, action string, start func() (string, error)) *[]string {
 	t.Helper()
 	orig := newInputCollector
@@ -4949,7 +4954,7 @@ func stubDesignCollector(t *testing.T, action string, start func() (string, erro
 				case startStoryQuestion:
 					assert.Equal(t, []string{"Start now", "Stop here"}, options)
 					return start()
-				case "Review the plan before implementation?":
+				case designReviewQuestion, "Review the plan before implementation?":
 					return "Skip review", nil
 				}
 				return options[0], nil
@@ -5025,7 +5030,7 @@ func TestRunDesignMode_StartQuestion(t *testing.T) {
 			if tc.wantStory == "" {
 				assert.Len(t, calls, 2)
 				assert.Empty(t, storyLogs)
-				assert.Equal(t, []string{"Which format?", startStoryQuestion}, *asked)
+				assert.Equal(t, []string{"Which format?", designReviewQuestion, startStoryQuestion}, *asked)
 				assert.Contains(t, out, "the story run commits it with the plan on the story branch")
 				return
 			}
@@ -5107,7 +5112,8 @@ func TestRunDesignMode_AcceptedDraftWithProblems(t *testing.T) {
 	assert.Contains(t, out, "the epic has problems, fix them first, because no story of it can start:\n- ")
 	assert.Contains(t, out, "Non-goals")
 	assert.NotContains(t, out, "start a story:")
-	assert.Equal(t, []string{"Which format?"}, *asked, "no story can start from an epic with problems")
+	assert.Equal(t, []string{"Which format?", designReviewQuestion}, *asked,
+		"no story can start from an epic with problems")
 	assert.Len(t, fx.calls(t), 4, "a question, two drafts that go back and the draft that the user sees")
 }
 
@@ -5144,7 +5150,7 @@ func TestRunDesignMode_InterruptedStartQuestion(t *testing.T) {
 			out, err := fx.run(t.Context(), t)
 			require.NoError(t, err)
 
-			assert.Equal(t, []string{startStoryQuestion}, *asked, "the restart asks again")
+			assert.Equal(t, []string{designReviewQuestion, startStoryQuestion}, *asked, "the restart asks again")
 			assert.Contains(t, out, "start a story: ")
 			assert.Len(t, fx.calls(t), 2, "the restart starts no session")
 			assert.Len(t, fx.files(t, "docs/designs", "*.md"), 1)
@@ -5152,6 +5158,117 @@ func TestRunDesignMode_InterruptedStartQuestion(t *testing.T) {
 			assert.Contains(t, fx.designLog(t), "Completed:")
 		})
 	}
+}
+
+// a design run that stops at the reviewer question keeps the written epic. the next run goes to the
+// review with no design session.
+func TestRunDesignMode_RestartGoesToReview(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupDesignFixture(t, nil)
+	orig := newInputCollector
+	t.Cleanup(func() { newInputCollector = orig })
+	newInputCollector = func(bool) processor.InputCollector {
+		return &mocks.InputCollectorMock{
+			AskQuestionFunc: func(_ context.Context, question string, options []string) (string, error) {
+				if question == designReviewQuestion {
+					return "", input.ErrSelectionCanceled
+				}
+				return options[0], nil
+			},
+			AskDraftReviewFunc: func(context.Context, string, string, string) (string, string, error) {
+				return "accept", "", nil
+			},
+		}
+	}
+
+	out, err := fx.run(t.Context(), t)
+	require.ErrorIs(t, err, input.ErrSelectionCanceled)
+	assert.NotContains(t, out, "design creation completed in ")
+	assert.Contains(t, fx.designLog(t), "Failed:")
+	require.Len(t, fx.calls(t), 2)
+
+	asked := stubDesignCollector(t, "accept", func() (string, error) { return "Stop here", nil })
+	out, err = fx.run(t.Context(), t)
+	require.NoError(t, err)
+
+	assert.Equal(t, []string{designReviewQuestion, startStoryQuestion}, *asked)
+	assert.Len(t, fx.calls(t), 2, "the restart starts no design session")
+	assert.Len(t, fx.files(t, "docs/designs", "*.md"), 1)
+	assert.Contains(t, out, "start a story: ")
+	assert.Contains(t, fx.designLog(t), "epic already written by the previous run")
+	assert.Contains(t, fx.designLog(t), "Completed:")
+}
+
+// drivers such as autopilot read these texts, so a design run with one review round pins them.
+func TestRunDesignMode_ContractTexts(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	fx := setupDesignFixture(t, nil)
+	reviewer := filepath.Join(t.TempDir(), "fake-codex")
+	writeExecutable(t, reviewer, "#!/bin/sh\necho 'MAJOR: Story 1 - the export has no size limit'\n")
+	fx.req.Config.CodexEnabled = true
+	fx.req.Config.CodexCommand = reviewer
+
+	type question struct {
+		text    string
+		options []string
+	}
+	var asked []question
+	var drafts [][2]string // title and question of each draft
+	reviews := 0
+	orig := newInputCollector
+	t.Cleanup(func() { newInputCollector = orig })
+	newInputCollector = func(bool) processor.InputCollector {
+		return &mocks.InputCollectorMock{
+			AskQuestionFunc: func(_ context.Context, text string, options []string) (string, error) {
+				asked = append(asked, question{text: text, options: options})
+				switch text {
+				case designReviewQuestion:
+					reviews++
+					if reviews == 1 {
+						return "External reviewer", nil
+					}
+					return "Skip review", nil
+				case startStoryQuestion:
+					return "Stop here", nil
+				}
+				return options[0], nil
+			},
+			AskDraftReviewFunc: func(_ context.Context, title, text, _ string) (string, string, error) {
+				drafts = append(drafts, [2]string{title, text})
+				return "accept", "", nil
+			},
+		}
+	}
+
+	out, err := fx.run(t.Context(), t)
+	require.NoError(t, err)
+
+	review := question{text: "Review the design before planning?",
+		options: []string{"External reviewer", "Same agent", "Skip review"}}
+	assert.Equal(t, [][2]string{{"Design Draft", "Review the design draft"}}, drafts)
+	assert.Equal(t, []question{
+		{text: "Which format?", options: []string{"CSV", "JSON"}},
+		review,
+		{text: "Which findings should be applied?", options: []string{"All findings", "None"}},
+		review,
+		{text: "Start the first story now?", options: []string{"Start now", "Stop here"}},
+	}, asked)
+
+	epics := fx.files(t, "docs/designs", "*-export-reports.md")
+	require.Len(t, epics, 1)
+	epicName := "docs/designs/" + epics[0]
+	assert.Regexp(t, `\ndesign creation completed in [^\n]+, created `+regexp.QuoteMeta(epicName)+`\n`, out)
+	assert.Contains(t, out, "start a story: "+programName(os.Args[0])+" --story=1 "+epicName+"\n")
+	log := fx.designLog(t)
+	assert.Contains(t, log, "plan review round 1")
+	assert.Contains(t, log, "plan review findings:")
+	assert.Contains(t, log, "1. MAJOR: Story 1 - the export has no size limit")
+	assert.Contains(t, log, "design revised")
+	assert.Len(t, fx.calls(t), 3, "a question, a draft and the revision")
 }
 
 func TestRunDesignMode_RejectedDraft(t *testing.T) {

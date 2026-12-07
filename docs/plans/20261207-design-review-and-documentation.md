@@ -115,16 +115,16 @@ This plan adds the review of an epic and completes the documentation of the desi
 - Modify: `pkg/processor/runner.go`, `pkg/processor/runner_test.go`
 - Modify: `cmd/ralphex.windows/main_test.go`
 
-- [ ] add `ModeDesignReview` (`design-review`)
-- [ ] give the review phase the design kind for `ModeDesign` and `ModeDesignReview`
-- [ ] in `runDesign`, run the review on `r.PlanFile()` with the task text after the creation
-- [ ] add `runDesignReview`: it reads the epic, takes the title as the description and runs the same phase
-- [ ] a restart with a saved epic then goes from the creation phase directly to the review
-- [ ] let `stubDesignCollector` answer `Skip review` for the design question and update the design tests
-- [ ] write runner tests: review after a design, restart with no creation session, design review mode, missing epic file
-- [ ] write a CLI test: stop a design run at the reviewer question, run it again, and check that no design session runs
-- [ ] write a CLI test of a full design run with a review round that pins the contract texts: draft title and question, review question and options, findings question, result line, command line, end question and options
-- [ ] run `make test` - must pass before task 4
+- [x] add `ModeDesignReview` (`design-review`)
+- [x] give the review phase the design kind for `ModeDesign` and `ModeDesignReview`
+- [x] in `runDesign`, run the review on `r.PlanFile()` with the task text after the creation
+- [x] add `runDesignReview`: it reads the epic, takes the title as the description and runs the same phase
+- [x] a restart with a saved epic then goes from the creation phase directly to the review
+- [x] let `stubDesignCollector` answer `Skip review` for the design question and update the design tests
+- [x] write runner tests: review after a design, restart with no creation session, design review mode, missing epic file
+- [x] write a CLI test: stop a design run at the reviewer question, run it again, and check that no design session runs
+- [x] write a CLI test of a full design run with a review round that pins the contract texts: draft title and question, review question and options, findings question, result line, command line, end question and options
+- [x] run `make test` - must pass before task 4
 
 ### Task 4: Add the `--design-review` flag
 
