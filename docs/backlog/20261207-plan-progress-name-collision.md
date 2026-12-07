@@ -9,7 +9,7 @@ priority: P3
 
 ## Evidence
 
-Existing behavior, found during Story 1 (`docs/plans/20261207-plan-creation-continues-where-it-stopped.md`) of the epic `docs/designs/20261207-native-design-step.md`.
+Existing behavior, found during Story 1 (`docs/plans/20261207-plan-creation-continues-where-it-stopped.md`) of the epic `docs/designs/completed/20261207-native-design-step.md`.
 
 `progressFilename` (`pkg/progress/progress.go:960`) names the progress file of `--plan` from `sanitizePlanName` of the description. `sanitizePlanName` (`pkg/progress/progress.go:1003`) keeps only `a-z`, `0-9` and dashes, and cuts the result to 50 characters. Two descriptions with the same first 50 characters therefore get the same progress file. Descriptions with no such character all get `progress-plan-unnamed.txt`.
 

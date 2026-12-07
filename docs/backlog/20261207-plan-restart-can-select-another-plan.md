@@ -9,7 +9,7 @@ priority: P3
 
 ## Evidence
 
-Known limit of Story 1 (`docs/plans/20261207-plan-creation-continues-where-it-stopped.md`) of the epic `docs/designs/20261207-native-design-step.md`.
+Known limit of Story 1 (`docs/plans/20261207-plan-creation-continues-where-it-stopped.md`) of the epic `docs/designs/completed/20261207-native-design-step.md`.
 
 `PlanCreationPhase.recordPlanFile` (`pkg/processor/phase/plan_creation.go:196`) calls `Selector.FindRecent` (`pkg/plan/plan.go:128`) with the first start time of the plan creation. `FindRecent` returns the `*.md` file in the plans directory with the newest modification time after that time. It does not check that the planner of this task wrote the file.
 

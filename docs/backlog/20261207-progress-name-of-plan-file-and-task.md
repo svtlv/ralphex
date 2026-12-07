@@ -9,7 +9,7 @@ priority: P3
 
 ## Evidence
 
-Found during Story 4 (`docs/plans/20261207-design-review-and-documentation.md`) of the epic `docs/designs/20261207-native-design-step.md`.
+Found during Story 4 (`docs/plans/20261207-design-review-and-documentation.md`) of the epic `docs/designs/completed/20261207-native-design-step.md`.
 
 `progressFilename` (`pkg/progress/progress.go:960`) puts the mode and the task text in the file name for `--design` and `--plan`. An implementation run uses only the plan file name or the `--branch` value. The implementation of `docs/plans/design-export.md` therefore writes `progress-design-export.txt`. `--design="export"` writes the same file. `plan-<name>.md` and `--plan="<name>"` already had this behavior before the epic.
 

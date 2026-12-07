@@ -9,7 +9,7 @@ priority: P2
 
 ## Evidence
 
-Found in the plan review of story 3 (`docs/plans/20261207-design-mode.md`) of the epic `docs/designs/20261207-native-design-step.md`. The plan does not include a fix.
+Found in the plan review of story 3 (`docs/plans/20261207-design-mode.md`) of the epic `docs/designs/completed/20261207-native-design-step.md`. The plan does not include a fix.
 
 `copilot-as-claude.sh` treats a prompt as a plan prompt only when it holds the QUESTION, PLAN_DRAFT and PLAN_READY markers. `make_design.txt` has no ready signal, so the wrapper handles a design session as a task or review session:
 

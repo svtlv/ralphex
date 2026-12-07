@@ -2,7 +2,7 @@
 
 | | |
 |---|---|
-| Status | Not started. |
+| Status | Done. All 4 stories are merged into `epic/native-design-step`; final pull request [#30](https://github.com/svtlv/ralphex/pull/30). |
 | Date | 2026-12-07 |
 | Scope | Plan creation and plan review (`pkg/processor/phase`, `pkg/processor`), a new epic parser package, `pkg/session`, `pkg/progress`, `pkg/config` (one model option, two prompt files), `cmd/ralphex.windows/main.go`, docs (`CLAUDE.md`, `llms.txt`, `README.md`) |
 | How it was made | Task: backlog item `docs/backlog/no-native-design-step-for-epics.md`. Autopilot flow `flow-20261207-085828-2d45`, design worker `design-1`. The user decided the scope, the configuration, the session rule and the backlog items. The agent decided the other points. |
@@ -11,10 +11,10 @@
 <!-- autopilot:steps -->
 | Story | Title | Depends on | State | Plan | Branch | PR |
 |---|---|---|---|---|---|---|
-| 1 | Plan creation continues where it stopped | none | done | `docs/plans/20261207-plan-creation-continues-where-it-stopped.md` | `feature/native-design-step-1-plan-creation-continues-where-it-stopped` | [#27](https://github.com/svtlv/ralphex/pull/27) |
-| 2 | Epic format and story start | none | done | `docs/plans/20261207-epic-format-and-story-start.md` | `feature/native-design-step-2-epic-format-and-story-start` | [#26](https://github.com/svtlv/ralphex/pull/26) |
-| 3 | Design mode | 1, 2 | done | `docs/plans/20261207-design-mode.md` | `feature/native-design-step-3-design-mode` | [#28](https://github.com/svtlv/ralphex/pull/28) |
-| 4 | Design review and documentation | 3 | done | `docs/plans/20261207-design-review-and-documentation.md` | `feature/native-design-step-4-design-review-and-documentation` | [#29](https://github.com/svtlv/ralphex/pull/29) |
+| 1 | Plan creation continues where it stopped | none | done | `docs/plans/completed/20261207-plan-creation-continues-where-it-stopped.md` | `feature/native-design-step-1-plan-creation-continues-where-it-stopped` | [#27](https://github.com/svtlv/ralphex/pull/27) |
+| 2 | Epic format and story start | none | done | `docs/plans/completed/20261207-epic-format-and-story-start.md` | `feature/native-design-step-2-epic-format-and-story-start` | [#26](https://github.com/svtlv/ralphex/pull/26) |
+| 3 | Design mode | 1, 2 | done | `docs/plans/completed/20261207-design-mode.md` | `feature/native-design-step-3-design-mode` | [#28](https://github.com/svtlv/ralphex/pull/28) |
+| 4 | Design review and documentation | 3 | done | `docs/plans/completed/20261207-design-review-and-documentation.md` | `feature/native-design-step-4-design-review-and-documentation` | [#29](https://github.com/svtlv/ralphex/pull/29) |
 <!-- /autopilot:steps -->
 
 ## 1. Goal
