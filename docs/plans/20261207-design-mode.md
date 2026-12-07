@@ -142,13 +142,13 @@ The design run uses the plan creation phase with a second kind. It keeps the que
 - Modify: `pkg/web/session.go`, `session_progress.go`, `server.go` and their tests
 - Modify: `cmd/ralphex.windows/main.go`
 
-- [ ] add `ModeDesign = "design"` and `Runner.SetEpicStore`; build the plan creation phase with the design kind in this mode
-- [ ] run only plan creation in `ModeDesign`: no plan review (story 4 adds it); `Runner.PlanFile()` returns the epic path
-- [ ] name the progress file `progress-design-<sanitized task>.txt`
-- [ ] add `RunParams.DesignModel` and the header line `Design model:`, and read it in the web dashboard run parameters
-- [ ] add the design model to `web.FormatRunParams` and update its call in `main.go`, so the build passes
-- [ ] write tests: mode routing with no review call, file name differs from the `--plan` name for the same text, header line, dashboard parsing
-- [ ] run `make test` - must pass before task 5
+- [x] add `ModeDesign = "design"` and `Runner.SetEpicStore`; build the plan creation phase with the design kind in this mode
+- [x] run only plan creation in `ModeDesign`: no plan review (story 4 adds it); `Runner.PlanFile()` returns the epic path
+- [x] name the progress file `progress-design-<sanitized task>.txt`
+- [x] add `RunParams.DesignModel` and the header line `Design model:`, and read it in the web dashboard run parameters
+- [x] add the design model to `web.FormatRunParams` and update its call in `main.go`, so the build passes
+- [x] write tests: mode routing with no review call, file name differs from the `--plan` name for the same text, header line, dashboard parsing
+- [x] run `make test` - must pass before task 5
 
 ### Task 5: CLI flags, model selection and the end of the design run
 

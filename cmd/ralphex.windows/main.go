@@ -631,12 +631,13 @@ func executePlan(ctx context.Context, o opts, req executePlanRequest) error {
 	if o.Serve {
 		params := runHeaderParams(o, req.Config, req.Mode)
 		dashboard := web.NewDashboard(web.DashboardConfig{
-			BaseLog:         plr.baseLog,
-			Port:            o.Port,
-			Host:            o.Host,
-			PlanFile:        req.PlanFile,
-			Branch:          branch,
-			RunParams:       web.FormatRunParams(params.Executor, params.PlanModel, params.TaskModel, params.ReviewModel),
+			BaseLog:  plr.baseLog,
+			Port:     o.Port,
+			Host:     o.Host,
+			PlanFile: req.PlanFile,
+			Branch:   branch,
+			RunParams: web.FormatRunParams(params.Executor, params.DesignModel, params.PlanModel,
+				params.TaskModel, params.ReviewModel),
 			WatchDirs:       o.Watch,
 			ConfigWatchDirs: req.Config.WatchDirs,
 			Colors:          req.Colors,

@@ -27,12 +27,13 @@ const (
 	ModeTasksOnly  Mode = "tasks-only"  // run only task phase, skip all reviews
 	ModePlan       Mode = "plan"        // interactive plan creation mode
 	ModePlanReview Mode = "plan-review" // review an existing plan file (standalone --plan-review)
+	ModeDesign     Mode = "design"      // interactive design creation, which writes an epic
 )
 
 // Config holds runner configuration.
 type Config struct {
 	PlanFile              string         // path to plan file (required for full mode)
-	PlanDescription       string         // plan description for interactive plan creation mode
+	PlanDescription       string         // plan description for plan creation, task text for design creation
 	ProgressPath          string         // path to progress file
 	Mode                  Mode           // execution mode
 	MaxIterations         int            // maximum iterations for task phase
@@ -242,8 +243,12 @@ func NewWithExecutors(cfg Config, log Logger, execs Executors, holder *status.Ph
 		Cfg: phaseCfg, Log: log, Exec: review, Policy: policy, Prompts: prompts, PhaseHolder: holder,
 		Git: git, Deps: deps, Locator: locator,
 	})
+	creationKind := phase.KindPlan
+	if cfg.Mode == ModeDesign {
+		creationKind = phase.KindDesign
+	}
 	planCreationPhase := phase.NewPlanCreationPhase(phase.PlanCreationPhaseOpts{
-		Cfg: phaseCfg, Log: log, Exec: execs.Task, Policy: policy, Prompts: prompts,
+		Kind: creationKind, Cfg: phaseCfg, Log: log, Exec: execs.Task, Policy: policy, Prompts: prompts,
 		Deps: deps, PhaseHolder: holder, IterationDelay: iterDelay,
 	})
 	planReviewPhase := phase.NewPlanReviewPhase(phase.PlanReviewPhaseOpts{
@@ -321,8 +326,16 @@ func (r *Runner) SetPlanStateStore(s phase.PlanStateStore) {
 	r.deps.PlanState = s
 }
 
-// PlanFile returns the plan file of the plan creation, written in this run or in an earlier one. it is
-// empty in every other mode and when no file was found.
+// SetEpicStore sets the store that writes and finds the epic of a design creation.
+func (r *Runner) SetEpicStore(s phase.EpicStore) {
+	if r.deps == nil {
+		r.deps = &phase.Deps{}
+	}
+	r.deps.Epics = s
+}
+
+// PlanFile returns the plan file of the plan creation, or the epic of the design creation, written in
+// this run or in an earlier one. it is empty in every other mode and when no file was found.
 func (r *Runner) PlanFile() string {
 	return r.phases.planCreation.PlanFile()
 }
@@ -377,6 +390,8 @@ func (r *Runner) Run(ctx context.Context) error {
 		return r.runPlan(ctx)
 	case ModePlanReview:
 		return r.runPlanReview(ctx)
+	case ModeDesign:
+		return r.runDesign(ctx)
 	default:
 		return fmt.Errorf("unknown mode: %s", r.cfg.Mode)
 	}
@@ -400,6 +415,17 @@ func (r *Runner) runPlan(ctx context.Context) error {
 	req := phase.PlanReviewRequest{PlanFile: planFile, Description: r.cfg.PlanDescription}
 	if err := r.phases.planReview.Run(ctx, req); err != nil {
 		return fmt.Errorf("plan review phase: %w", err)
+	}
+	return nil
+}
+
+// runDesign creates a design epic interactively. no plan review follows: an epic is not a plan.
+func (r *Runner) runDesign(ctx context.Context) error {
+	if err := r.phases.planCreation.Run(ctx); err != nil {
+		if errors.Is(err, ErrUserRejectedPlan) {
+			return ErrUserRejectedPlan
+		}
+		return fmt.Errorf("design creation phase: %w", err)
 	}
 	return nil
 }
