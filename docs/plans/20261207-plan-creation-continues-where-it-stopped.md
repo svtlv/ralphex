@@ -114,12 +114,12 @@ type PlanState struct {
 **Files:**
 - Modify: `pkg/processor/phase/round.go`, `pkg/processor/phase/round_test.go`
 
-- [ ] add the option `withContinuation(prompt)`: a resume sends this prompt in place of the resume prompt; an empty value changes nothing
-- [ ] on a matched record with a continuation, log `continuing the <phase> session` and reset the timeout flag, because a new user turn gets its own allowance
-- [ ] drop the continuation prompt when the round starts a new session, so a later retry of that session sends the normal resume prompt
-- [ ] add the three plan prompts (answer with question and answer text, draft accepted, draft revision with feedback); each ends with `resumeCompletionRules`
-- [ ] write tests for resume, mismatch, refused resume then timeout retry, rate-limit retry, and extend `TestResumePrompts_KeepOriginalCompletionRules`
-- [ ] run `make test` - must pass before task 3
+- [x] add the option `withContinuation(prompt)`: a resume sends this prompt in place of the resume prompt; an empty value changes nothing
+- [x] on a matched record with a continuation, log `continuing the <phase> session` and reset the timeout flag, because a new user turn gets its own allowance
+- [x] drop the continuation prompt when the round starts a new session, so a later retry of that session sends the normal resume prompt
+- [x] add the three plan prompts (answer with question and answer text, draft accepted, draft revision with feedback); each ends with `resumeCompletionRules`
+- [x] write tests for resume, mismatch, refused resume then timeout retry, rate-limit retry, and extend `TestResumePrompts_KeepOriginalCompletionRules`
+- [x] run `make test` - must pass before task 3
 
 ### Task 3: Plan creation continues the same session
 
