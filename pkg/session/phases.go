@@ -103,17 +103,12 @@ func PhasesPath(progressPath string) string {
 // PhasesStore reads and writes the phases file of one progress file.
 // it does no locking of its own: the caller must hold the progress file lock.
 type PhasesStore struct {
-	path string
+	recordFile
 }
 
 // NewPhasesStore returns the store for the phases file that belongs to progressPath.
 func NewPhasesStore(progressPath string) *PhasesStore {
-	return &PhasesStore{path: PhasesPath(progressPath)}
-}
-
-// Path returns the path of the phases file.
-func (s *PhasesStore) Path() string {
-	return s.path
+	return &PhasesStore{recordFile{path: PhasesPath(progressPath), label: "phases record"}}
 }
 
 // Write replaces the phases file with p and sets the version. the file has mode 0600 and is replaced
@@ -121,7 +116,7 @@ func (s *PhasesStore) Path() string {
 // stop left behind is replaced. Write refuses an entry with an empty or repeated name or an empty HEAD,
 // and any text that is not valid UTF-8: such a name cannot round-trip through the file, so it is never
 // recorded and never skips. a refusal keeps the old file.
-func (s *PhasesStore) Write(p Phases) (err error) {
+func (s *PhasesStore) Write(p Phases) error {
 	if vErr := p.validate(); vErr != nil {
 		return vErr
 	}
@@ -133,35 +128,7 @@ func (s *PhasesStore) Write(p Phases) (err error) {
 	if err != nil {
 		return fmt.Errorf("encode phases record: %w", err)
 	}
-
-	// a leftover is removed first, so the new file never takes over its mode or follows a link
-	if rmErr := s.removeTemp(); rmErr != nil {
-		return rmErr
-	}
-	tmp, err := os.OpenFile(s.tempPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("create phases record temp file: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-
-	if _, err = tmp.Write(data); err != nil {
-		return fmt.Errorf("write phases record: %w", err)
-	}
-	if err = tmp.Sync(); err != nil {
-		return fmt.Errorf("sync phases record: %w", err)
-	}
-	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("close phases record: %w", err)
-	}
-	if err = renameFile(tmp.Name(), s.path); err != nil {
-		return fmt.Errorf("publish phases record: %w", err)
-	}
-	return nil
+	return s.publish(data)
 }
 
 // Read returns the stored phases. ok is false with a nil error when there is no file.
@@ -181,40 +148,6 @@ func (s *PhasesStore) Read() (p Phases, ok bool, err error) {
 		return Phases{}, false, s.discard(err)
 	}
 	return p, true, nil
-}
-
-// Clear deletes the phases file and a temp file that a forced stop left behind.
-// a missing file is not an error.
-func (s *PhasesStore) Clear() error {
-	var recordErr error
-	if err := removeFile(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		recordErr = fmt.Errorf("delete phases record: %w", err)
-	}
-	return errors.Join(recordErr, s.removeTemp())
-}
-
-// tempPath returns the temp file that Write publishes through. the name is fixed for each file,
-// so Write and Clear find a copy that a forced stop left behind.
-func (s *PhasesStore) tempPath() string {
-	return strings.TrimSuffix(s.path, ".json") + ".tmp"
-}
-
-// removeTemp deletes the temp file. a missing file is not an error.
-func (s *PhasesStore) removeTemp() error {
-	if err := os.Remove(s.tempPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("delete phases record temp file: %w", err)
-	}
-	return nil
-}
-
-// discard deletes an unusable phases file and returns the error that Read reports for it.
-// ErrDiscarded means that the file and its temp copy are gone, so a failed delete of
-// either one does not wrap it.
-func (s *PhasesStore) discard(cause error) error {
-	if err := s.Clear(); err != nil {
-		return fmt.Errorf("discard unusable phases record: %w (record: %w)", err, cause)
-	}
-	return fmt.Errorf("%w: %w", ErrDiscarded, cause)
 }
 
 // siblingPath returns the file beside a progress file whose name starts with prefix instead of "progress":

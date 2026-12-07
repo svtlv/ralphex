@@ -36,6 +36,87 @@ var (
 	renameFile = os.Rename
 )
 
+// recordFile is one JSON file beside a progress file. the stores of this package embed it for the
+// path, the atomic write and the delete rules. it does no locking of its own.
+type recordFile struct {
+	path  string
+	label string // names the file in errors, for example "session record"
+}
+
+// Path returns the path of the file.
+func (f *recordFile) Path() string {
+	return f.path
+}
+
+// Clear deletes the file and a temp file that a forced stop left behind.
+// a missing file is not an error.
+func (f *recordFile) Clear() error {
+	var recordErr error
+	if err := removeFile(f.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		recordErr = fmt.Errorf("delete %s: %w", f.label, err)
+	}
+	return errors.Join(recordErr, f.removeTemp())
+}
+
+// publish replaces the file with data. the file has mode 0600 and is replaced through a temp file
+// and a rename, so a reader never sees a partial file. a temp file that a forced stop left behind
+// is replaced.
+func (f *recordFile) publish(data []byte) (err error) {
+	// a leftover is removed first, so the new file never takes over its mode or follows a link
+	if rmErr := f.removeTemp(); rmErr != nil {
+		return rmErr
+	}
+	tmp, err := os.OpenFile(f.tempPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return fmt.Errorf("create %s temp file: %w", f.label, err)
+	}
+	defer func() {
+		if err != nil {
+			_ = tmp.Close()
+			_ = os.Remove(tmp.Name())
+		}
+	}()
+
+	if _, err = tmp.Write(data); err != nil {
+		return fmt.Errorf("write %s: %w", f.label, err)
+	}
+	if err = tmp.Sync(); err != nil {
+		return fmt.Errorf("sync %s: %w", f.label, err)
+	}
+	if err = tmp.Close(); err != nil {
+		return fmt.Errorf("close %s: %w", f.label, err)
+	}
+	if err = renameFile(tmp.Name(), f.path); err != nil {
+		return fmt.Errorf("publish %s: %w", f.label, err)
+	}
+	return nil
+}
+
+// tempPath returns the temp file that publish writes through. the name is fixed for each file,
+// so publish and Clear find a copy that a forced stop left behind. it replaces the extension instead
+// of adding a suffix, because a long file name plus a suffix can exceed the file name limit.
+func (f *recordFile) tempPath() string {
+	return strings.TrimSuffix(f.path, ".json") + ".tmp"
+}
+
+// removeTemp deletes the temp file. a missing file is not an error.
+func (f *recordFile) removeTemp() error {
+	if err := os.Remove(f.tempPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("delete %s temp file: %w", f.label, err)
+	}
+	return nil
+}
+
+// discard deletes an unusable file and returns the error that Read reports for it.
+// ErrDiscarded means that the file and its temp copy are gone, so a failed delete of
+// either one does not wrap it.
+func (f *recordFile) discard(cause error) error {
+	if err := f.Clear(); err != nil {
+		return fmt.Errorf("discard unusable %s: %w (record: %w)", f.label, err, cause)
+	}
+	return fmt.Errorf("%w: %w", ErrDiscarded, cause)
+}
+
 // Record describes one executor session.
 type Record struct {
 	Version    int          `json:"version"`
@@ -296,23 +377,18 @@ func Path(progressPath string) string {
 // Store reads and writes the session record of one progress file.
 // it does no locking of its own: the caller must hold the progress file lock.
 type Store struct {
-	path string
+	recordFile
 }
 
 // NewStore returns the store for the record that belongs to progressPath.
 func NewStore(progressPath string) *Store {
-	return &Store{path: Path(progressPath)}
-}
-
-// Path returns the path of the record file.
-func (s *Store) Path() string {
-	return s.path
+	return &Store{recordFile{path: Path(progressPath), label: "session record"}}
 }
 
 // Write replaces the record file with rec and sets the record version. the file has mode 0600
 // and is replaced through a temp file and a rename, so a reader never sees a partial record.
 // a temp file that a forced stop left behind is replaced.
-func (s *Store) Write(rec Record) (err error) {
+func (s *Store) Write(rec Record) error {
 	if !sessionIDRegex.MatchString(rec.SessionID) {
 		return errors.New("write session record: malformed session id")
 	}
@@ -326,35 +402,7 @@ func (s *Store) Write(rec Record) (err error) {
 	if err != nil {
 		return fmt.Errorf("encode session record: %w", err)
 	}
-
-	// a leftover is removed first, so the new file never takes over its mode or follows a link
-	if rmErr := s.removeTemp(); rmErr != nil {
-		return rmErr
-	}
-	tmp, err := os.OpenFile(s.tempPath(), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return fmt.Errorf("create session record temp file: %w", err)
-	}
-	defer func() {
-		if err != nil {
-			_ = tmp.Close()
-			_ = os.Remove(tmp.Name())
-		}
-	}()
-
-	if _, err = tmp.Write(data); err != nil {
-		return fmt.Errorf("write session record: %w", err)
-	}
-	if err = tmp.Sync(); err != nil {
-		return fmt.Errorf("sync session record: %w", err)
-	}
-	if err = tmp.Close(); err != nil {
-		return fmt.Errorf("close session record: %w", err)
-	}
-	if err = renameFile(tmp.Name(), s.path); err != nil {
-		return fmt.Errorf("publish session record: %w", err)
-	}
-	return nil
+	return s.publish(data)
 }
 
 // Read returns the stored record. ok is false with a nil error when there is no record file.
@@ -374,41 +422,6 @@ func (s *Store) Read() (rec Record, ok bool, err error) {
 		return Record{}, false, s.discard(err)
 	}
 	return rec, true, nil
-}
-
-// Clear deletes the record file and a temp file that a forced stop left behind.
-// a missing file is not an error.
-func (s *Store) Clear() error {
-	var recordErr error
-	if err := removeFile(s.path); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		recordErr = fmt.Errorf("delete session record: %w", err)
-	}
-	return errors.Join(recordErr, s.removeTemp())
-}
-
-// tempPath returns the temp file that Write publishes through. the name is fixed for each record,
-// so Write and Clear find a copy that a forced stop left behind. it replaces the extension instead
-// of adding a suffix, because a long record name plus a suffix can exceed the file name limit.
-func (s *Store) tempPath() string {
-	return strings.TrimSuffix(s.path, ".json") + ".tmp"
-}
-
-// removeTemp deletes the temp file of the record. a missing file is not an error.
-func (s *Store) removeTemp() error {
-	if err := os.Remove(s.tempPath()); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return fmt.Errorf("delete session record temp file: %w", err)
-	}
-	return nil
-}
-
-// discard deletes an unusable record file and returns the error that Read reports for it.
-// ErrDiscarded means that the record and its temp copy are gone, so a failed delete of
-// either one does not wrap it.
-func (s *Store) discard(cause error) error {
-	if err := s.Clear(); err != nil {
-		return fmt.Errorf("discard unusable session record: %w (record: %w)", err, cause)
-	}
-	return fmt.Errorf("%w: %w", ErrDiscarded, cause)
 }
 
 // decode parses and validates the content of a record file. its errors never contain the session id.
