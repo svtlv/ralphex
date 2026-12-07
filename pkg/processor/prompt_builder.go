@@ -62,10 +62,11 @@ func (b *promptBuilder) CustomEvaluationPrompt(customOutput string) string {
 	return strings.ReplaceAll(prompt, "{{CUSTOM_OUTPUT}}", customOutput)
 }
 
+// PlanPrompt renders the plan creation prompt. the description is substituted after the base variables,
+// so placeholders in it stay literal: with --story it holds text of the epic.
 func (b *promptBuilder) PlanPrompt() string {
-	prompt := b.cfg.AppConfig.MakePlanPrompt
-	prompt = strings.ReplaceAll(prompt, "{{PLAN_DESCRIPTION}}", b.cfg.PlanDescription)
-	result := b.replaceBaseVariables(prompt)
+	prompt := b.replaceBaseVariables(b.cfg.AppConfig.MakePlanPrompt)
+	result := strings.ReplaceAll(prompt, "{{PLAN_DESCRIPTION}}", b.cfg.PlanDescription)
 	return b.appendCommitTrailerInstruction(result)
 }
 

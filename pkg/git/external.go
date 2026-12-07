@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -386,18 +387,18 @@ func (e *externalBackend) operationInProgress() (string, error) {
 	return "", nil
 }
 
-// hasChangesOtherThan returns the list of dirty file paths (excluding the given file, case-insensitive).
+// hasChangesOtherThan returns the list of dirty file paths (excluding the given files, case-insensitive).
 // this includes modified/deleted tracked files, staged changes, and untracked files (excluding gitignored).
 // an empty slice means no other changes.
-func (e *externalBackend) hasChangesOtherThan(path string) ([]string, error) {
-	rel, err := e.toRelative(path)
-	if err != nil {
-		return nil, err
+func (e *externalBackend) hasChangesOtherThan(paths ...string) ([]string, error) {
+	excluded := make([]string, 0, len(paths))
+	for _, path := range paths {
+		rel, err := e.toRelative(path) // forward slashes, as git prints them on every platform
+		if err != nil {
+			return nil, err
+		}
+		excluded = append(excluded, rel)
 	}
-
-	// normalize to forward slashes for comparison with git output,
-	// which always uses forward slashes even on Windows.
-	rel = filepath.ToSlash(rel)
 
 	// use -uall to list individual files, not collapsed directories
 	out, err := e.run("status", "--porcelain", "-uall")
@@ -416,7 +417,7 @@ func (e *externalBackend) hasChangesOtherThan(path string) ([]string, error) {
 		}
 		// extract file path from porcelain output: "XY path" or "XY path -> newpath"
 		filePath := e.extractPathFromPorcelain(line)
-		if strings.EqualFold(filePath, rel) {
+		if slices.ContainsFunc(excluded, func(rel string) bool { return strings.EqualFold(filePath, rel) }) {
 			continue
 		}
 		dirty = append(dirty, filePath)

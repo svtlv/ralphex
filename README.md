@@ -58,6 +58,7 @@ ralphex solves both problems. Each task executes in a fresh Claude Code session 
 - **Worktree isolation** - run multiple plans in parallel via `--worktree` flag
 - **Multiple modes** - full execution, tasks-only, review-only, external-only, plan creation, or plan review
 - **Plan review** - review a plan file before implementation with an external reviewer or the same agent, via `--plan-review` or after `--plan`
+- **Story start** - plan one story of a design document (epic) via `--story`
 
 ## Quick Start
 
@@ -256,9 +257,9 @@ When `executor = codex` is set in config and the user has also set `external_rev
 
 The `--worktree` flag runs plan execution in an isolated git worktree at `.ralphex/worktrees/<branch>`, enabling parallel execution of multiple plans on the same repo without branch conflicts.
 
-**Supported modes:** `--worktree` only applies to full mode and `--tasks-only`. It is silently ignored for `--review`, `--external-only`, `--plan`, and `--plan-review` — these modes operate from the current directory.
+**Supported modes:** `--worktree` applies to full mode and `--tasks-only`. `--review`, `--external-only` and `--plan-review` ignore it for their own work and operate from the current directory. `--plan` and `--story` create the plan in the current directory; if you continue with the implementation, it runs in a worktree.
 
-**Source checkout state:** Uncommitted files in the source checkout do not have to be stashed first. Ralphex lists them in a warning and does not copy them into the generated worktree. An uncommitted selected plan is copied so it can be committed on the feature branch. A new feature branch starts at the current `HEAD`; an existing feature branch keeps its own tip. Project configuration, prompts, and agents are loaded from the `.ralphex/` of the checkout ralphex starts in, before the worktree is created, and govern the whole run; a different `.ralphex/` committed on the feature branch is not read. Commit any repository changes the plan needs before starting. An unfinished Git operation in the source checkout remains a hard error, because the worktree is forked from committed state and would carry none of that operation's staged or in-progress changes. In-place branch mode also requires a clean checkout because it creates the feature branch in that same working tree.
+**Source checkout state:** Uncommitted files in the source checkout do not have to be stashed first. Ralphex lists them in a warning and does not copy them into the generated worktree. An uncommitted selected plan is copied so it can be committed on the feature branch. A [`--story`](#story-start) run also copies its uncommitted epic, unless the existing feature branch already has that file: then the branch version stays and ralphex prints a warning. A new feature branch starts at the current `HEAD`; an existing feature branch keeps its own tip. Project configuration, prompts, and agents are loaded from the `.ralphex/` of the checkout ralphex starts in, before the worktree is created, and govern the whole run; a different `.ralphex/` committed on the feature branch is not read. Commit any repository changes the plan needs before starting. An unfinished Git operation in the source checkout remains a hard error, because the worktree is forked from committed state and would carry none of that operation's staged or in-progress changes. In-place branch mode also requires a clean checkout because it creates the feature branch in that same working tree.
 
 **Re-running reviews on a worktree branch:** if the task phase completed in a worktree but the review phase needs to be re-run, `cd` into the worktree directory and run the review from there:
 
@@ -379,6 +380,42 @@ ralphex --plan-review docs/plans/feature.md
 **Failure rule:** a failed, timed-out or unparseable review never blocks the plan. ralphex logs a warning and continues. Rate limit and quota errors follow the usual `--wait` handling first.
 
 Customize the review prompt with `plan_review.txt` (see [Custom prompts](#custom-prompts)). The review and its questions, answers and warnings are logged to the progress file. In `--plan-review` mode the file is `.ralphex/progress/progress-<plan-stem>-plan-review.txt`.
+
+### Story Start
+
+An epic is a design document that splits a large task into stories, one story per future plan. `--story` plans one story of an epic:
+
+```bash
+ralphex --story=2 docs/designs/20261207-native-design-step.md
+```
+
+ralphex makes the plan description from the story: the epic path, the scope, `Depends on`, `Done when` and the open questions of the story. Plan creation, the [plan review](#plan-review) and `Continue with plan implementation?` then work as with `--plan`, with `--plan-model`. Without a file argument, ralphex takes the epic from `docs/designs/*.md` (fzf when there is more than one).
+
+**Epic format:** ralphex applies the rules of the autopilot design check. An epic must have:
+
+- a table row `| Status | ... |` before the first `##` heading
+- the `##` sections Goal, Non-goals, Today (or Current state), Target architecture, Implementation steps (or Implementation stories), Open questions and Decision log
+- in Implementation steps, a code block with the dependency graph and a `**Note:**` line after it
+- one `### Story <id> — <title>` (or `### Step`) heading for each story, where the id is a number with an optional letter
+- in each story, one `**Depends on:**` line (`none` or ids) and one `**Done when:**` line
+
+Ids must be unique, and dependencies must exist and must not form a cycle. A row of an Open questions table belongs to a story when its Story or Step column names the id; in a table without that column, a cell must say `Story <id>` or `Step <id>`. See [this epic](docs/designs/completed/20261203-persistent-session-resume.md) for an example.
+
+**Epic check:** Check problems or an unknown story id stop the run before a model session starts, and the message says what to do. ralphex prints the `Depends on` line of the story but does not block on it, because it keeps no story states.
+
+**An uncommitted epic goes with the story.** It does not block the story branch. When you continue with the implementation, ralphex commits it with the plan:
+
+| Where the run starts | Where the epic is committed |
+|---|---|
+| Default branch | The new story branch, or the story worktree with `--worktree` (the main checkout copy stays) |
+| Existing feature branch | That branch. ralphex prints the branch name before the commit |
+| Detached HEAD | No commit |
+
+With `--worktree`, start on the default branch: on another branch or a detached HEAD, the implementation stops with an error after plan creation.
+
+ralphex never commits the epic to the default branch. An epic outside the repository is never committed. If you answer no to `Continue with plan implementation?`, ralphex prints how to commit the epic before a later run.
+
+Progress is logged to `.ralphex/progress/progress-story-<epic file name without .md>-<id>.txt`. `--story` cannot be combined with `--plan`, `--plan-review`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`.
 
 ## Installation
 
@@ -810,6 +847,9 @@ ralphex --plan "add user authentication"
 # review an existing plan file before implementation
 ralphex --plan-review docs/plans/feature.md
 
+# plan story 2 of an epic, then optionally implement it
+ralphex --story=2 docs/designs/20261207-native-design-step.md
+
 # with custom max iterations
 ralphex --max-iterations=100 docs/plans/feature.md
 
@@ -876,6 +916,7 @@ ralphex --serve --port=3000 docs/plans/feature.md
 | `--preserve-anthropic-api-key` | Pass `ANTHROPIC_API_KEY` through to claude (for users authenticating Claude Code via API key rather than OAuth/keychain) | false |
 | `--plan` | Create plan interactively (provide description) | - |
 | `--plan-review` | Review an existing plan file (positional argument, or pick with the selector) and apply chosen findings; no branch or worktree is created | false |
+| `--story` | Plan one story of an epic (story id; epic file as positional argument, or pick from `docs/designs/`). See [Story Start](#story-start) | - |
 | `-s, --serve` | Start web dashboard for real-time streaming | false |
 | `-p, --port` | Web dashboard port (used with `--serve`) | 8080 |
 | `-w, --watch` | Directories to watch for progress files (repeatable) | - |
@@ -1419,7 +1460,7 @@ Progress file (`.ralphex/progress/progress-*.txt`) is a real-time execution log�
 
 It depends on the mode. If the plan file is the only uncommitted change, ralphex auto-commits it after creating the feature branch and continues execution.
 
-In the default in-place branch mode, other uncommitted files stop the run with a helpful error and options: stash temporarily (`git stash`), commit first (`git commit -am "wip"`), or use review-only mode (`ralphex --review`). The feature branch is created in that same working tree, so unrelated changes would be mixed into the plan's work.
+In the default in-place branch mode, other uncommitted files (except the epic of a `--story` run) stop the run with a helpful error and options: stash temporarily (`git stash`), commit first (`git commit -am "wip"`), or use review-only mode (`ralphex --review`). The feature branch is created in that same working tree, so unrelated changes would be mixed into the plan's work.
 
 With `--worktree`, they do not stop the run — ralphex lists them in a warning and leaves them alone. The catch is the other way round: the worktree is built from committed content, so those edits are not in it. Commit anything the plan depends on before starting. See [Worktree Isolation](#worktree-isolation).
 

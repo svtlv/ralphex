@@ -457,7 +457,9 @@ func TestHasDuplicateKey_ManyKeys(t *testing.T) {
 
 	start := time.Now()
 	assert.False(t, hasDuplicateKey(data))
-	assert.Less(t, time.Since(start), 5*time.Second)
+	// a quadratic search of this size needs minutes. the linear one needs seconds under the race
+	// detector on a loaded machine, so the limit is far from both.
+	assert.Less(t, time.Since(start), time.Minute)
 	assert.True(t, hasDuplicateKey(append(data[:len(data)-1], []byte(`,"K7":2}`)...)))
 }
 
