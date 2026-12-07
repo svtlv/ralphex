@@ -31,10 +31,10 @@ claude_args = --dangerously-skip-permissions --output-format stream-json --verbo
 # model/effort, resolved against codex_model/codex_reasoning_effort.
 # plan_model =
 
-# design_model: model to use for design creation (--design)
+# design_model: model to use for design creation (--design) and design review (--design-review)
 # same model[:effort] syntax as plan_model.
 # falls back to plan_model when empty, then to task_model.
-# under the codex executor this selects the codex design-creation model/effort.
+# under the codex executor this selects the codex design creation and review model/effort.
 # design_model =
 
 # task_model: model to use for task execution

@@ -38,7 +38,7 @@ type opts struct {
 	MaxExternalIterations   int           `long:"max-external-iterations" default:"0" description:"override external review iteration limit (0 = auto)"`
 	ReviewPatience          int           `long:"review-patience" default:"0" description:"terminate external review after N unchanged rounds (0 = disabled)"`
 	PlanModel               string        `long:"plan-model" description:"model for plan creation as model[:effort] (falls back to --task-model)"`
-	DesignModel             string        `long:"design-model" description:"model for design creation as model[:effort] (falls back to --plan-model, then --task-model)"`
+	DesignModel             string        `long:"design-model" description:"model for design creation and design review as model[:effort] (falls back to --plan-model, then --task-model)"`
 	TaskModel               string        `long:"task-model" description:"model for task execution as model[:effort] (e.g., opus, opus:high, :medium)"`
 	ReviewModel             string        `long:"review-model" description:"model for review phases as model[:effort] (falls back to --task-model)"`
 	ClaudeCommand           string        `long:"claude-command" description:"override claude-compatible command for this run"`
@@ -2003,15 +2003,17 @@ func continueWithImplementation(ctx context.Context, o opts, req executePlanRequ
 		return fmt.Errorf("create branch for plan: %w", err)
 	}
 
+	// the branch override names the progress file, so a restart with --branch finds the restart state
 	return executePlan(ctx, o, executePlanRequest{
-		PlanFile:      planFile,
-		Mode:          processor.ModeFull,
-		GitSvc:        req.GitSvc,
-		Config:        req.Config,
-		Colors:        req.Colors,
-		DefaultBranch: req.DefaultBranch,
-		BaseRef:       req.BaseRef,
-		NotifySvc:     req.NotifySvc,
+		PlanFile:       planFile,
+		Mode:           processor.ModeFull,
+		GitSvc:         req.GitSvc,
+		Config:         req.Config,
+		Colors:         req.Colors,
+		DefaultBranch:  req.DefaultBranch,
+		BaseRef:        req.BaseRef,
+		NotifySvc:      req.NotifySvc,
+		BranchOverride: req.BranchOverride,
 	})
 }
 

@@ -56,9 +56,10 @@ ralphex solves both problems. Each task executes in a fresh Claude Code session 
 - **Docker support** - run in isolated container for safer autonomous execution
 - **Notifications** - optional alerts on completion/failure via Telegram, Email, Slack, Webhook, or custom script
 - **Worktree isolation** - run multiple plans in parallel via `--worktree` flag
-- **Multiple modes** - full execution, tasks-only, review-only, external-only, plan creation, plan review, or design creation
+- **Multiple modes** - full execution, tasks-only, review-only, external-only, plan creation, plan review, design creation, or design review
 - **Plan review** - review a plan file before implementation with an external reviewer or the same agent, via `--plan-review` or after `--plan`
 - **Design mode** - write a design document (epic) for a large task through dialogue via `--design`
+- **Design review** - review an epic before you plan its stories, via `--design-review` or after `--design`
 - **Story start** - plan one story of a design document (epic) via `--story`
 
 ## Quick Start
@@ -220,7 +221,7 @@ ralphex --external-only docs/plans/feature.md
 
 ### Codex Executor Mode
 
-The `--codex` flag routes interactive plan creation (`--plan`), design creation (`--design`), task execution, both review phases, and the optional finalize step through the codex CLI instead of Claude Code. The external review phase is automatically skipped because codex-reviewing-codex is a same-model self-review with weak signal; the cross-model independence between Claude and codex was the original reason that phase existed.
+The `--codex` flag routes interactive plan creation (`--plan`), design creation and design review (`--design`, `--design-review`), task execution, both review phases, and the optional finalize step through the codex CLI instead of Claude Code. The external review phase is automatically skipped because codex-reviewing-codex is a same-model self-review with weak signal; the cross-model independence between Claude and codex was the original reason that phase existed.
 
 **Why this exists:** users who prefer Codex can run the entire ralphex pipeline through the Codex CLI with one flag.
 
@@ -252,13 +253,13 @@ When `executor = codex` is set in config and the user has also set `external_rev
 
 **Requirements:** `--codex` requires the codex CLI version 0.130.0 or newer. The mode relies on `[features] multi_agent`, `[agents.<name>]` agent registration, and (with `--pass-claude-md`) `project_doc_fallback_filenames`, all supported in 0.130.0. Older codex versions silently ignore unknown `-c` overrides, so a misconfigured run will not error visibly. It will simply behave as if the overrides were absent. There is no runtime version check; verify your codex version with `codex --version` if behavior is unexpected.
 
-**Model selection under `--codex`:** under `--codex` the `--plan-model` / `--task-model` / `--review-model` flags (and their config equivalents `plan_model` / `task_model` / `review_model`) select the model and effort per phase. `--plan-model` sets plan creation and falls back to `--task-model` when unset. `--design-model` (or `design_model`) sets design creation and falls back to `--plan-model`, then `--task-model`. `--task-model` sets the task phase. `--review-model` sets the review phase and falls back to `--task-model` when unset. Codex builds a separate review executor when the resolved review model/effort differs from task, so tasks and reviews can run on different codex models. Each `model[:effort]` spec is resolved against `codex_model` / `codex_reasoning_effort` (default `gpt-5.6-sol` / `high`): an unset spec inherits those defaults, and each populated half overrides its default (`--task-model=:low` changes effort only). The `max` effort level is claude-only. A spec requesting it under `--codex` is warned about and ignored. So codex model selection is: `--plan-model` / `--task-model` / `--review-model` (CLI or config), then `codex_model` / `codex_reasoning_effort` in ralphex config, applied as `-c` overrides to the codex CLI; set either codex value to empty (e.g. `codex_model =`) in your user config to inherit that field from `~/.codex/config.toml` instead. Commenting the line out keeps the embedded default. The startup banner under `--codex` shows the resolved plan/task model/effort for the current mode, plus a separate `review model` / `review reasoning effort` line when the review phase resolves differently.
+**Model selection under `--codex`:** under `--codex` the `--plan-model` / `--task-model` / `--review-model` flags (and their config equivalents `plan_model` / `task_model` / `review_model`) select the model and effort per phase. `--plan-model` sets plan creation and falls back to `--task-model` when unset. `--design-model` (or `design_model`) sets design creation and design review, and falls back to `--plan-model`, then `--task-model`. `--task-model` sets the task phase. `--review-model` sets the review phase and falls back to `--task-model` when unset. Codex builds a separate review executor when the resolved review model/effort differs from task, so tasks and reviews can run on different codex models. Each `model[:effort]` spec is resolved against `codex_model` / `codex_reasoning_effort` (default `gpt-5.6-sol` / `high`): an unset spec inherits those defaults, and each populated half overrides its default (`--task-model=:low` changes effort only). The `max` effort level is claude-only. A spec requesting it under `--codex` is warned about and ignored. So codex model selection is: `--plan-model` / `--task-model` / `--review-model` (CLI or config), then `codex_model` / `codex_reasoning_effort` in ralphex config, applied as `-c` overrides to the codex CLI; set either codex value to empty (e.g. `codex_model =`) in your user config to inherit that field from `~/.codex/config.toml` instead. Commenting the line out keeps the embedded default. The startup banner under `--codex` shows the resolved plan/task model/effort for the current mode, plus a separate `review model` / `review reasoning effort` line when the review phase resolves differently.
 
 ### Worktree Isolation
 
 The `--worktree` flag runs plan execution in an isolated git worktree at `.ralphex/worktrees/<branch>`, enabling parallel execution of multiple plans on the same repo without branch conflicts.
 
-**Supported modes:** `--worktree` applies to full mode and `--tasks-only`. `--review`, `--external-only` and `--plan-review` ignore it for their own work and operate from the current directory. `--plan` and `--story` create the plan in the current directory; if you continue with the implementation, it runs in a worktree. `--design` writes the epic in the current directory; a story that you start from it follows the `--story` rule.
+**Supported modes:** `--worktree` applies to full mode and `--tasks-only`. `--review`, `--external-only`, `--plan-review` and `--design-review` ignore it for their own work and operate from the current directory. `--plan` and `--story` create the plan in the current directory; if you continue with the implementation, it runs in a worktree. `--design` writes the epic in the current directory. A story that you start from `--design` or `--design-review` follows the `--story` rule.
 
 **Source checkout state:** Uncommitted files in the source checkout do not have to be stashed first. Ralphex lists them in a warning and does not copy them into the generated worktree. An uncommitted selected plan is copied so it can be committed on the feature branch. A [`--story`](#story-start) run also copies its uncommitted epic, unless the existing feature branch already has that file: then the branch version stays and ralphex prints a warning. A new feature branch starts at the current `HEAD`; an existing feature branch keeps its own tip. Project configuration, prompts, and agents are loaded from the `.ralphex/` of the checkout ralphex starts in, before the worktree is created, and govern the whole run; a different `.ralphex/` committed on the feature branch is not read. Commit any repository changes the plan needs before starting. An unfinished Git operation in the source checkout remains a hard error, because the worktree is forked from committed state and would carry none of that operation's staged or in-progress changes. In-place branch mode also requires a clean checkout because it creates the feature branch in that same working tree.
 
@@ -374,7 +375,7 @@ External reviewer is hidden when `external_review_tool = none`, when no custom s
 
 **Finding format:** the reviewer prints one finding per line as `CRITICAL|MAJOR|MINOR: <section> - <text>`, or exactly `NO ISSUES FOUND`. ralphex parses findings from stdout only. It keeps only lines that match the format and drops exact duplicates. A custom review script must therefore print its findings on stdout.
 
-**Always interactive:** ralphex asks the reviewer question every time. There is no config option or flag to preselect a reviewer; choose `Skip review` to go on without one. `--plan-review` cannot be combined with `--plan`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`.
+**Always interactive:** ralphex asks the reviewer question every time. There is no config option or flag to preselect a reviewer; choose `Skip review` to go on without one. `--plan-review` cannot be combined with `--plan`, `--story`, `--design`, `--design-review`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`. [Design Mode](#design-mode) uses the same review loop for an epic.
 
 ```bash
 ralphex --plan-review docs/plans/feature.md
@@ -388,43 +389,67 @@ Customize the review prompt with `plan_review.txt` (see [Custom prompts](#custom
 
 ### Design Mode
 
-A large task needs more than one plan. `--design` writes an epic for it: a design document with one story per future plan. [`--story`](#story-start) then plans one story at a time.
+A large task needs more than one plan. `--design` writes an epic for it: a design document with one story per future plan. ralphex then reviews the epic, as it reviews a plan. [`--story`](#story-start) plans one story at a time.
 
 ```bash
-ralphex --design="add data export"
+ralphex --design="add data export"                              # write and review a new epic
+ralphex --design-review docs/designs/20261207-data-export.md    # review an existing epic
 ```
 
 ```
---design="<task>"
-   |
-   v
-question <--> your answer
-   |
-   v
-draft --> format check --> problems go back to the session (max 2 times)
-   |
-   v
-"Review the design draft": Accept | Revise | Interactive review | Reject
-   |  Accept
-   v
-ralphex writes docs/designs/<YYYYMMDD>-<slug>.md
-   |
-   v
-"Start the first story now?": Start now | Stop here
+--design="<task>"                                    --design-review [epic-file]
+   |                                                    |
+   v                                                    v
+question <--> your answer                            select the epic
+   |                                                    |
+   v                                                    |
+draft --> format check --> problems go back             |
+   |                       (max 2 times)                |
+   v                                                    |
+"Review the design draft"                               |
+   |  Accept                                            |
+   v                                                    |
+ralphex writes docs/designs/<YYYYMMDD>-<slug>.md        |
+   |                                                    |
+   +-------------------------+--------------------------+
+                             v
+              "Review the design before planning?"  <---+
+                External reviewer | Same agent | Skip   |
+                             |                          |
+                             v                          |
+              findings --> revision --> format check ---+
+                             |
+                             v
+              result line, "start a story: ..." command
+                             |
+                             v
+              "Start the first story now?": Start now | Stop here
 ```
 
-**Note:** the model session never writes a file. ralphex checks each draft before you see it, and writes the draft that you accept.
+**Note:** the two commands share the review and the end. The creation session never writes a file: ralphex checks each draft before you see it, and writes the draft that you accept. Only a revision session of the review edits the epic.
 
-**Draft and check:** the model reads the code, asks one question at a time and presents the whole epic as a draft. ralphex checks the draft with the rules of the [epic format](#story-start). It sends the problems back to the session, at most 2 times for each draft that you see. After that, it shows the draft with a list of the problems. The last iteration never sends a draft back. You can accept a draft that still has problems: ralphex writes it, prints the problems, offers no story and ends with success.
+**Draft and check:** the model reads the code, asks one question at a time and presents the whole epic as a draft. ralphex checks the draft with the rules of the [epic format](#story-start). It sends the problems back to the session, at most 2 times for each draft that you see. After that, it shows the draft with a list of the problems. The last iteration never sends a draft back. You can accept a draft that still has problems: ralphex writes it, and the review can still correct it.
 
-**The epic file:** ralphex writes the accepted draft with one final newline. The slug comes from the title of the draft. It has only `a-z`, `0-9` and `-`, at most 60 characters, and is `design` when nothing else is left. ralphex adds `-2`, `-3` when the slug exists in `docs/designs/` or `docs/designs/completed/`. It never replaces a file. When a file with this slug in `docs/designs/` already has the same content, ralphex uses that file. The folder is not configurable. A design run has no plan review and makes no commit.
+**The epic file:** ralphex writes the accepted draft with one final newline. The slug comes from the title of the draft. It has only `a-z`, `0-9` and `-`, at most 60 characters, and is `design` when nothing else is left. ralphex adds `-2`, `-3` when the slug exists in `docs/designs/` or `docs/designs/completed/`. It never replaces a file. When a file with this slug in `docs/designs/` already has the same content, ralphex uses that file. The folder is not configurable. A design run makes no commit.
 
-**End of the run:** ralphex prints two lines and then asks `Start the first story now?`. The proposed story is the first one in the file that depends on nothing.
+**Design review:** the review is the [plan review](#plan-review) loop on an epic. The reviewers, the findings question, the finding format, the limit of 5 rounds, the read-only guard and the failure rule are the same. The differences:
+
+- The reviewer question is `Review the design before planning?`.
+- The review prompt is `design_review.txt`. It checks the design, the story split, the dependencies and the facts about the code.
+- A revision session applies the chosen findings to the epic in place. It makes no commit.
+- After each revision session, ralphex checks the epic format and prints each problem as a warning. A problem never blocks the epic or ends the review.
+- The log lines say `design review`. The round header `plan review round N` and the line `plan review findings:` are the same as for a plan.
+
+`--design-review [epic-file]` reviews an existing epic. Without a file argument, ralphex takes the epic from `docs/designs/*.md` (fzf when there is more than one). It uses the title of the epic as the task, asks no design questions and creates no branch or worktree. It keeps no restart state: when a run stops, run the command again. Progress is logged to `.ralphex/progress/progress-<epic file name without .md>-design-review.txt`.
+
+**End of the run:** after the review, ralphex prints the result line and the command line, and then asks `Start the first story now?`. The proposed story is the first one in the file that depends on nothing.
 
 ```
 design creation completed in <time>, created docs/designs/<file>.md
 start a story: ralphex --story=<id> docs/designs/<file>.md
 ```
+
+`--design-review` prints `design review completed in <time>` in place of the first line. When the epic has format problems at this point, ralphex prints them, offers no story and ends with success.
 
 | Answer | Result |
 |---|---|
@@ -434,13 +459,31 @@ start a story: ralphex --story=<id> docs/designs/<file>.md
 | Any other answer, or an input error | Ends with success, no story |
 | Ctrl+C, or Escape in fzf | The run ends as failed. Run the same command again to get the question again |
 
-A story that you start gets all flags of the design run, except `--design` and `--design-model`. Its plan uses `--plan-model`. The epic is not committed yet: the story run commits it with the plan on the story branch (see [Story Start](#story-start)).
+A story that you start gets all flags of the run, except `--design`, `--design-model` and `--design-review`. Its plan uses `--plan-model`. An uncommitted epic goes with the story: the story run commits it with the plan on the story branch (see [Story Start](#story-start)).
 
-**Model:** `--design-model` or `design_model` sets the model and effort as `model[:effort]`. An empty value falls back to `--plan-model` / `plan_model`, then `--task-model` / `task_model`. A value of `:` is a set value: it stops the fallback and selects no model or effort. The startup banner and the progress file header show the value.
+**Model:** `--design-model` or `design_model` sets the model and effort of design creation, of the `Same agent` reviewer and of the revision session, as `model[:effort]`. An empty value falls back to `--plan-model` / `plan_model`, then `--task-model` / `task_model`. A value of `:` is a set value: it stops the fallback and selects no model or effort. The External reviewer uses the external review settings. The startup banner and the progress file header show the value.
 
-**One session and restart:** the rules are those of [plan creation](#plan-creation). One session continues after each answer or revision. When a run stops or fails, run `--design` again with the same task. ralphex shows the saved question or draft with no model session. Check problems and revision feedback that no new draft has applied go to the session again. When the epic is already written, ralphex starts no model session and goes to the end of the run. When that file no longer exists, design creation starts again. A run that completed starts again from the beginning.
+**One session and restart:** the rules are those of [plan creation](#plan-creation). One session continues after each answer or revision. When a run stops or fails, run `--design` again with the same task. ralphex shows the saved question or draft with no model session. Check problems and revision feedback that no new draft has applied go to the session again. When the epic is already written, ralphex starts no creation session and goes to the review. When that file no longer exists, design creation starts again. A run that completed starts again from the beginning.
 
-Customize the prompt with `make_design.txt` (see [Custom prompts](#custom-prompts)). Progress is logged to `.ralphex/progress/progress-design-<task>.txt`. `--design` needs a task. It cannot be combined with `--plan`, `--story`, `--plan-review`, `--review`, `--external-only`, `--codex-only`, `--tasks-only` or a file argument.
+Customize the prompts with `make_design.txt` and `design_review.txt` (see [Custom prompts](#custom-prompts)). Progress of `--design` is logged to `.ralphex/progress/progress-design-<task>.txt`. `--design` needs a task. It cannot be combined with `--plan`, `--story`, `--plan-review`, `--design-review`, `--review`, `--external-only`, `--codex-only`, `--tasks-only` or a file argument. `--design-review` cannot be combined with `--design`, `--plan`, `--story`, `--plan-review`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`.
+
+#### Contract for autopilot
+
+A driver such as the autopilot plugin can run the design step and read these texts. They are stable. `ralphex` in the command line stands for the name of the installed program.
+
+| Item | Value |
+|---|---|
+| Start | `ralphex --no-color --design "<task>"`, or `ralphex --no-color --design-review <epic-file>`. `--wait` and `--codex` work as for `--plan` |
+| Questions | The same menus as plan creation (fzf, or the numbered list on stdin) |
+| Draft title line | `━━━ Design Draft ━━━` |
+| Draft question and menu | `Review the design draft`: `Accept`, `Revise`, `Interactive review`, `Reject` |
+| Review question | `Review the design before planning?`: `External reviewer` (only when available), `Same agent`, `Skip review` |
+| Review round header and findings line | `plan review round N` and `plan review findings:`, also in a design review |
+| Findings question | `Which findings should be applied?`: `All findings`, `None` |
+| Result line | `design creation completed in <time>, created docs/designs/<file>.md`; for `--design-review`: `design review completed in <time>` |
+| Command line | `start a story: ralphex --story=<id> <epic-file>`. The path is relative to the repository root, absolute for an epic outside it, and in double quotes only when it holds a space. Not printed for an epic with format problems |
+| End question | `Start the first story now?`: `Start now`, `Stop here`. Not asked for an epic with format problems |
+| Git | ralphex does not commit the epic. A revision session is told to make no commit |
 
 ### Story Start
 
@@ -476,7 +519,7 @@ With `--worktree`, start on the default branch: on another branch or a detached 
 
 ralphex never commits the epic to the default branch. An epic outside the repository is never committed. If you answer no to `Continue with plan implementation?`, ralphex prints how to commit the epic before a later run.
 
-Progress is logged to `.ralphex/progress/progress-story-<epic file name without .md>-<id>.txt`. `--story` cannot be combined with `--plan`, `--plan-review`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`.
+Progress is logged to `.ralphex/progress/progress-story-<epic file name without .md>-<id>.txt`. `--story` cannot be combined with `--plan`, `--design`, `--design-review`, `--plan-review`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`.
 
 ## Installation
 
@@ -908,8 +951,11 @@ ralphex --plan "add user authentication"
 # review an existing plan file before implementation
 ralphex --plan-review docs/plans/feature.md
 
-# write an epic for a large task, then optionally start its first story
+# write an epic for a large task, review it, then optionally start its first story
 ralphex --design="add data export"
+
+# review an existing epic (without a file, pick one from docs/designs/)
+ralphex --design-review docs/designs/20261207-native-design-step.md
 
 # plan story 2 of an epic, then optionally implement it
 ralphex --story=2 docs/designs/20261207-native-design-step.md
@@ -961,13 +1007,13 @@ ralphex --serve --port=3000 docs/plans/feature.md
 | `-r, --review` | Skip task execution, run full review pipeline | false |
 | `-e, --external-only` | Skip tasks and first review, run only external review loop | false |
 | `-c, --codex-only` | Alias for `--external-only` (deprecated) | false |
-| `--codex` | Use codex CLI as the executor for plan and design creation, task, review, and finalize phases. Skips the external review phase (codex-reviewing-codex is a same-model self-review with weak signal). Requires codex CLI ≥ 0.130.0 | false |
+| `--codex` | Use codex CLI as the executor for plan and design creation, design review, task, review, and finalize phases. Skips the external review phase (codex-reviewing-codex is a same-model self-review with weak signal). Requires codex CLI ≥ 0.130.0 | false |
 | `--pass-claude-md` | Pass project `CLAUDE.md` to codex via `-c project_doc_fallback_filenames=["CLAUDE.md"]`. User-level `~/.claude/CLAUDE.md` is NOT auto-passed (a one-time setup hint is shown). Requires the codex executor (`--codex` or `executor = codex`) | false |
 | `-t, --tasks-only` | Run only task phase, skip all reviews | false |
 | `-b, --base-ref` | Override default branch for review diffs (branch name or commit hash) | auto-detect |
 | `--skip-finalize` | Skip finalize step even if enabled in config | false |
 | `--plan-model` | Model for plan creation as `model[:effort]` (falls back to `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex plan-creation model/effort | empty |
-| `--design-model` | Model for design creation as `model[:effort]` (falls back to `--plan-model`, then `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex design-creation model/effort | empty |
+| `--design-model` | Model for design creation and design review as `model[:effort]` (falls back to `--plan-model`, then `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex design model/effort | empty |
 | `--task-model` | Model for task execution as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Effort values: `low`, `medium`, `high`, `xhigh`, `max`. Appended as `--model <m>` and/or `--effort <e>` to `claude_command`; custom wrappers may ignore or implement the flags. Under `--codex`, selects the codex task-phase model/effort instead (see *Model selection under `--codex`*) | empty |
 | `--review-model` | Model for review phases as `model[:effort]` (falls back to `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex review-phase model/effort | empty |
 | `--claude-command` | Override the Claude-compatible command for this run | config/default |
@@ -981,7 +1027,8 @@ ralphex --serve --port=3000 docs/plans/feature.md
 | `--preserve-anthropic-api-key` | Pass `ANTHROPIC_API_KEY` through to claude (for users authenticating Claude Code via API key rather than OAuth/keychain) | false |
 | `--plan` | Create plan interactively (provide description) | - |
 | `--plan-review` | Review an existing plan file (positional argument, or pick with the selector) and apply chosen findings; no branch or worktree is created | false |
-| `--design` | Write an epic interactively (provide the task) to `docs/designs/`. See [Design Mode](#design-mode) | - |
+| `--design` | Write an epic interactively (provide the task) to `docs/designs/` and review it. See [Design Mode](#design-mode) | - |
+| `--design-review` | Review an existing epic (positional argument, or pick from `docs/designs/`) and apply chosen findings; no branch or worktree is created. See [Design Mode](#design-mode) | false |
 | `--story` | Plan one story of an epic (story id; epic file as positional argument, or pick from `docs/designs/`). See [Story Start](#story-start) | - |
 | `-s, --serve` | Start web dashboard for real-time streaming | false |
 | `-p, --port` | Web dashboard port (used with `--serve`) | 8080 |
@@ -1074,7 +1121,7 @@ Custom prompt files support variable expansion. All variables use the `{{VARIABL
 | `{{PROGRESS_FILE}}` | Path to the progress log file | `.ralphex/progress/progress-feature.txt` |
 | `{{GOAL}}` | Human-readable goal description | `implementation of plan at docs/plans/feature.md` |
 | `{{DEFAULT_BRANCH}}` | Default branch name (overridable via `--base-ref` or `default_branch` config) | `main`, `master`, `origin/main` |
-| `{{PLAN_DESCRIPTION}}` | What the plan should achieve, or the task of a design (plan creation, design creation and plan review prompts only) | `add health check endpoint` |
+| `{{PLAN_DESCRIPTION}}` | What the plan should achieve, or the task of a design (plan creation, design creation, plan review and design review prompts only) | `add health check endpoint` |
 | `{{agent:name}}` | Expands to Task tool instructions for the named agent | (see below) |
 
 **Agent references:**
@@ -1116,6 +1163,7 @@ The entire system is designed for customization - both task execution and review
 - `make_plan.txt` - interactive plan creation prompt
 - `make_design.txt` - interactive design creation prompt (holds the epic template and the story rules)
 - `plan_review.txt` - plan review prompt (sent to the plan reviewer; findings as `CRITICAL|MAJOR|MINOR: <section> - <text>`)
+- `design_review.txt` - design review prompt (sent to the design reviewer; the same finding format; `{{PLAN_FILE}}` is the epic)
 - `finalize.txt` - optional finalize step prompt (disabled by default)
 
 **Comment lines and markdown headers:**
@@ -1183,6 +1231,7 @@ ralphex uses a configuration directory at `~/.config/ralphex/` (override with `-
 │   ├── make_plan.txt
 │   ├── make_design.txt
 │   ├── plan_review.txt
+│   ├── design_review.txt
 │   └── finalize.txt
 └── agents/             # custom review agents (*.txt files)
 ```
@@ -1224,10 +1273,10 @@ Provider-related CLI flags (`--claude-command`, `--claude-args`, `--external-rev
 |--------|-------------|---------|
 | `claude_command` | Claude CLI command | `claude` |
 | `claude_args` | Claude CLI arguments | `--dangerously-skip-permissions --output-format stream-json --verbose` |
-| `executor` | Executor for plan and design creation, task, review, and finalize phases. `""` (default) uses Claude Code; `codex` routes the full pipeline through the codex CLI and skips the external review phase. CLI flag `--codex` takes precedence | empty |
+| `executor` | Executor for plan and design creation, design review, task, review, and finalize phases. `""` (default) uses Claude Code; `codex` routes the full pipeline through the codex CLI and skips the external review phase. CLI flag `--codex` takes precedence | empty |
 | `pass_claude_md` | When `executor = codex`, pass project `CLAUDE.md` to codex as `AGENTS.md` via `-c project_doc_fallback_filenames=["CLAUDE.md"]`. CLI flag `--pass-claude-md` takes precedence | `false` |
 | `plan_model` | Model for plan creation as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Falls back to `task_model` if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex plan-creation model/effort instead (see *Model selection under `--codex`*) | empty |
-| `design_model` | Model for design creation as `model[:effort]`. Falls back to `plan_model`, then `task_model`, if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex design-creation model/effort. CLI flag `--design-model` takes precedence | empty |
+| `design_model` | Model for design creation and design review as `model[:effort]`. Falls back to `plan_model`, then `task_model`, if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex design model/effort. CLI flag `--design-model` takes precedence | empty |
 | `task_model` | Model for task execution as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Effort: `low`, `medium`, `high`, `xhigh`, `max`. Appended as `--model <m>` and/or `--effort <e>` to `claude_command`; custom wrappers may ignore or implement the flags. Under `--codex`, selects the codex task-phase model/effort instead (see *Model selection under `--codex`*) | empty |
 | `review_model` | Model for review phases as `model[:effort]`. Falls back to `task_model` if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex review-phase model/effort | empty |
 | `codex_enabled` | Enable codex review phase | `true` |

@@ -166,19 +166,19 @@ This plan adds the review of an epic and completes the documentation of the desi
 - Delete: `docs/backlog/no-native-design-step-for-epics.md`
 - Modify: `docs/backlog/README.md`, `docs/backlog/20261207-copilot-wrapper-design-prompt.md`
 
-- [ ] `README.md`: make one section for the design flow with the review, `--design-review` and the contract table for autopilot
-- [ ] `README.md`: update the features, usage, options, prompt list, configuration tree, plan review and worktree parts; remove the sentence that a design run has no review
-- [ ] state in the contract that a design review uses the header `plan review round N` and the line `plan review findings:`
-- [ ] `llms.txt`: add the command `--design-review`, the prompt file and the contract in short form
-- [ ] `CLAUDE.md`: merge the design review rules into the design and plan review parts, and shorten repeated text; the file must not be larger than before this task (`wc -c`)
-- [ ] `docs/custom-providers.md`: name the design review where it names the plan review
-- [ ] remove the backlog item, its line, its empty section and the link in the copilot item
-- [ ] add the design review to the `--design-model` help in `main.go` and to the `design_model` comment in `pkg/config/defaults/config`
-- [ ] add `BranchOverride: req.BranchOverride` to the in-place `executePlanRequest` of `continueWithImplementation`, so a restart of a `--story --branch` run works; add a test
-- [ ] compare each documented text and flag of `--plan`, `--plan-review`, `--design`, `--design-review` and `--story` with the code
-- [ ] fix real defects of the epic that this comparison finds, each with a test
-- [ ] add an index line to `docs/backlog/README.md` for each backlog item that this task creates
-- [ ] run `make test` - must pass before task 7
+- [x] `README.md`: make one section for the design flow with the review, `--design-review` and the contract table for autopilot
+- [x] `README.md`: update the features, usage, options, prompt list, configuration tree, plan review and worktree parts; remove the sentence that a design run has no review
+- [x] state in the contract that a design review uses the header `plan review round N` and the line `plan review findings:`
+- [x] `llms.txt`: add the command `--design-review`, the prompt file and the contract in short form
+- [x] `CLAUDE.md`: merge the design review rules into the design and plan review parts, and shorten repeated text; the file must not be larger than before this task (`wc -c`)
+- [x] `docs/custom-providers.md`: name the design review where it names the plan review
+- [x] remove the backlog item, its line, its empty section and the link in the copilot item
+- [x] add the design review to the `--design-model` help in `main.go` and to the `design_model` comment in `pkg/config/defaults/config`
+- [x] add `BranchOverride: req.BranchOverride` to the in-place `executePlanRequest` of `continueWithImplementation`, so a restart of a `--story --branch` run works; add a test
+- [x] compare each documented text and flag of `--plan`, `--plan-review`, `--design`, `--design-review` and `--story` with the code
+- [x] fix real defects of the epic that this comparison finds, each with a test
+- [x] add an index line to `docs/backlog/README.md` for each backlog item that this task creates
+- [x] run `make test` - must pass before task 7
 
 ### Task 7: Verify acceptance criteria
 

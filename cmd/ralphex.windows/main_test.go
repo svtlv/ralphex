@@ -4341,6 +4341,26 @@ func TestContinueWithImplementation(t *testing.T) {
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "create branch for plan")
 	})
+
+	t.Run("branch_mode_keeps_branch_override", func(t *testing.T) {
+		dir, planPath, gitSvc := setup(t)
+		require.NoError(t, gitSvc.EnsureLocalGitignore())
+		require.NoError(t, os.WriteFile(planPath, []byte("# Cont\n\n### Task 1: x\n- [ ] y\n"), 0o600))
+		runGit(t, dir, "commit", "-am", "add task")
+
+		// a canceled context stops the execution right after the git setup, before any model session
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		err := continueWithImplementation(ctx, opts{MaxIterations: 1, NoColor: true}, executePlanRequest{
+			GitSvc: gitSvc, Config: &config.Config{}, Colors: testColors(), DefaultBranch: "master",
+			BranchOverride: "story-x",
+		}, planPath)
+		require.ErrorIs(t, err, context.Canceled)
+
+		// a later "ralphex <plan> --branch=story-x" run must find the restart files of this run
+		assert.FileExists(t, filepath.Join(dir, ".ralphex", "progress", "progress-story-x.txt"))
+		assert.NoFileExists(t, filepath.Join(dir, ".ralphex", "progress", "progress-cont-plan.txt"))
+	})
 }
 
 func TestStoryFlags(t *testing.T) {

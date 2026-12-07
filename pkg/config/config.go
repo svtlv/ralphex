@@ -51,7 +51,7 @@ type Config struct {
 	ClaudeArgs    string `json:"claude_args"`
 	ClaudeArgsSet bool   `json:"-"`            // tracks runtime overrides, including an explicit empty --claude-args=
 	PlanModel     string `json:"plan_model"`   // model[:effort] spec for plan creation (falls back to TaskModel)
-	DesignModel   string `json:"design_model"` // model[:effort] spec for design creation (falls back to PlanModel, then TaskModel)
+	DesignModel   string `json:"design_model"` // model[:effort] spec for design creation and review (falls back to PlanModel, then TaskModel)
 	TaskModel     string `json:"task_model"`   // model[:effort] spec for task execution (e.g., "opus", "opus:high", ":medium")
 	ReviewModel   string `json:"review_model"` // model[:effort] spec for review phases (falls back to TaskModel)
 

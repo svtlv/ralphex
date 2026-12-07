@@ -35,11 +35,6 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Copilot wrapper and the design prompt](20261207-copilot-wrapper-design-prompt.md).
   Decide whether Copilot must support the design step.
 
-## Features (`worth: yes`)
-
-- [Native design step for epics](no-native-design-step-for-epics.md).
-  Add a ralphex design step that writes an epic and splits it into story plans, as autopilot design does.
-
 ## Deferred (`worth: later`, not obsolete)
 
 - [Diagnostic aging](diagnostic-window-evicted-only-by-diagnostics.md)

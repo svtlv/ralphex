@@ -180,7 +180,7 @@ type Config struct {
 // configured parameters appear in the dashboard.
 type RunParams struct {
 	Executor    string // executor name when not the default claude (e.g. "codex")
-	DesignModel string // model[:effort] spec for design creation
+	DesignModel string // model[:effort] spec for design creation and review
 	PlanModel   string // model[:effort] spec for plan creation
 	TaskModel   string // model[:effort] spec for task execution
 	ReviewModel string // model[:effort] spec for review phases
