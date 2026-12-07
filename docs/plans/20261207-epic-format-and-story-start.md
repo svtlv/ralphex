@@ -135,10 +135,10 @@ This plan implements Story 2 of `docs/designs/20261207-native-design-step.md`.
 - Modify: `pkg/plan/plan.go`, `pkg/plan/plan_test.go`
 - Modify: `pkg/progress/progress.go`, `pkg/progress/progress_test.go`
 
-- [ ] add `Selector.SelectEpic(ctx, file, dir)`: explicit file must exist; otherwise only `*.md` directly in `dir`, auto-select one, fzf for more; errors say to pass the epic file
-- [ ] add an optional `Stem` field to `progress.Config` that sets the file name (`filenameWithStem`), without a change to `progressFilename`
-- [ ] write tests for both
-- [ ] run `go test ./pkg/plan/... ./pkg/progress/...` - must pass before task 6
+- [x] add `Selector.SelectEpic(ctx, file, dir)`: explicit file must exist; otherwise only `*.md` directly in `dir`, auto-select one, fzf for more; errors say to pass the epic file
+- [x] add an optional `Stem` field to `progress.Config` that sets the file name (`filenameWithStem`), without a change to `progressFilename`
+- [x] write tests for both
+- [x] run `go test ./pkg/plan/... ./pkg/progress/...` - must pass before task 6
 
 ### Task 6: The `--story` flag and the story run
 
