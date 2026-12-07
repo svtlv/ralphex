@@ -5746,3 +5746,192 @@ func TestRunRoutesDesignReviewMode(t *testing.T) {
 		})
 	}
 }
+
+// a stopped --story run continues when the same command runs again: an interrupted planner session is
+// resumed, and a plan that is already written goes to the review with no planner session.
+func TestRunStoryMode_Restart(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	const readyEvent = `{"type":"assistant","message":{"content":` +
+		`[{"type":"text","text":"<<<RALPHEX:PLAN_READY>>>"}]}}`
+	tests := []struct {
+		name         string
+		diesAtReview bool     // the first run ends at the review question, after PLAN_READY
+		wantSessions []string // session flags of the planner calls of both runs
+		wantLog      string
+	}{
+		{name: "died in the planner session", wantSessions: []string{"--session-id", "--resume"},
+			wantLog: "resuming the interrupted plan session of the previous run"},
+		{name: "died at the review question", diesAtReview: true, wantSessions: []string{"--session-id"},
+			wantLog: "plan already written by the previous run"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := setupStoryFixture(t)
+			newPlan := filepath.Join(fx.dir, "docs", "plans", "created.md")
+			flagsFile := filepath.Join(t.TempDir(), "session-flags")
+			died := filepath.Join(t.TempDir(), "died")
+			die := "if [ ! -f '" + died + "' ]; then touch '" + died + "'; exit 1; fi\n"
+			if tc.diesAtReview {
+				die = ""
+			}
+			// the fake is named claude, so the executor can resume
+			fakeClaude := filepath.Join(t.TempDir(), "claude")
+			writeExecutable(t, fakeClaude, "#!/bin/sh\ncat > /dev/null\n"+
+				"while [ $# -gt 0 ]; do case \"$1\" in --session-id|--resume) echo \"$1 $2\" >> '"+flagsFile+"';; esac; shift; done\n"+
+				die+"printf '# Created\\n\\n## Overview\\nx\\n' > '"+newPlan+"'\necho '"+readyEvent+"'\n")
+			fx.req.Config.ClaudeCommand = fakeClaude
+
+			origCollector := newInputCollector
+			t.Cleanup(func() { newInputCollector = origCollector })
+			interrupt := tc.diesAtReview
+			newInputCollector = func(bool) processor.InputCollector {
+				return &mocks.InputCollectorMock{
+					AskQuestionFunc: func(context.Context, string, []string) (string, error) {
+						if interrupt {
+							interrupt = false
+							return "", input.ErrSelectionCanceled
+						}
+						return "Skip review", nil
+					},
+				}
+			}
+			impl := stubImplementationRequest(t)
+			o := opts{Story: "2", NoColor: true, MaxIterations: 2}
+			selector := plan.NewSelector(fx.req.Config.PlansDir, testColors())
+
+			require.Error(t, runStoryMode(t.Context(), o, fx.req, selector))
+			require.Empty(t, impl.PlanFile)
+			require.NoError(t, runStoryMode(t.Context(), o, fx.req, selector))
+
+			assert.Equal(t, "created.md", filepath.Base(impl.PlanFile))
+			assert.Equal(t, fx.epicFile, impl.EpicFile, "the restart keeps the epic with the story")
+			data, err := os.ReadFile(flagsFile) //nolint:gosec // test reads its own temp file
+			require.NoError(t, err)
+			lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+			require.Len(t, lines, len(tc.wantSessions))
+			_, id, found := strings.Cut(lines[0], " ")
+			require.True(t, found, lines[0])
+			for i, flag := range tc.wantSessions {
+				assert.Equal(t, flag+" "+id, lines[i])
+			}
+			log, err := os.ReadFile(filepath.Join(fx.dir, ".ralphex", "progress", "progress-story-20260101-export-2.txt"))
+			require.NoError(t, err)
+			assert.Contains(t, string(log), tc.wantLog)
+			assert.Contains(t, string(log), "Completed:")
+		})
+	}
+}
+
+// a standalone review keeps no restart state, so the same command works again after a failed or an
+// interrupted run: it asks for the reviewer, applies the findings and completes the kept log.
+func TestRunReviewModes_SecondRun(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell script fakes")
+	}
+	const findingsQuestion = "Which findings should be applied?"
+	modes := []struct {
+		name     string
+		question string // reviewer question
+		file     string // reviewed file, relative to the repository root
+		log      string // progress file name
+		run      func(context.Context, opts, executePlanRequest, *plan.Selector) error
+	}{
+		{name: "plan review", question: "Review the plan before implementation?", file: "docs/plans/feature.md",
+			log: "progress-feature-plan-review.txt", run: runPlanReviewMode},
+		{name: "design review", question: designReviewQuestion, file: "docs/designs/20260101-export.md",
+			log: "progress-20260101-export-design-review.txt", run: runDesignReviewMode},
+	}
+	failures := []struct {
+		name      string
+		interrupt string // question that is interrupted in the first run; "reviewer" means the reviewer question
+		limit     bool   // the first reviewer session hits a rate limit
+		wantErr   string
+	}{
+		{name: "interrupted reviewer question", interrupt: "reviewer", wantErr: "selection canceled"},
+		{name: "interrupted findings question", interrupt: findingsQuestion, wantErr: "selection canceled"},
+		{name: "rate limit in the review", limit: true, wantErr: "You've hit your limit"},
+	}
+	for _, mode := range modes {
+		for _, failure := range failures {
+			t.Run(mode.name+", "+failure.name, func(t *testing.T) {
+				fx := setupStoryFixture(t) // holds both a plan and an epic
+				file := filepath.Join(fx.dir, filepath.FromSlash(mode.file))
+
+				dir := t.TempDir()
+				event := func(name, text string) string {
+					data, err := json.Marshal(map[string]any{"type": "assistant",
+						"message": map[string]any{"content": []map[string]string{{"type": "text", "text": text}}}})
+					require.NoError(t, err)
+					path := filepath.Join(dir, name)
+					require.NoError(t, os.WriteFile(path, append(data, '\n'), 0o600))
+					return path
+				}
+				findings := event("findings.json", "MAJOR: Overview - there is no size limit")
+				ready := event("ready.json", "<<<RALPHEX:PLAN_READY>>>")
+				limitFlag := filepath.Join(dir, "limit")
+				if failure.limit {
+					require.NoError(t, os.WriteFile(limitFlag, nil, 0o600))
+				}
+				fakeClaude := filepath.Join(dir, "claude")
+				writeExecutable(t, fakeClaude, "#!/bin/sh\nprompt=$(cat)\n"+
+					"if [ -f '"+limitFlag+"' ]; then rm '"+limitFlag+"'; echo \"You've hit your limit\"; exit 1; fi\n"+
+					"case \"$prompt\" in\n"+
+					"*'Findings to apply'*) printf '\\nrevised by the review\\n' >> '"+file+"'; cat '"+ready+"' ;;\n"+
+					"*) cat '"+findings+"' ;;\n"+
+					"esac\n")
+				fx.req.Config.ClaudeCommand = fakeClaude
+
+				interrupt := failure.interrupt
+				if interrupt == "reviewer" {
+					interrupt = mode.question
+				}
+				applied := false
+				origCollector := newInputCollector
+				t.Cleanup(func() { newInputCollector = origCollector })
+				newInputCollector = func(bool) processor.InputCollector {
+					return &mocks.InputCollectorMock{
+						AskQuestionFunc: func(_ context.Context, question string, _ []string) (string, error) {
+							if question == interrupt {
+								interrupt = ""
+								return "", input.ErrSelectionCanceled
+							}
+							switch question {
+							case mode.question:
+								if applied {
+									return "Skip review", nil
+								}
+								return "Same agent", nil
+							case findingsQuestion:
+								applied = true
+								return "All findings", nil
+							}
+							return "Stop here", nil
+						},
+					}
+				}
+				stubContinue(t, false)
+				o := opts{PlanFile: file, NoColor: true, MaxIterations: 2}
+				selector := plan.NewSelector(fx.req.Config.PlansDir, testColors())
+				logPath := filepath.Join(fx.dir, ".ralphex", "progress", mode.log)
+
+				require.ErrorContains(t, mode.run(t.Context(), o, fx.req, selector), failure.wantErr)
+				log, err := os.ReadFile(logPath) //nolint:gosec // test reads its own temp file
+				require.NoError(t, err)
+				require.Contains(t, string(log), "Failed:")
+
+				require.NoError(t, mode.run(t.Context(), o, fx.req, selector))
+
+				content, err := os.ReadFile(file) //nolint:gosec // test reads its own temp file
+				require.NoError(t, err)
+				assert.Equal(t, 1, strings.Count(string(content), "revised by the review"))
+				log, err = os.ReadFile(logPath) //nolint:gosec // test reads its own temp file
+				require.NoError(t, err)
+				for _, want := range []string{"Failed:", "--- restarted at", "Completed:"} {
+					assert.Contains(t, string(log), want)
+				}
+			})
+		}
+	}
+}

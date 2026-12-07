@@ -52,6 +52,7 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Evaluation timeout runs codex again](20261206-external-eval-timeout-reruns-codex.md)
 - [Plan restart can select another plan](20261207-plan-restart-can-select-another-plan.md)
 - [Plan progress name collision](20261207-plan-progress-name-collision.md)
+- [Plan run and design run share a progress file](20261207-progress-name-of-plan-file-and-task.md)
 
 ## Existing plans
 

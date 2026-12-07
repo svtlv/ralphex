@@ -185,13 +185,13 @@ This plan adds the review of an epic and completes the documentation of the desi
 **Files:**
 - Modify: files with a defect, if a check finds one
 
-- [ ] read the whole code change of the epic (all four stories) as one change and look for defects between its parts
-- [ ] check with tests that a restart works for `--plan`, `--design` and `--story`, and that `--design` and `--design-review` can start a story
-- [ ] check with tests that a second run after a failed or interrupted review works for `--plan-review` and for `--design-review`
-- [ ] fix real defects of the epic with a test; record other real issues as one file each in `docs/backlog/`, each with an index line in `docs/backlog/README.md`
-- [ ] check the "Done when" of story 4: review after a design, `--design-review`, restart to the review, contract texts, documentation
-- [ ] run `make test`
-- [ ] run `make lint`
-- [ ] run `make fmt`
-- [ ] run `GOOS=windows GOARCH=amd64 go build ./...`
-- [ ] verify that the coverage of the new code is 80% or more
+- [x] read the whole code change of the epic (all four stories) as one change and look for defects between its parts
+- [x] check with tests that a restart works for `--plan`, `--design` and `--story`, and that `--design` and `--design-review` can start a story
+- [x] check with tests that a second run after a failed or interrupted review works for `--plan-review` and for `--design-review`
+- [x] fix real defects of the epic with a test; record other real issues as one file each in `docs/backlog/`, each with an index line in `docs/backlog/README.md`
+- [x] check the "Done when" of story 4: review after a design, `--design-review`, restart to the review, contract texts, documentation
+- [x] run `make test`
+- [x] run `make lint`
+- [x] run `make fmt`
+- [x] run `GOOS=windows GOARCH=amd64 go build ./...`
+- [x] verify that the coverage of the new code is 80% or more
