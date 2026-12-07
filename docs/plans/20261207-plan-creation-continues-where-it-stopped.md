@@ -159,11 +159,11 @@ type PlanState struct {
 - Delete: `docs/backlog/plan-prompt-revise-then-accept-ambiguous.md`, `docs/backlog/20261206-plan-written-before-crash-skips-plan-review.md`
 - Modify: `docs/backlog/README.md`
 
-- [ ] state in `make_plan.txt` that the last `DRAFT REVIEW` line is the current decision, and use this wording in the accept, revise, reject and Step 4 rules
-- [ ] state that a reject with a `--- restarted at` line after it belongs to an earlier run and is ignored, so a new attempt of a rejected task does not fail at once
-- [ ] delete the two fixed backlog items and their lines in `docs/backlog/README.md`
-- [ ] write a test that the embedded plan prompt holds both rules
-- [ ] run `make test` - must pass before task 6
+- [x] state in `make_plan.txt` that the last `DRAFT REVIEW` line is the current decision, and use this wording in the accept, revise, reject and Step 4 rules
+- [x] state that a reject with a `--- restarted at` line after it belongs to an earlier run and is ignored, so a new attempt of a rejected task does not fail at once
+- [x] delete the two fixed backlog items and their lines in `docs/backlog/README.md`
+- [x] write a test that the embedded plan prompt holds both rules
+- [x] run `make test` - must pass before task 6
 
 ### Task 6: Verify acceptance criteria
 
