@@ -43,6 +43,17 @@ func (e *Epic) Story(id string) (Story, bool) {
 	return e.Stories[i], true
 }
 
+// FirstStory returns the first story in the file that depends on nothing. ok is false when each
+// story needs another one. a story with a missing or unreadable Depends on line also counts, so use
+// the result only for an epic that Check accepts.
+func (e *Epic) FirstStory() (Story, bool) {
+	i := slices.IndexFunc(e.Stories, func(s Story) bool { return len(s.DependsOn) == 0 })
+	if i < 0 {
+		return Story{}, false
+	}
+	return e.Stories[i], true
+}
+
 // Parse reads the title and the stories of an epic. it never fails: what it cannot read is
 // reported by Epic.Check.
 func Parse(data []byte) *Epic {
