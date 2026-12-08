@@ -21,6 +21,10 @@ The linked records contain the requirements and the `worth` decisions. This orde
    Keep the existing unquote behavior. This item changes comments, not path handling.
 7. [Worktree rerun overwrites the branch plan](20261207-worktree-rerun-overwrites-branch-plan.md).
    A second `--worktree` run of an uncommitted plan removes the ticks of the branch plan.
+8. [Lean Claude sessions](20261208-lean-claude-sessions.md).
+   Start Claude without unused plugins, skills and connectors. Check first if `claude_args` is sufficient.
+9. [Shorter CLAUDE.md](20261208-claude-md-size.md).
+   Keep the upstream sync simple. Decide first where the change goes.
 
 ## Design decisions (`worth: maybe`, not rejected)
 
