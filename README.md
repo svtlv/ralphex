@@ -1283,7 +1283,7 @@ Provider-related CLI flags (`--claude-command`, `--claude-args`, `--external-rev
 | `codex_command` | Codex CLI command; a wrapper must forward `exec <options> resume <id> -` to codex, because the codex executor (`--codex` or `executor = codex`) and the external codex review resume retried and restarted sessions (see Transient retry), and `--plan` and `--design` resume after each user reply | `codex` |
 | `codex_model` | Codex model ID. Set to an empty value (`codex_model =`) in user config to inherit from `~/.codex/config.toml` instead | `gpt-5.6-sol` |
 | `codex_reasoning_effort` | Reasoning effort level. Set to an empty value (`codex_reasoning_effort =`) in user config to inherit from `~/.codex/config.toml` instead | `high` |
-| `codex_timeout_ms` | Codex timeout in ms | `3600000` |
+| `codex_timeout_ms` | Deprecated, has no effect. ralphex no longer passes it to codex, because codex has no top-level `stream_idle_timeout_ms` key and codex 0.175.0 rejects it. Use `idle_timeout` and `session_timeout` | - |
 | `codex_sandbox` | Sandbox mode. External codex review defaults to `read-only`; first-class `executor = codex` uses `danger-full-access` (task/review/finalize need to write git metadata and commit) unless explicitly overridden | `read-only` (claude mode) / `danger-full-access` (codex mode) |
 | `external_review_tool` | External review tool (`codex`, `custom`, `none`) | `codex` |
 | `custom_review_script` | Path to custom review script (when `external_review_tool = custom`) | - |

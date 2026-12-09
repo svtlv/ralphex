@@ -58,7 +58,7 @@ func TestValuesLoader_Load_EmbeddedOnly(t *testing.T) {
 	assert.False(t, values.CodexModelSet, "embedded default carries the value but not the explicit-set flag")
 	assert.Equal(t, "high", values.CodexReasoningEffort, "codex_reasoning_effort defaults to embedded high")
 	assert.False(t, values.CodexReasoningEffortSet, "embedded default carries the value but not the explicit-set flag")
-	assert.Equal(t, 3600000, values.CodexTimeoutMs)
+	assert.Equal(t, 0, values.CodexTimeoutMs, "codex_timeout_ms is deprecated and not set by the embedded config")
 	assert.Equal(t, "read-only", values.CodexSandbox)
 	assert.False(t, values.CodexSandboxSet)
 	assert.Equal(t, "codex", values.ExternalReviewTool)
