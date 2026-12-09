@@ -10,7 +10,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/umputun/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/config"
 )
 
 var promptBuilderCache sync.Map
@@ -758,6 +758,17 @@ func TestRunner_buildPlanPrompt(t *testing.T) {
 		// verify no unsubstituted variables
 		assert.NotContains(t, prompt, "{{PLAN_DESCRIPTION}}")
 		assert.NotContains(t, prompt, "{{PROGRESS_FILE}}")
+	})
+
+	t.Run("keeps placeholders of the description literal", func(t *testing.T) {
+		r := &Runner{cfg: Config{
+			PlanDescription: "document {{PLAN_FILE}} and {{DEFAULT_BRANCH}}",
+			AppConfig:       testAppConfig(t),
+		}, log: newMockLogger()}
+
+		prompt := newPromptBuilderForTest(r).PlanPrompt()
+
+		assert.Contains(t, prompt, "document {{PLAN_FILE}} and {{DEFAULT_BRANCH}}")
 	})
 
 	t.Run("uses progress file fallback when empty", func(t *testing.T) {

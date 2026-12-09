@@ -76,7 +76,7 @@ ralphex prompts instruct the agent to emit signals such as `<<<RALPHEX:ALL_TASKS
 <claude_command> <claude_args...> [--model <model>] [--effort <level>] --print
 ```
 
-`--model` and `--effort` are injected when the current phase's `plan_model`/`task_model`/`review_model` config provides them (via `model[:effort]` syntax). Either, both, or neither may be present. Any matching flag already in `claude_args` is stripped before injection to avoid duplicates. Wrappers that don't implement these flags will ignore them via the catch-all `*) shift ;;` pattern.
+`--model` and `--effort` are injected when the current phase's `plan_model`/`design_model`/`task_model`/`review_model` config provides them (via `model[:effort]` syntax). Either, both, or neither may be present. Any matching flag already in `claude_args` is stripped before injection to avoid duplicates. Wrappers that don't implement these flags will ignore them via the catch-all `*) shift ;;` pattern.
 
 The prompt is passed via stdin (not as a CLI argument). This avoids the cmd.exe 8191-character command-line limit on Windows, where large prompts (e.g., after variable expansion) can exceed the limit.
 
@@ -93,6 +93,8 @@ ralphex --claude-command=/path/to/wrapper.sh --external-review-tool=custom --cus
 ```
 
 `--external-review-tool` accepts `codex`, `custom`, or `none`. When `custom` is selected, `--custom-review-script` points at the script that receives the external review prompt file path.
+
+The same script also serves as External reviewer in plan review (`--plan`, `--plan-review`) and design review (`--design`, `--design-review`). For both reviews the script must print its findings on stdout, one per line as `CRITICAL|MAJOR|MINOR: <section> - <text>`, or `NO ISSUES FOUND`. ralphex reads stdout only and keeps only lines that match this format.
 
 ## Codex wrapper (included compatibility example)
 
@@ -201,6 +203,8 @@ The wrapper uses Copilot's native autonomy flags: `--autopilot --no-ask-user --a
 - `--allow-all` enables tool, path, and URL permissions together, matching ralphex's unattended task/review model
 
 For ralphex plan creation, the wrapper instead uses `--autopilot --allow-all` and intentionally leaves off `--no-ask-user`. Plan mode is supposed to surface clarification through `<<<RALPHEX:QUESTION>>>` signals, so the wrapper avoids the unattended question-suppression path and instructs Copilot to use signal-based questions instead of the native `ask_user` tool. It intentionally avoids Copilot's native `--mode plan`, because that tended to re-draft after user acceptance instead of writing the accepted plan and emitting `PLAN_READY`.
+
+The wrapper does not detect a design prompt (`ralphex --design`). A design session therefore runs with the task and review settings, without the plan adapter. Do not use this wrapper for design creation.
 
 GitHub's programmatic autopilot guidance uses the same core pattern: "Use the `--allow-all` (or `--yolo`) option" together with `--autopilot`, optionally adding `--max-autopilot-continues` for a safety cap in CI or scripts.
 
@@ -416,7 +420,7 @@ A fallback `{"type":"result","result":""}` is always emitted, covering pi exitin
 
 For review prompts (detected by `<<<RALPHEX:REVIEW_DONE>>>` in the prompt text), the wrapper prepends adapter instructions telling the model to execute review agent tasks sequentially using pi's `read`/`bash`/`edit`/`write` tools, since pi exposes no parallel sub-agents.
 
-The wrapper covers task and review phases only. Plan creation mode (`ralphex --plan`) has no pi-specific adapter for `QUESTION`/`PLAN_DRAFT` handling (unlike the Copilot wrapper) and is untested with pi.
+The wrapper covers task and review phases only. Plan and design creation (`ralphex --plan`, `ralphex --design`) have no pi-specific adapter for `QUESTION`/`PLAN_DRAFT` handling and are untested with pi.
 
 ## Writing your own wrapper
 
@@ -594,7 +598,7 @@ echo '{"type":"result","result":""}'
 - Test with: `echo "test" | your-wrapper | jq .` (each line should parse)
 
 **Timeout / stuck:**
-- ralphex supports an optional per-session timeout via `--session-timeout` flag or `session_timeout` config option (e.g., `30m`, `1h`). In default Claude executor mode it applies to Claude calls only; under `--codex` it applies to every executor call. External codex/custom review in Claude mode is not affected.
+- ralphex supports an optional per-session timeout via `--session-timeout` flag or `session_timeout` config option (e.g., `30m`, `1h`). In default Claude executor mode it applies to Claude calls only; under `--codex` it applies to every executor call. External codex/custom review in Claude mode is not affected. A timed-out session is resumed once in the task phase, the review loop and plan or design creation, then dropped. Retries of a task, review, plan or design creation, external review or finalize step resume the step session for the real `claude` CLI, for `agrouter` running `exec claude`, for the codex executor (`--codex` or `executor = codex`) and for the external codex review with every `codex_command` (a wrapper must forward `exec <options> resume <id> -` to codex; ralphex does not check this, and a wrapper that drops these arguments starts a new session that gets only the short resume prompt). `*-as-claude` wrappers set as `claude_command` never resume, so a retried step starts a new session with the full prompt, and a restarted ralphex does the same. Plan and design creation also resume after each answer and revision (plan creation also after an accept): a `codex_command` wrapper that drops these arguments starts a new session without the plan or design instructions, and a `*-as-claude` wrapper starts a new session with the full prompt after each reply.
 - ralphex also supports `--idle-timeout` flag or `idle_timeout` config option (e.g., `5m`). Unlike session timeout (fixed wall-clock limit), idle timeout resets on each output line and fires only when the session goes silent. It applies to the Claude executor in default mode and to every executor call under `--codex`; external codex review in default-claude mode is not affected. Custom review is not affected.
 - Check if the underlying tool has its own timeout settings
 - For codex: adjust `CODEX_SANDBOX` if the sandbox is blocking operations

@@ -12,15 +12,22 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/charmbracelet/glamour"
 	"github.com/pmezard/go-difflib/difflib"
+
+	"github.com/svtlv/ralphex/pkg/execx"
 )
 
 // errInvalidInput is a sentinel error for validation failures in selectWithNumbers (bad number, out of range).
 // read/IO errors are not wrapped with this sentinel, so callers can distinguish retriable validation
 // failures from fatal read errors.
 var errInvalidInput = errors.New("invalid input")
+
+// ErrSelectionCanceled is returned when the user leaves an fzf selection with Escape or Ctrl+C. fzf
+// reads the terminal in raw mode, so such a Ctrl+C can leave the context of the caller active.
+var ErrSelectionCanceled = errors.New("selection canceled")
 
 // readLineResult holds the result of reading a line
 type readLineResult struct {
@@ -121,7 +128,7 @@ func (c *TerminalCollector) hasFzf() bool {
 func (c *TerminalCollector) selectWithFzf(ctx context.Context, question string, options []string) (string, error) {
 	input := strings.Join(options, "\n")
 
-	cmd := exec.CommandContext(ctx, "fzf", "--prompt", question+": ", "--height", "10", "--layout=reverse")
+	cmd := execx.CommandContext(ctx, "fzf", "--prompt", question+": ", "--height", "10", "--layout=reverse")
 	cmd.Stdin = strings.NewReader(input)
 	cmd.Stderr = os.Stderr
 
@@ -129,8 +136,8 @@ func (c *TerminalCollector) selectWithFzf(ctx context.Context, question string, 
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			switch exitErr.ExitCode() {
-			case 130: // user pressed Escape
-				return "", errors.New("selection canceled")
+			case 130: // user pressed Escape or Ctrl+C
+				return "", ErrSelectionCanceled
 			case 1: // no match found — fall back to custom answer
 				return c.readCustomAnswer(ctx, nil)
 			}
@@ -246,25 +253,27 @@ const (
 	actionInteractiveReview = "interactive review" // unexported, never crosses package boundary
 )
 
-// AskDraftReview presents a plan draft for review with Accept/Revise/Interactive review/Reject options.
-// Shows the rendered plan content, then prompts for action selection.
+// AskDraftReview presents a draft for review with Accept/Revise/Interactive review/Reject options.
+// Shows the rendered draft under a header with title (for example "Plan Draft"), then prompts for
+// action selection with question.
 // If Revise is selected, prompts for feedback text.
 // If Interactive review is selected, opens $EDITOR for direct editing and computes a diff.
 // If the editor fails or produces no changes, the menu is re-shown.
 // Returns action ("accept", "revise", "reject") and feedback (empty for accept/reject).
-func (c *TerminalCollector) AskDraftReview(ctx context.Context, question, planContent string) (string, string, error) {
+func (c *TerminalCollector) AskDraftReview(ctx context.Context, title, question, draft string) (string, string, error) {
 	stdout := c.getStdout()
 
-	// render and display the plan
-	rendered, err := c.renderMarkdown(planContent)
+	// render and display the draft
+	rendered, err := c.renderMarkdown(draft)
 	if err != nil {
-		return "", "", fmt.Errorf("render plan: %w", err)
+		return "", "", fmt.Errorf("render draft: %w", err)
 	}
 
+	header := "━━━ " + title + " ━━━"
 	_, _ = fmt.Fprintln(stdout)
-	_, _ = fmt.Fprintln(stdout, "━━━ Plan Draft ━━━")
+	_, _ = fmt.Fprintln(stdout, header)
 	_, _ = fmt.Fprintln(stdout, rendered)
-	_, _ = fmt.Fprintln(stdout, "━━━━━━━━━━━━━━━━━━")
+	_, _ = fmt.Fprintln(stdout, strings.Repeat("━", utf8.RuneCountInString(header)))
 	_, _ = fmt.Fprintln(stdout)
 
 	// create reader once to avoid losing buffered data when looping
@@ -305,13 +314,13 @@ func (c *TerminalCollector) AskDraftReview(ctx context.Context, question, planCo
 			return ActionRevise, feedback, nil
 
 		case actionInteractiveReview:
-			edited, editorErr := c.openEditor(ctx, planContent)
+			edited, editorErr := c.openEditor(ctx, draft)
 			if editorErr != nil {
 				log.Printf("[WARN] editor failed, returning to menu: %v", editorErr)
 				continue // re-show menu
 			}
 
-			diff, diffErr := c.computeDiff(planContent, edited)
+			diff, diffErr := c.computeDiff(draft, edited)
 			if diffErr != nil {
 				log.Printf("[WARN] diff computation failed, returning to menu: %v", diffErr)
 				continue // re-show menu
@@ -323,13 +332,13 @@ func (c *TerminalCollector) AskDraftReview(ctx context.Context, question, planCo
 			}
 
 			// wrap diff with instructions so Claude knows how to interpret the annotations
-			feedback := "user reviewed the plan in an editor and made changes. " +
+			feedback := "user reviewed the draft in an editor and made changes. " +
 				"the diff below shows what the user modified (lines starting with - are original, + are user's version).\n" +
 				"examine each diff hunk to understand the user's feedback:\n" +
 				"- added lines (+) are user's annotations, comments, or requested additions\n" +
 				"- removed lines (-) with replacement (+) show what the user wants changed\n" +
 				"- removed lines (-) without replacement mean the user wants that removed\n" +
-				"- context lines (no prefix) show surrounding plan content for reference\n\n" +
+				"- context lines (no prefix) show surrounding draft content for reference\n\n" +
 				diff
 			return ActionRevise, feedback, nil
 
@@ -382,7 +391,7 @@ func (c *TerminalCollector) openEditor(ctx context.Context, content string) (str
 
 	args := append([]string{}, parts[1:]...)
 	args = append(args, tmpPath)
-	cmd := exec.CommandContext(ctx, editorPath, args...)
+	cmd := execx.CommandContext(ctx, editorPath, args...)
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
 	cmd.Stderr = os.Stderr

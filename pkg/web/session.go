@@ -10,7 +10,7 @@ import (
 
 	"github.com/tmaxmax/go-sse"
 
-	"github.com/umputun/ralphex/pkg/status"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 // DefaultReplayerSize is the maximum number of events to keep for replay to late-joining clients.
@@ -75,6 +75,7 @@ type SessionMetadata struct {
 	Branch           string    // git branch (from "Branch:" header line)
 	Mode             string    // execution mode: full, review, codex-only (from "Mode:" header line)
 	Executor         string    // executor name when not the default claude (from "Executor:" header line)
+	DesignModel      string    // model[:effort] spec for design creation (from "Design model:" header line)
 	PlanModel        string    // model[:effort] spec for plan creation (from "Plan model:" header line)
 	TaskModel        string    // model[:effort] spec for task execution (from "Task model:" header line)
 	ReviewModel      string    // model[:effort] spec for review phases (from "Review model:" header line)

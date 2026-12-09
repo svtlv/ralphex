@@ -95,6 +95,18 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# test symbolic-ref HEAD (full ref form)
+# ---------------------------------------------------------------------------
+echo "test: symbolic-ref HEAD"
+short_branch=$(cd "$HG_REPO" && "$SCRIPT" symbolic-ref --short HEAD 2>&1) || true
+full_branch=$(cd "$HG_REPO" && "$SCRIPT" symbolic-ref HEAD 2>&1) || true
+if [[ "$full_branch" == "refs/heads/$short_branch" ]]; then
+    pass "full form is refs/heads/ plus the short name: $full_branch"
+else
+    fail "full form should be refs/heads/<short name>" "got: $full_branch (short: $short_branch)"
+fi
+
+# ---------------------------------------------------------------------------
 # test symbolic-ref refs/remotes/origin/HEAD (should fail)
 # ---------------------------------------------------------------------------
 echo "test: symbolic-ref refs/remotes/origin/HEAD"
@@ -196,6 +208,30 @@ if cd "$HG_REPO" && "$SCRIPT" worktree add /tmp/test-wt 2>/dev/null; then
     fail "worktree should exit non-zero"
 else
     pass "worktree exits non-zero"
+fi
+
+# ---------------------------------------------------------------------------
+# test merge-base
+# ---------------------------------------------------------------------------
+echo "test: merge-base with the working parent returns the working parent"
+head_node=$(cd "$HG_REPO" && "$SCRIPT" rev-parse HEAD 2>&1) || true
+mb_node=$(cd "$HG_REPO" && "$SCRIPT" merge-base . HEAD 2>&1) || true
+if [[ -n "$head_node" && "$mb_node" == "$head_node" ]]; then
+    pass "merge-base . HEAD equals rev-parse HEAD"
+else
+    fail "merge-base . HEAD differs from rev-parse HEAD" "got: $mb_node, want: $head_node"
+fi
+
+echo "test: merge-base rejects unsupported arguments"
+if cd "$HG_REPO" && "$SCRIPT" merge-base --all HEAD 2>/dev/null; then
+    fail "merge-base with an option-like ref should exit non-zero"
+else
+    pass "merge-base with an option-like ref exits non-zero"
+fi
+if cd "$HG_REPO" && "$SCRIPT" merge-base . 2>/dev/null; then
+    fail "merge-base with one argument should exit non-zero"
+else
+    pass "merge-base with one argument exits non-zero"
 fi
 
 # ---------------------------------------------------------------------------

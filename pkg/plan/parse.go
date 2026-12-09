@@ -57,7 +57,20 @@ var (
 	// reach scanners which do not strip it). used to avoid treating an inner
 	// opener-with-info-string (e.g. ```go) as closing an outer fence.
 	fenceClosePattern = regexp.MustCompile(`^([ \t]*)(` + "`" + `{3,}|~{3,})[ \t]*\r?$`)
+	// checkedBoxPattern matches the start of a checked list checkbox line and captures the part before the
+	// box. it is checkboxPattern applied to every line of a whole file: [^\S\r\n] is a space or tab (the
+	// whitespace of \s without line breaks), so a match never spans two lines.
+	checkedBoxPattern = regexp.MustCompile(`(?m)^([^\S\r\n]*-[^\S\r\n]+)\[[xX]\]`)
 )
+
+// NormalizeCheckboxes returns a copy of plan content in which every checked list checkbox ([x] or [X])
+// reads as unchecked ([ ]). nothing else changes, so two plan texts that differ only in tick state give
+// the same output and any other edit gives a different one. fenced code blocks are not tracked: a
+// checkbox inside a fence is rewritten too, which is harmless for the intended use, a content hash that
+// must survive the task session ticking its own boxes.
+func NormalizeCheckboxes(content []byte) []byte {
+	return checkedBoxPattern.ReplaceAll(content, []byte("${1}[ ]"))
+}
 
 // ParsePlan parses plan markdown content into a structured Plan.
 func ParsePlan(content string) (*Plan, error) {
@@ -170,6 +183,62 @@ func FileHasUncompletedCheckbox(path string) (bool, error) {
 		}
 	}
 	return false, nil
+}
+
+// headingPattern matches a markdown ATX heading and captures the hash run and the heading text.
+var headingPattern = regexp.MustCompile(`^(#{1,6})\s+(.*?)\s*#*\s*$`)
+
+// ExtractOverview returns the text of the "Overview" section of a plan file.
+// the section starts at a heading named Overview (any level) and ends at the next heading of the same or
+// a higher level, so sub-headings stay part of the section. headings inside fenced code blocks are ignored.
+// when the plan has no Overview section, the text of the first heading is returned instead.
+// an empty string is returned when the file has neither.
+func ExtractOverview(path string) (string, error) {
+	content, err := os.ReadFile(path) //nolint:gosec // path is internally resolved
+	if err != nil {
+		return "", fmt.Errorf("read plan file: %w", err)
+	}
+	return extractOverview(string(content)), nil
+}
+
+func extractOverview(content string) string {
+	var (
+		ft           fenceTracker
+		firstHeading string
+		section      []string
+		level        int // heading level of the open Overview section, 0 when not inside one
+		found        bool
+	)
+	for line := range strings.SplitSeq(content, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if ft.skip(line) {
+			// fence lines and fenced content are never headings, but stay part of an open section
+			if level > 0 {
+				section = append(section, line)
+			}
+			continue
+		}
+		if m := headingPattern.FindStringSubmatch(line); m != nil {
+			hLevel, text := len(m[1]), strings.TrimSpace(m[2])
+			if firstHeading == "" {
+				firstHeading = text
+			}
+			if level > 0 && hLevel <= level {
+				break // next section of the same or higher level ends the overview
+			}
+			if level == 0 && !found && strings.EqualFold(text, "overview") {
+				level, found = hLevel, true
+				continue
+			}
+		}
+		if level > 0 {
+			section = append(section, line)
+		}
+	}
+	if found {
+		return strings.TrimSpace(strings.Join(section, "\n"))
+	}
+	return firstHeading
 }
 
 // fenceTracker tracks markdown fenced code block state across a line-by-line scan.

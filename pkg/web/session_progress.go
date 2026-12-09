@@ -10,7 +10,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/umputun/ralphex/pkg/status"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 // ParseProgressHeader reads the header section of a progress file and extracts metadata.
@@ -22,6 +22,7 @@ import (
 //	Branch: feature-branch
 //	Mode: full
 //	Executor: codex
+//	Design model: opus:max
 //	Plan model: opus:high
 //	Task model: gpt-5.5:high
 //	Review model: gpt-5.5:low
@@ -86,6 +87,7 @@ func parseHeaderField(meta *SessionMetadata, line string) {
 		{"Branch: ", &meta.Branch},
 		{"Mode: ", &meta.Mode},
 		{"Executor: ", &meta.Executor},
+		{"Design model: ", &meta.DesignModel},
 		{"Plan model: ", &meta.PlanModel},
 		{"Task model: ", &meta.TaskModel},
 		{"Review model: ", &meta.ReviewModel},

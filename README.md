@@ -3,12 +3,16 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/umputun/ralphex/actions/workflows/ci.yml"><img src="https://github.com/umputun/ralphex/actions/workflows/ci.yml/badge.svg" alt="build"></a>
-  <a href="https://coveralls.io/github/umputun/ralphex?branch=master"><img src="https://coveralls.io/repos/github/umputun/ralphex/badge.svg?branch=master" alt="Coverage Status"></a>
-  <a href="https://goreportcard.com/report/github.com/umputun/ralphex"><img src="https://goreportcard.com/badge/github.com/umputun/ralphex?v=2" alt="Go Report Card"></a>
+  <a href="https://github.com/svtlv/ralphex/actions/workflows/ci.yml"><img src="https://github.com/svtlv/ralphex/actions/workflows/ci.yml/badge.svg" alt="build"></a>
+  <a href="https://coveralls.io/github/svtlv/ralphex?branch=windows"><img src="https://coveralls.io/repos/github/svtlv/ralphex/badge.svg?branch=windows" alt="Coverage Status"></a>
+  <a href="https://goreportcard.com/report/github.com/svtlv/ralphex"><img src="https://goreportcard.com/badge/github.com/svtlv/ralphex?v=2" alt="Go Report Card"></a>
 </p>
 
 <h2 align="center">Autonomous plan execution with Claude Code and codex</h2>
+
+> This cross-platform fork is maintained by [Artem Svetlov](https://github.com/svtlv). It is based on [Umputun's original ralphex project](https://github.com/umputun/ralphex), which made this work possible. Thank you, Umputun, for creating and sharing it.
+>
+> Development and releases use the `windows` branch. The `master` branch is preserved for synchronizing changes from the upstream repository.
 
 *ralphex is a standalone CLI tool that runs in your terminal from the root of a git repository. It orchestrates Claude Code or codex to execute implementation plans autonomously - no IDE plugins or cloud services required, just a coding agent and a single binary.*
 
@@ -52,7 +56,11 @@ ralphex solves both problems. Each task executes in a fresh Claude Code session 
 - **Docker support** - run in isolated container for safer autonomous execution
 - **Notifications** - optional alerts on completion/failure via Telegram, Email, Slack, Webhook, or custom script
 - **Worktree isolation** - run multiple plans in parallel via `--worktree` flag
-- **Multiple modes** - full execution, tasks-only, review-only, external-only, or plan creation
+- **Multiple modes** - full execution, tasks-only, review-only, external-only, plan creation, plan review, design creation, or design review
+- **Plan review** - review a plan file before implementation with an external reviewer or the same agent, via `--plan-review` or after `--plan`
+- **Design mode** - write a design document (epic) for a large task through dialogue via `--design`
+- **Design review** - review an epic before you plan its stories, via `--design-review` or after `--design`
+- **Story start** - plan one story of a design document (epic) via `--story`
 
 ## Quick Start
 
@@ -77,49 +85,6 @@ ralphex docs/plans/my-feature.md
 
 ralphex will create a branch, execute tasks, commit results, run multi-phase reviews, and move the plan to `completed/` when done (on the feature branch under `--worktree`).
 
-> [!WARNING]
-> **Anthropic Agent SDK billing change on June 15, 2026**
->
-> Anthropic is moving `claude -p` / `claude --print`, Claude Agent SDK, and Claude Code GitHub Actions usage to a separate monthly Agent SDK credit pool for Claude subscription users. The default Claude mode in ralphex uses `claude --print` internally, so unattended ralphex runs are part of that pool. See Anthropic's [Agent SDK credit article](https://support.claude.com/en/articles/15036540-use-the-claude-agent-sdk-with-your-claude-plan) for the current billing rules.
->
-> Practical options:
->
-> 1. Do nothing. Light use may fit inside the included monthly credit. This should also be transparent for users who already run Claude Code through API-key billing, Bedrock, Vertex, Foundry, or another non-subscription provider path.
-> 2. Use a skill-based flow in an interactive Claude Code session. The author's [`umputun/cc-thingz`](https://github.com/umputun/cc-thingz) plugin collection includes the `planning` family (`/planning:make` and `/planning:exec`). That keeps work inside the normal interactive Claude Code flow instead of `claude --print`.
-> 3. Switch the ralphex executor to codex. First-class [`--codex`](#codex-executor-mode) support routes plan creation, task execution, both review phases, and finalize through the codex CLI and skips the external codex review phase.
-> 4. Use a `claude -p` compatible wrapper that drives an interactive Claude Code session and emits Claude-compatible `stream-json`. Examples that match ralphex's invocation shape include [`umputun/fya`](https://github.com/umputun/fya), [`melonamin/agentrun`](https://github.com/melonamin/agentrun), [`Equality-Machine/claude-p`](https://github.com/Equality-Machine/claude-p), and [`kcosr/claude-pty-wrapper`](https://github.com/kcosr/claude-pty-wrapper). These wrappers are unofficial and may break if Anthropic changes or blocks this pattern.
-
-<details markdown>
-<summary>Wrapper configuration examples</summary>
-
-Install `fya` with Homebrew:
-
-```bash
-brew install umputun/apps/fya
-command -v fya
-```
-
-Use the absolute path printed by `command -v fya` in ralphex config. On Apple Silicon Homebrew this is normally `/opt/homebrew/bin/fya`:
-
-```ini
-# in ~/.config/ralphex/config or .ralphex/config
-claude_command = /opt/homebrew/bin/fya
-claude_args = --dangerously-skip-permissions --output-format stream-json --verbose
-```
-
-On Intel Homebrew the path is normally `/usr/local/bin/fya`. If `command -v fya` prints another path, use that exact path instead.
-
-For `agentrun`, use its tmux-backed path if the goal is avoiding direct `claude --print`:
-
-```ini
-claude_command = /absolute/path/to/agentrun
-claude_args = --persist-session --no-session-persistence --dangerously-skip-permissions --output-format stream-json --verbose
-```
-
-These tools depend on interactive Claude Code behavior and local transcript files staying usable. Anthropic may detect or block wrapper-style automation later, so test the exact tool before relying on it.
-
-</details>
-
 ## How It Works
 
 ralphex executes plans in four phases with automated code reviews, plus an optional finalize step.
@@ -139,7 +104,7 @@ ralphex executes plans in four phases with automated code reviews, plus an optio
 4. Marks checkboxes as done `[x]`, commits changes
 5. Repeats until all tasks complete or max iterations reached
 
-**Steering mid-run:** Press Ctrl+\ (SIGQUIT) during a task iteration to pause execution. ralphex cancels the current Claude session and prompts "press Enter to continue, Ctrl+C to abort". While paused, you can edit the plan file — on Enter, the same task re-runs with a fresh session that re-reads the plan. Press Ctrl+C to abort cleanly. Not available on Windows.
+**Steering mid-run:** Press Ctrl+\ (SIGQUIT) during a task iteration to pause execution. ralphex cancels the current Claude session and prompts "press Enter to continue, Ctrl+C to abort". While paused, you can edit the plan file — on Enter, the same task resumes its session when the plan text, the branch and HEAD are unchanged (ticking a checkbox is not a change). After an edit it starts a fresh session that re-reads the plan. Press Ctrl+C to abort cleanly. Not available on Windows.
 
 ### Phase 2: First Code Review
 
@@ -155,7 +120,7 @@ Launches 5 review agents **in parallel** via Claude Code Task tool:
 
 Claude verifies findings, fixes confirmed issues, and commits.
 
-*[Default agents](https://github.com/umputun/ralphex/tree/master/pkg/config/defaults/agents) provide common, language-agnostic review steps. They can be customized and tuned for your specific needs, languages, and workflows. See [Customization](#customization) for details.*
+*[Default agents](https://github.com/svtlv/ralphex/tree/windows/pkg/config/defaults/agents) provide common, language-agnostic review steps. They can be customized and tuned for your specific needs, languages, and workflows. See [Customization](#customization) for details.*
 
 ### Phase 3: External Review (optional)
 
@@ -256,9 +221,9 @@ ralphex --external-only docs/plans/feature.md
 
 ### Codex Executor Mode
 
-The `--codex` flag routes interactive plan creation (`--plan`), task execution, both review phases, and the optional finalize step through the codex CLI instead of Claude Code. The external review phase is automatically skipped because codex-reviewing-codex is a same-model self-review with weak signal; the cross-model independence between Claude and codex was the original reason that phase existed.
+The `--codex` flag routes interactive plan creation (`--plan`), design creation and design review (`--design`, `--design-review`), task execution, both review phases, and the optional finalize step through the codex CLI instead of Claude Code. The external review phase is automatically skipped because codex-reviewing-codex is a same-model self-review with weak signal; the cross-model independence between Claude and codex was the original reason that phase existed.
 
-**Why this exists:** in June 2026 Anthropic split the Claude Max subscription from the Claude Agent SDK, putting unattended ralphex runs on a separate $200 credit pool rather than the Max plan. Users with an OpenAI/codex plan can switch the entire ralphex pipeline to codex with one flag and stay on their existing OpenAI subscription instead.
+**Why this exists:** users who prefer Codex can run the entire ralphex pipeline through the Codex CLI with one flag.
 
 ```bash
 # create a plan through codex
@@ -288,15 +253,15 @@ When `executor = codex` is set in config and the user has also set `external_rev
 
 **Requirements:** `--codex` requires the codex CLI version 0.130.0 or newer. The mode relies on `[features] multi_agent`, `[agents.<name>]` agent registration, and (with `--pass-claude-md`) `project_doc_fallback_filenames`, all supported in 0.130.0. Older codex versions silently ignore unknown `-c` overrides, so a misconfigured run will not error visibly. It will simply behave as if the overrides were absent. There is no runtime version check; verify your codex version with `codex --version` if behavior is unexpected.
 
-**Model selection under `--codex`:** under `--codex` the `--plan-model` / `--task-model` / `--review-model` flags (and their config equivalents `plan_model` / `task_model` / `review_model`) select the model and effort per phase. `--plan-model` sets plan creation and falls back to `--task-model` when unset. `--task-model` sets the task phase. `--review-model` sets the review phase and falls back to `--task-model` when unset. Codex builds a separate review executor when the resolved review model/effort differs from task, so tasks and reviews can run on different codex models. Each `model[:effort]` spec is resolved against `codex_model` / `codex_reasoning_effort` (default `gpt-5.6-sol` / `high`): an unset spec inherits those defaults, and each populated half overrides its default (`--task-model=:low` changes effort only). The `max` effort level is claude-only. A spec requesting it under `--codex` is warned about and ignored. So codex model selection is: `--plan-model` / `--task-model` / `--review-model` (CLI or config), then `codex_model` / `codex_reasoning_effort` in ralphex config, applied as `-c` overrides to the codex CLI; set either codex value to empty (e.g. `codex_model =`) in your user config to inherit that field from `~/.codex/config.toml` instead. Commenting the line out keeps the embedded default. The startup banner under `--codex` shows the resolved plan/task model/effort for the current mode, plus a separate `review model` / `review reasoning effort` line when the review phase resolves differently.
+**Model selection under `--codex`:** under `--codex` the `--plan-model` / `--task-model` / `--review-model` flags (and their config equivalents `plan_model` / `task_model` / `review_model`) select the model and effort per phase. `--plan-model` sets plan creation and falls back to `--task-model` when unset. `--design-model` (or `design_model`) sets design creation and design review, and falls back to `--plan-model`, then `--task-model`. `--task-model` sets the task phase. `--review-model` sets the review phase and falls back to `--task-model` when unset. Codex builds a separate review executor when the resolved review model/effort differs from task, so tasks and reviews can run on different codex models. Each `model[:effort]` spec is resolved against `codex_model` / `codex_reasoning_effort` (default `gpt-5.6-sol` / `high`): an unset spec inherits those defaults, and each populated half overrides its default (`--task-model=:low` changes effort only). The `max` effort level is claude-only. A spec requesting it under `--codex` is warned about and ignored. So codex model selection is: `--plan-model` / `--design-model` / `--task-model` / `--review-model` (CLI or config), then `codex_model` / `codex_reasoning_effort` in ralphex config, applied as `-c` overrides to the codex CLI; set either codex value to empty (e.g. `codex_model =`) in your user config to inherit that field from `~/.codex/config.toml` instead. Commenting the line out keeps the embedded default. The startup banner under `--codex` shows the resolved plan, design or task model/effort for the current mode, plus a separate `review model` / `review reasoning effort` line when the review phase resolves differently.
 
 ### Worktree Isolation
 
 The `--worktree` flag runs plan execution in an isolated git worktree at `.ralphex/worktrees/<branch>`, enabling parallel execution of multiple plans on the same repo without branch conflicts.
 
-**Supported modes:** `--worktree` only applies to full mode and `--tasks-only`. It is silently ignored for `--review`, `--external-only`, and `--plan` — these modes operate from the current directory.
+**Supported modes:** `--worktree` applies to full mode and `--tasks-only`. `--review`, `--external-only`, `--plan-review` and `--design-review` ignore it for their own work and operate from the current directory. `--plan` and `--story` create the plan in the current directory; if you continue with the implementation, it runs in a worktree. `--design` writes the epic in the current directory. A story that you start from `--design` or `--design-review` follows the `--story` rule.
 
-**Source checkout state:** Uncommitted files in the source checkout do not have to be stashed first. Ralphex lists them in a warning and does not copy them into the generated worktree. An uncommitted selected plan is copied so it can be committed on the feature branch. A new feature branch starts at the current `HEAD`; an existing feature branch keeps its own tip. Project configuration, prompts, and agents are loaded from the `.ralphex/` of the checkout ralphex starts in, before the worktree is created, and govern the whole run; a different `.ralphex/` committed on the feature branch is not read. Commit any repository changes the plan needs before starting. An unfinished Git operation in the source checkout remains a hard error, because the worktree is forked from committed state and would carry none of that operation's staged or in-progress changes. In-place branch mode also requires a clean checkout because it creates the feature branch in that same working tree.
+**Source checkout state:** Uncommitted files in the source checkout do not have to be stashed first. Ralphex lists them in a warning and does not copy them into the generated worktree. An uncommitted selected plan is copied so it can be committed on the feature branch. A [`--story`](#story-start) run also copies its uncommitted epic, unless the existing feature branch already has that file: then the branch version stays and ralphex prints a warning. A new feature branch starts at the current `HEAD`; an existing feature branch keeps its own tip. Project configuration, prompts, and agents are loaded from the `.ralphex/` of the checkout ralphex starts in, before the worktree is created, and govern the whole run; a different `.ralphex/` committed on the feature branch is not read. Commit any repository changes the plan needs before starting. An unfinished Git operation in the source checkout remains a hard error, because the worktree is forked from committed state and would carry none of that operation's staged or in-progress changes. In-place branch mode also requires a clean checkout because it creates the feature branch in that same working tree.
 
 **Re-running reviews on a worktree branch:** if the task phase completed in a worktree but the review phase needs to be re-run, `cd` into the worktree directory and run the review from there:
 
@@ -316,7 +281,7 @@ Worktrees are automatically removed on successful completion. Two cases leave on
 ### Plan Creation
 
 Plans can be created in several ways:
-- **[Claude Code](#claude-code-integration-optional)** - use slash commands like `/ralphex-plan` or your own planning workflows
+- **Claude Code** - use your own planning workflows
 - **Manually** - write markdown files directly in `docs/plans/`
 - **`--plan` flag** - integrated option that handles the entire flow
 - **Auto-detection** - running `ralphex` without arguments on master/main prompts for plan creation if no plans exist
@@ -345,37 +310,336 @@ QUESTION: Which cache backend?
 [10:31:00] continuing plan creation...
 [10:32:05] plan written to docs/plans/add-api-caching.md
 
+Review the plan before implementation?
+  > External reviewer
+    Same agent
+    Skip review
+
 Continue with plan implementation?
   > Yes, execute plan
     No, exit
 ```
 
-After plan creation, you can choose to continue with immediate execution or exit to run ralphex later. Progress is logged to `.ralphex/progress/progress-plan-<name>.txt`.
+**One session and restart:** after an answer, an accept or a revision, ralphex continues the same model session with a short prompt, so the planner does not repeat its research. A new session with the full prompt starts when the executor cannot resume (for example a `*-as-claude` wrapper), there is no git repository, the branch or HEAD changed, or the CLI refuses the resume. Under `--codex`, a `codex_command` wrapper must forward `exec <options> resume <id> -` to codex. If it drops these arguments, each reply starts a new session without the plan instructions.
+
+When a run stops or fails, run `ralphex --plan` again with the same description. ralphex shows the saved question or draft again with no model session. A plan that the earlier run already wrote goes straight to the [plan review](#plan-review). ralphex keeps this state in `plan-state-<stem>.json` beside the progress file. A run that completed starts again from the beginning.
+
+After plan creation and the optional [plan review](#plan-review), you can choose to continue with immediate execution or exit to run ralphex later. Progress is logged to `.ralphex/progress/progress-plan-<name>.txt`.
+
+#### Plan Review
+
+After the plan file is written, ralphex offers a review of that file before implementation. There are two entry points and one implementation:
+
+- `ralphex --plan "description"` - the review runs after the plan is ready. A run that continues into implementation gets the review before the tasks.
+- `ralphex --plan-review [plan-file]` - reviews an existing plan file. It asks no planner questions, makes no drafts, and creates no branch or worktree. Without a file argument, the plan selector (fzf or numbered list) picks the plan. After the review it asks `Continue with plan implementation?`, the same as plan mode.
+
+Executing an existing plan directly (full, `--tasks-only`, `--review` modes) runs no plan review.
+
+**Flow:**
+
+```
+plan file written
+   |
+   v
+"Review the plan before implementation?"
+   External reviewer | Same agent | Skip review
+   |
+   v
+reviewer reads the plan and the code, prints findings
+   |
+   v
+numbered findings --> "Which findings should be applied?"
+   |
+   v
+chosen findings --> planner session edits the plan in place
+   |
+   v
+repeat (max 5 rounds) until Skip review, no issues, or no findings applied
+```
+
+**Reviewers:**
+
+| Reviewer | What runs |
+|----------|-----------|
+| External reviewer | The configured external tool: codex (`codex_command`, `codex_model`, ...) or the custom review script (`custom_review_script`). Listed first when available |
+| Same agent | The plan executor (`claude_command`, or codex under `--codex`), read-only |
+| Skip review | No review. Always present |
+
+External reviewer is hidden when `external_review_tool = none`, when no custom script is set, and under `--codex` (which forces the external tool to `none`).
+
+**Prompt texts (stable):**
+
+- Reviewer question: `Review the plan before implementation?` with options `External reviewer`, `Same agent`, `Skip review`
+- Findings question: `Which findings should be applied?` with options `All findings`, `None`. Use the Other option to type numbers such as `1,3`, `1 3` or `2-4`. An invalid answer is asked again up to 2 times, then counts as none
+- Continue question: `Continue with plan implementation?`
+
+**Finding format:** the reviewer prints one finding per line as `CRITICAL|MAJOR|MINOR: <section> - <text>`, or exactly `NO ISSUES FOUND`. ralphex parses findings from stdout only. It keeps only lines that match the format and drops exact duplicates. A custom review script must therefore print its findings on stdout.
+
+**Always interactive:** ralphex asks the reviewer question every time. There is no config option or flag to preselect a reviewer; choose `Skip review` to go on without one. `--plan-review` cannot be combined with `--plan`, `--story`, `--design`, `--design-review`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`. [Design Mode](#design-mode) uses the same review loop for an epic.
+
+```bash
+ralphex --plan-review docs/plans/feature.md
+```
+
+**Read-only guard:** the review prompt tells the reviewer not to edit files. Because the same-agent reviewer runs with `--dangerously-skip-permissions` in your checkout, the prompt alone cannot stop an edit or a commit. ralphex therefore compares git HEAD, `git status --porcelain` and file content hashes before and after each review (paths under `.ralphex/` are skipped). If anything changed, ralphex logs a warning that names the changed paths, discards that round's findings and ends the review. It restores only the plan file from stored bytes. It does not revert code files or commits. Known limit: the guard cannot tell a reviewer edit from your own edit or commit in another terminal during a review, so such an edit also discards that round's findings.
+
+**Failure rule:** a failed, timed-out or unparseable review never blocks the plan. ralphex logs a warning and continues. Rate limit and quota errors follow the usual `--wait` handling first.
+
+Customize the review prompt with `plan_review.txt` (see [Custom prompts](#custom-prompts)). The review and its questions, answers and warnings are logged to the progress file. In `--plan-review` mode the file is `.ralphex/progress/progress-<plan-stem>-plan-review.txt`.
+
+### Design Mode
+
+A large task needs more than one plan. `--design` writes an epic for it: a design document with one story per future plan. ralphex then reviews the epic, as it reviews a plan. [`--story`](#story-start) plans one story at a time.
+
+```bash
+ralphex --design="add data export"                              # write and review a new epic
+ralphex --design-review docs/designs/20261207-data-export.md    # review an existing epic
+```
+
+```
+--design="<task>"                                    --design-review [epic-file]
+   |                                                    |
+   v                                                    v
+question <--> your answer                            select the epic
+   |                                                    |
+   v                                                    |
+draft --> format check --> problems go back             |
+   |                       (max 2 times)                |
+   v                                                    |
+"Review the design draft"                               |
+   |  Accept                                            |
+   v                                                    |
+ralphex writes docs/designs/<YYYYMMDD>-<slug>.md        |
+   |                                                    |
+   +-------------------------+--------------------------+
+                             v
+              "Review the design before planning?"  <---+
+                External reviewer | Same agent | Skip   |
+                             |                          |
+                             v                          |
+              findings --> revision --> format check ---+
+                             |
+                             v
+              result line, "start a story: ..." command
+                             |
+                             v
+              "Start the first story now?": Start now | Stop here
+```
+
+**Note:** the two commands share the review and the end. The creation session never writes a file: ralphex checks each draft before you see it, and writes the draft that you accept. Only a revision session of the review edits the epic.
+
+**Draft and check:** the model reads the code, asks one question at a time and presents the whole epic as a draft. ralphex checks the draft with the rules of the [epic format](#story-start). It sends the problems back to the session, at most 2 times for each draft that you see. After that, it shows the draft with a list of the problems. The last iteration never sends a draft back. You can accept a draft that still has problems: ralphex writes it, and the review can still correct it.
+
+**The epic file:** ralphex writes the accepted draft with one final newline. The slug comes from the title of the draft. It has only `a-z`, `0-9` and `-`, at most 60 characters, and is `design` when nothing else is left. ralphex adds `-2`, `-3` when the slug exists in `docs/designs/` or `docs/designs/completed/`. It never replaces a file. When a file with this slug in `docs/designs/` already has the same content, ralphex uses that file. The folder is not configurable. A design run makes no commit.
+
+**Design review:** the review is the [plan review](#plan-review) loop on an epic. The reviewers, the findings question, the finding format, the limit of 5 rounds, the read-only guard and the failure rule are the same. The differences:
+
+- The reviewer question is `Review the design before planning?`.
+- The review prompt is `design_review.txt`. It checks the design, the story split, the dependencies and the facts about the code.
+- A revision session applies the chosen findings to the epic in place. It makes no commit.
+- After each revision session, ralphex checks the epic format and prints each problem as a warning. A problem never blocks the epic or ends the review.
+- The log lines say `design review`. The round header `plan review round N` and the line `plan review findings:` are the same as for a plan.
+
+`--design-review [epic-file]` reviews an existing epic. Without a file argument, ralphex takes the epic from `docs/designs/*.md` (fzf when there is more than one). It uses the title of the epic as the task, asks no design questions and creates no branch or worktree. It keeps no restart state: when a run stops, run the command again. Progress is logged to `.ralphex/progress/progress-<epic file name without .md>-design-review.txt`.
+
+**End of the run:** after the review, ralphex prints the result line and the command line, and then asks `Start the first story now?`. The proposed story is the first one in the file that depends on nothing.
+
+```
+design creation completed in <time>, created docs/designs/<file>.md
+start a story: ralphex --story=<id> docs/designs/<file>.md
+```
+
+`--design-review` prints `design review completed in <time>` in place of the first line. When the epic has format problems at this point, ralphex prints them, offers no story and ends with success.
+
+| Answer | Result |
+|---|---|
+| `Start now` | Plans the proposed story in the same process, as `--story` does |
+| `Stop here` | Ends with success |
+| Other, with a story id of the epic | Plans that story |
+| Any other answer, or an input error | Ends with success, no story |
+| Ctrl+C, or Escape in fzf | The run ends as failed. Run the same command again to get the question again |
+
+A story that you start gets all flags of the run, except `--design`, `--design-model` and `--design-review`. Its plan uses `--plan-model`. An uncommitted epic goes with the story: the story run commits it with the plan on the story branch (see [Story Start](#story-start)).
+
+**Model:** `--design-model` or `design_model` sets the model and effort of design creation, of the `Same agent` reviewer and of the revision session, as `model[:effort]`. An empty value falls back to `--plan-model` / `plan_model`, then `--task-model` / `task_model`. A value of `:` is a set value: it stops the fallback and selects no model or effort. The External reviewer uses the external review settings. The startup banner and the progress file header show the value.
+
+**One session and restart:** the rules are those of [plan creation](#plan-creation). One session continues after each answer or revision. When a run stops or fails, run `--design` again with the same task. ralphex shows the saved question or draft with no model session. Check problems and revision feedback that no new draft has applied go to the session again. When the epic is already written, ralphex starts no creation session and goes to the review. When that file no longer exists, design creation starts again. A run that completed starts again from the beginning.
+
+Customize the prompts with `make_design.txt` and `design_review.txt` (see [Custom prompts](#custom-prompts)). Progress of `--design` is logged to `.ralphex/progress/progress-design-<task>.txt`. `--design` needs a task. It cannot be combined with `--plan`, `--story`, `--plan-review`, `--design-review`, `--review`, `--external-only`, `--codex-only`, `--tasks-only` or a file argument. `--design-review` cannot be combined with `--design`, `--plan`, `--story`, `--plan-review`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`.
+
+#### Contract for autopilot
+
+A driver such as the autopilot plugin can run the design step and read these texts. They are stable. `ralphex` in the command line stands for the name of the installed program.
+
+| Item | Value |
+|---|---|
+| Start | `ralphex --no-color --design "<task>"`, or `ralphex --no-color --design-review <epic-file>`. `--wait` and `--codex` work as for `--plan` |
+| Questions | The same menus as plan creation (fzf, or the numbered list on stdin) |
+| Draft title line | `━━━ Design Draft ━━━` |
+| Draft question and menu | `Review the design draft`: `Accept`, `Revise`, `Interactive review`, `Reject` |
+| Review question | `Review the design before planning?`: `External reviewer` (only when available), `Same agent`, `Skip review` |
+| Review round header and findings line | `plan review round N` and `plan review findings:`, also in a design review |
+| Findings question | `Which findings should be applied?`: `All findings`, `None` |
+| Result line | `design creation completed in <time>, created docs/designs/<file>.md`; for `--design-review`: `design review completed in <time>` |
+| Command line | `start a story: ralphex --story=<id> <epic-file>`. The path is relative to the repository root, absolute for an epic outside it, and in double quotes only when it holds a space. Not printed for an epic with format problems |
+| End question | `Start the first story now?`: `Start now`, `Stop here`. Not asked for an epic with format problems |
+| Git | ralphex does not commit the epic. A revision session is told to make no commit |
+
+### Story Start
+
+An epic is a design document that splits a large task into stories, one story per future plan. You can write one with [`--design`](#design-mode) or by hand. `--story` plans one story of an epic:
+
+```bash
+ralphex --story=2 docs/designs/20261207-native-design-step.md
+```
+
+ralphex makes the plan description from the story: the epic path, the scope, `Depends on`, `Done when` and the open questions of the story. Plan creation, the [plan review](#plan-review) and `Continue with plan implementation?` then work as with `--plan`, with `--plan-model`. Without a file argument, ralphex takes the epic from `docs/designs/*.md` (fzf when there is more than one).
+
+**Epic format:** ralphex applies the rules of the autopilot design check. An epic must have:
+
+- a table row `| Status | ... |` before the first `##` heading
+- the `##` sections Goal, Non-goals, Today (or Current state), Target architecture, Implementation steps (or Implementation stories), Open questions and Decision log
+- in Implementation steps, a code block with the dependency graph and a `**Note:**` line after it
+- one `### Story <id> — <title>` (or `### Step`) heading for each story, where the id is a number with an optional letter
+- in each story, one `**Depends on:**` line (`none` or ids) and one `**Done when:**` line
+
+Ids must be unique, and dependencies must exist and must not form a cycle. A row of an Open questions table belongs to a story when its Story or Step column names the id; in a table without that column, a cell must say `Story <id>` or `Step <id>`. See [this epic](docs/designs/completed/20261203-persistent-session-resume.md) for an example.
+
+**Epic check:** Check problems or an unknown story id stop the run before a model session starts, and the message says what to do. ralphex prints the `Depends on` line of the story but does not block on it, because it keeps no story states.
+
+**An uncommitted epic goes with the story.** It does not block the story branch. When you continue with the implementation, ralphex commits it with the plan:
+
+| Where the run starts | Where the epic is committed |
+|---|---|
+| Default branch | The new story branch, or the story worktree with `--worktree` (the main checkout copy stays) |
+| Existing feature branch | That branch. ralphex prints the branch name before the commit |
+| Detached HEAD | No commit |
+
+With `--worktree`, start on the default branch: on another branch or a detached HEAD, the implementation stops with an error after plan creation.
+
+ralphex never commits the epic to the default branch. An epic outside the repository is never committed. If you answer no to `Continue with plan implementation?`, ralphex prints how to commit the epic before a later run.
+
+Progress is logged to `.ralphex/progress/progress-story-<epic file name without .md>-<id>.txt`. `--story` cannot be combined with `--plan`, `--design`, `--design-review`, `--plan-review`, `--review`, `--external-only`, `--codex-only` or `--tasks-only`.
 
 ## Installation
 
-### From source
+### macOS with Homebrew
+
+This fork's Homebrew package is named `ralphex.windows`. Tap the repository and install the release for Apple Silicon or Intel Macs:
 
 ```bash
-go install github.com/umputun/ralphex/cmd/ralphex@latest
+brew tap svtlv/ralphex https://github.com/svtlv/ralphex.git
+brew install --cask ralphex.windows
+ralphex.windows --version
 ```
 
-### Using Homebrew
+The package installs the `ralphex.windows` command and Bash, Zsh, and Fish completions. Use `ralphex.windows` in place of `ralphex` in the examples below. To update:
 
 ```bash
-brew install umputun/apps/ralphex
+brew update
+brew upgrade --cask ralphex.windows
 ```
 
-### From releases
+If an older cask installed the executable as `ralphex`, reinstall after updating the tap to get the corrected command name, even when the release version is unchanged:
 
-Download the appropriate binary from [releases](https://github.com/umputun/ralphex/releases).
+```bash
+brew update
+brew reinstall --cask ralphex.windows
+ralphex.windows --version
+```
+
+### Linux and macOS installer
+
+Install the latest published release for `amd64` or `arm64`, without Go or root access:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install.sh | sh
+```
+
+The installer verifies the archive's SHA-256 checksum and installs `ralphex` into `~/.local/bin`. Add that directory to your shell configuration (`~/.zshrc` for Zsh or `~/.bashrc` for Bash), then open a new terminal:
+
+```bash
+export PATH="$HOME/.local/bin:$PATH"
+ralphex --version
+```
+
+Run the installer again to update. To pin a release or choose another installation directory:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install.sh \
+  | RALPHEX_VERSION=v1.7.0-windows.2 RALPHEX_INSTALL_DIR="$HOME/.local/bin" sh
+```
+
+### Linux packages
+
+Download the `.deb` or `.rpm` matching your architecture (`amd64` or `arm64`) from [this fork's releases](https://github.com/svtlv/ralphex/releases), then install it with your package manager:
+
+```bash
+# Debian / Ubuntu (replace the filename with the downloaded package)
+sudo apt install ./ralphex_1.7.0-windows.2_linux_amd64.deb
+
+# Fedora / RHEL
+sudo dnf install ./ralphex_1.7.0-windows.2_linux_amd64.rpm
+
+ralphex --version
+```
+
+Packages include shell completions. To update, download and install the newer package using the same command.
+
+### From source (all platforms)
+
+```bash
+go install github.com/svtlv/ralphex/cmd/ralphex.windows@windows
+```
+
+Use `@windows` to install the latest commit on this fork's `windows` branch, which may include changes newer than the latest published release. Go treats `-windows.N` tags as prereleases, so `@latest` prefers the stable upstream tag instead.
+
+On Windows, `go install` names the binary `ralphex.windows.exe`, allowing this fork to coexist with another `ralphex.exe`. On Linux and macOS, it installs `ralphex.windows`; use that command in place of `ralphex` in the examples. To build from a Windows checkout, run `make -f build/windows/Makefile build`; the output is `.bin/ralphex.windows.exe` for the `windows` branch and `.bin/ralphex.windows.<branch>.exe` for other branches (or tags).
+
+Go installs commands into `GOBIN` when set, otherwise the first `GOPATH` directory's `bin` folder (normally `~/go/bin`). Add the installation directory to your shell configuration on Linux or macOS:
+
+```bash
+export PATH="$HOME/go/bin:$PATH"
+# If you configured GOBIN or GOPATH, use its bin directory instead.
+ralphex.windows --version
+```
+
+On Windows, add the Go bin directory to your user `Path` and open a new terminal.
+
+### Manual Linux and macOS installation
+
+Download the archive for your OS and architecture from [this fork's releases](https://github.com/svtlv/ralphex/releases), extract `ralphex`, and place it in a directory on your `PATH`. Linux releases also include DEB and RPM packages. Archives include shell completions.
+
+### Windows installer
+
+Run this in PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install-windows.ps1 | iex
+```
+
+The installer downloads the latest Windows release from this repository, installs only `ralphex.windows.exe` under `%LOCALAPPDATA%\Programs\ralphex`, and adds that directory to your user `PATH`. Use `ralphex.windows.exe` in place of `ralphex` in the examples to run this fork alongside another `ralphex.exe`. Open a new terminal, then verify the installation:
+
+```powershell
+ralphex.windows.exe --version
+```
+
+If you used an older installer, its `ralphex.exe` copy remains in the installation directory. You can remove that old copy manually; keep any separately installed `ralphex.exe` you want to continue using.
+
+### Manual Windows installation
+
+Download the archive for your architecture from [this fork's releases](https://github.com/svtlv/ralphex/releases), extract `ralphex.windows.exe`, and place it in a directory on your `PATH`.
+
+Release tags use `v<upstream-version>-windows.<increment>`. For example, `v1.7.0-windows.1` is the first fork release based on upstream `v1.7.0`. The `windows` suffix identifies the fork; releases include Linux, macOS, and Windows. Increment the final number for fork-only releases and reset it to `1` after adopting a newer upstream version.
+
+See [Release setup](docs/windows-release.md) for the release procedure and repository permissions.
 
 ### Using Docker
 
 Download the wrapper script and install to PATH:
 
 ```bash
-curl -sL https://raw.githubusercontent.com/umputun/ralphex/master/scripts/ralphex-dk.sh -o /usr/local/bin/ralphex
+curl -sL https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/ralphex-dk.sh -o /usr/local/bin/ralphex
 chmod +x /usr/local/bin/ralphex
 ```
 
@@ -431,7 +695,7 @@ Then use `ralphex` as usual - it runs in a container with Claude Code and Codex 
 - Git config in `~/.gitconfig` (for commits)
 
 **Environment variables:**
-- `RALPHEX_IMAGE` - Docker image to use (default: `ghcr.io/umputun/ralphex-go:latest`). CLI flag: `--image`
+- `RALPHEX_IMAGE` - Docker image to use (default: `ghcr.io/svtlv/ralphex-go:latest`). CLI flag: `--image`
 - `RALPHEX_PORT` - Port for web dashboard when using `--serve` (default: `8080`). CLI flag: `--port`
 - `RALPHEX_CONFIG_DIR` - Custom config directory (default: `~/.config/ralphex`). Overrides global config location for prompts, agents, and settings
 - `CLAUDE_CONFIG_DIR` - Claude config directory (default: `~/.claude`). Use for alternate Claude installations (e.g., `~/.claude2`). Works both with Docker wrapper (volume mounts and keychain derivation) and non-Docker usage (passed through to Claude Code directly). Keychain service name is derived automatically from the path.
@@ -458,7 +722,7 @@ RALPHEX_CLI_UPDATE=1 ralphex docs/plans/feature.md
 Or bake it into a custom image so every run refreshes:
 
 ```dockerfile
-FROM ghcr.io/umputun/ralphex:latest
+FROM ghcr.io/svtlv/ralphex:latest
 ENV RALPHEX_CLI_UPDATE=1
 ```
 
@@ -563,8 +827,8 @@ Two images are published:
 
 | Image | Description |
 |-------|-------------|
-| `ghcr.io/umputun/ralphex:latest` | Base image with Claude Code, Codex, and core tools |
-| `ghcr.io/umputun/ralphex-go:latest` | Go development (extends base with Go toolchain) |
+| `ghcr.io/svtlv/ralphex:latest` | Base image with Claude Code, Codex, and core tools |
+| `ghcr.io/svtlv/ralphex-go:latest` | Go development (extends base with Go toolchain) |
 
 **Base image includes:**
 
@@ -594,13 +858,13 @@ Two images are published:
 
 **For Go projects**, use the `-go` image:
 ```bash
-RALPHEX_IMAGE=ghcr.io/umputun/ralphex-go:latest ralphex docs/plans/feature.md
+RALPHEX_IMAGE=ghcr.io/svtlv/ralphex-go:latest ralphex docs/plans/feature.md
 ```
 
 **For other languages**, create a custom image by extending the base with your language toolchain. The Go image (`Dockerfile-go`) shows the pattern:
 
 ```dockerfile
-FROM ghcr.io/umputun/ralphex:latest
+FROM ghcr.io/svtlv/ralphex:latest
 
 # install go from official distribution
 ARG GO_VERSION=1.26.0
@@ -619,7 +883,7 @@ RUN wget -qO- https://raw.githubusercontent.com/golangci/golangci-lint/HEAD/inst
 
 Same approach for Rust, Java, or any other language:
 ```dockerfile
-FROM ghcr.io/umputun/ralphex:latest
+FROM ghcr.io/svtlv/ralphex:latest
 
 # rust
 RUN apk add --no-cache rust cargo
@@ -684,6 +948,18 @@ ralphex --init
 # interactive plan creation
 ralphex --plan "add user authentication"
 
+# review an existing plan file before implementation
+ralphex --plan-review docs/plans/feature.md
+
+# write an epic for a large task, review it, then optionally start its first story
+ralphex --design="add data export"
+
+# review an existing epic (without a file, pick one from docs/designs/)
+ralphex --design-review docs/designs/20261207-native-design-step.md
+
+# plan story 2 of an epic, then optionally implement it
+ralphex --story=2 docs/designs/20261207-native-design-step.md
+
 # with custom max iterations
 ralphex --max-iterations=100 docs/plans/feature.md
 
@@ -731,12 +1007,13 @@ ralphex --serve --port=3000 docs/plans/feature.md
 | `-r, --review` | Skip task execution, run full review pipeline | false |
 | `-e, --external-only` | Skip tasks and first review, run only external review loop | false |
 | `-c, --codex-only` | Alias for `--external-only` (deprecated) | false |
-| `--codex` | Use codex CLI as the executor for plan creation, task, review, and finalize phases. Skips the external review phase (codex-reviewing-codex is a same-model self-review with weak signal). Requires codex CLI ≥ 0.130.0 | false |
+| `--codex` | Use codex CLI as the executor for plan and design creation, design review, task, review, and finalize phases. Skips the external review phase (codex-reviewing-codex is a same-model self-review with weak signal). Requires codex CLI ≥ 0.130.0 | false |
 | `--pass-claude-md` | Pass project `CLAUDE.md` to codex via `-c project_doc_fallback_filenames=["CLAUDE.md"]`. User-level `~/.claude/CLAUDE.md` is NOT auto-passed (a one-time setup hint is shown). Requires the codex executor (`--codex` or `executor = codex`) | false |
 | `-t, --tasks-only` | Run only task phase, skip all reviews | false |
 | `-b, --base-ref` | Override default branch for review diffs (branch name or commit hash) | auto-detect |
 | `--skip-finalize` | Skip finalize step even if enabled in config | false |
 | `--plan-model` | Model for plan creation as `model[:effort]` (falls back to `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex plan-creation model/effort | empty |
+| `--design-model` | Model for design creation and design review as `model[:effort]` (falls back to `--plan-model`, then `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex design model/effort | empty |
 | `--task-model` | Model for task execution as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Effort values: `low`, `medium`, `high`, `xhigh`, `max`. Appended as `--model <m>` and/or `--effort <e>` to `claude_command`; custom wrappers may ignore or implement the flags. Under `--codex`, selects the codex task-phase model/effort instead (see *Model selection under `--codex`*) | empty |
 | `--review-model` | Model for review phases as `model[:effort]` (falls back to `--task-model`). Same syntax and wrapper behavior as `--task-model`. Under `--codex`, selects the codex review-phase model/effort | empty |
 | `--claude-command` | Override the Claude-compatible command for this run | config/default |
@@ -744,11 +1021,15 @@ ralphex --serve --port=3000 docs/plans/feature.md
 | `--external-review-tool` | Override external review tool for this run (`codex`, `custom`, or `none`) | config/default |
 | `--custom-review-script` | Override custom external review script for this run | config/default |
 | `--wait` | Wait duration before retrying on rate limit (e.g., `1h`, `30m`) | disabled |
-| `--session-timeout` | Per-session timeout for task/review executor (e.g., `30m`, `1h`). Applies to Claude calls in default executor mode and every executor call under `--codex`; external codex/custom review in Claude mode is not affected | disabled |
+| `--session-timeout` | Per-session timeout for task/review executor (e.g., `30m`, `1h`). Applies to Claude calls in default executor mode and every executor call under `--codex`; external codex/custom review in Claude mode is not affected. A timed-out session is resumed once in the task phase, the review loop and plan or design creation, then dropped (see Transient retry) | disabled |
 | `--idle-timeout` | Kill executor session when no output for specified duration (e.g., `5m`). Resets on each output line. Applies to the claude executor in default mode and to every executor call under `--codex`; external codex review in default-claude mode is NOT affected (preserves master behavior). Custom review is also not affected | disabled |
 | `--worktree` | Run in isolated git worktree (full and tasks-only modes only) | false |
 | `--preserve-anthropic-api-key` | Pass `ANTHROPIC_API_KEY` through to claude (for users authenticating Claude Code via API key rather than OAuth/keychain) | false |
 | `--plan` | Create plan interactively (provide description) | - |
+| `--plan-review` | Review an existing plan file (positional argument, or pick with the selector) and apply chosen findings; no branch or worktree is created | false |
+| `--design` | Write an epic interactively (provide the task) to `docs/designs/` and review it. See [Design Mode](#design-mode) | - |
+| `--design-review` | Review an existing epic (positional argument, or pick from `docs/designs/`) and apply chosen findings; no branch or worktree is created. See [Design Mode](#design-mode) | false |
+| `--story` | Plan one story of an epic (story id; epic file as positional argument, or pick from `docs/designs/`). See [Story Start](#story-start) | - |
 | `-s, --serve` | Start web dashboard for real-time streaming | false |
 | `-p, --port` | Web dashboard port (used with `--serve`) | 8080 |
 | `-w, --watch` | Directories to watch for progress files (repeatable) | - |
@@ -840,6 +1121,7 @@ Custom prompt files support variable expansion. All variables use the `{{VARIABL
 | `{{PROGRESS_FILE}}` | Path to the progress log file | `.ralphex/progress/progress-feature.txt` |
 | `{{GOAL}}` | Human-readable goal description | `implementation of plan at docs/plans/feature.md` |
 | `{{DEFAULT_BRANCH}}` | Default branch name (overridable via `--base-ref` or `default_branch` config) | `main`, `master`, `origin/main` |
+| `{{PLAN_DESCRIPTION}}` | What the plan should achieve, or the task of a design (plan creation, design creation, plan review and design review prompts only) | `add health check endpoint` |
 | `{{agent:name}}` | Expands to Task tool instructions for the named agent | (see below) |
 
 **Agent references:**
@@ -867,7 +1149,7 @@ The entire system is designed for customization - both task execution and review
 - Run `ralphex --init` to create local `.ralphex/` project config with commented-out defaults
 - Run `ralphex --reset` to interactively restore defaults, or delete all files manually
 - Run `ralphex --dump-defaults <dir>` to extract raw defaults for comparison
-- Use the `/ralphex-update` Claude Code skill to smart-merge updated defaults into customized files
+- Use `ralphex --dump-defaults=<dir>` to extract defaults for comparison with customized files
 - Alternatively, reference agents already installed in your Claude Code directly in prompt files (see example below)
 
 **Prompt files** (`~/.config/ralphex/prompts/`):
@@ -879,6 +1161,9 @@ The entire system is designed for customization - both task execution and review
 - `custom_eval.txt` - custom evaluation prompt (Claude evaluates custom tool output)
 - `review_second.txt` - final review, critical/major issues only (default: 2 agents - quality, implementation; customizable)
 - `make_plan.txt` - interactive plan creation prompt
+- `make_design.txt` - interactive design creation prompt (holds the epic template and the story rules)
+- `plan_review.txt` - plan review prompt (sent to the plan reviewer; findings as `CRITICAL|MAJOR|MINOR: <section> - <text>`)
+- `design_review.txt` - design review prompt (sent to the design reviewer; the same finding format; `{{PLAN_FILE}}` is the epic)
 - `finalize.txt` - optional finalize step prompt (disabled by default)
 
 **Comment lines and markdown headers:**
@@ -924,15 +1209,9 @@ Agents to launch:
 
 ## Platform Support
 
-Linux and macOS are the supported platforms. Windows works on a best-effort basis: it builds and runs, but no Windows binaries are released, so it has to be installed from source, and the maintainer has no Windows machine and does not test there.
+Linux, macOS, and Windows are supported. Releases include `amd64` and `arm64` binaries for all three platforms.
 
-Features missing on Windows:
-
-- the Ctrl+\ break (SIGQUIT) for pausing a task phase or terminating external review
-- file-lock-based active session detection, used by the web dashboard
-- cleanup of descendant processes on cancellation, since process group signals are unavailable
-
-Windows-only issues and pull requests can rarely be acted on, since the maintainer has no Windows machine to reproduce a report or verify a fix. A patch may still be merged when the cause is clear-cut, the change is small and self-contained, and it cannot affect Linux or macOS. Reports and patches that do not meet that bar are closed.
+On Windows, the Ctrl+\ break (SIGQUIT) is unavailable. File-lock-based active session detection and descendant process cleanup are supported.
 
 ## Configuration
 
@@ -950,6 +1229,9 @@ ralphex uses a configuration directory at `~/.config/ralphex/` (override with `-
 │   ├── custom_review.txt
 │   ├── custom_eval.txt
 │   ├── make_plan.txt
+│   ├── make_design.txt
+│   ├── plan_review.txt
+│   ├── design_review.txt
 │   └── finalize.txt
 └── agents/             # custom review agents (*.txt files)
 ```
@@ -991,16 +1273,17 @@ Provider-related CLI flags (`--claude-command`, `--claude-args`, `--external-rev
 |--------|-------------|---------|
 | `claude_command` | Claude CLI command | `claude` |
 | `claude_args` | Claude CLI arguments | `--dangerously-skip-permissions --output-format stream-json --verbose` |
-| `executor` | Executor for plan creation, task, review, and finalize phases. `""` (default) uses Claude Code; `codex` routes the full pipeline through the codex CLI and skips the external review phase. CLI flag `--codex` takes precedence | empty |
+| `executor` | Executor for plan and design creation, design review, task, review, and finalize phases. `""` (default) uses Claude Code; `codex` routes the full pipeline through the codex CLI and skips the external review phase. CLI flag `--codex` takes precedence | empty |
 | `pass_claude_md` | When `executor = codex`, pass project `CLAUDE.md` to codex as `AGENTS.md` via `-c project_doc_fallback_filenames=["CLAUDE.md"]`. CLI flag `--pass-claude-md` takes precedence | `false` |
 | `plan_model` | Model for plan creation as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Falls back to `task_model` if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex plan-creation model/effort instead (see *Model selection under `--codex`*) | empty |
+| `design_model` | Model for design creation and design review as `model[:effort]`. Falls back to `plan_model`, then `task_model`, if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex design model/effort. CLI flag `--design-model` takes precedence | empty |
 | `task_model` | Model for task execution as `model[:effort]` (e.g., `opus`, `opus:high`, `:medium`). Effort: `low`, `medium`, `high`, `xhigh`, `max`. Appended as `--model <m>` and/or `--effort <e>` to `claude_command`; custom wrappers may ignore or implement the flags. Under `--codex`, selects the codex task-phase model/effort instead (see *Model selection under `--codex`*) | empty |
 | `review_model` | Model for review phases as `model[:effort]`. Falls back to `task_model` if empty. Same syntax and wrapper behavior as `task_model`. Under `--codex`, selects the codex review-phase model/effort | empty |
 | `codex_enabled` | Enable codex review phase | `true` |
-| `codex_command` | Codex CLI command | `codex` |
+| `codex_command` | Codex CLI command; a wrapper must forward `exec <options> resume <id> -` to codex, because the codex executor (`--codex` or `executor = codex`) and the external codex review resume retried and restarted sessions (see Transient retry), and `--plan` and `--design` resume after each user reply | `codex` |
 | `codex_model` | Codex model ID. Set to an empty value (`codex_model =`) in user config to inherit from `~/.codex/config.toml` instead | `gpt-5.6-sol` |
 | `codex_reasoning_effort` | Reasoning effort level. Set to an empty value (`codex_reasoning_effort =`) in user config to inherit from `~/.codex/config.toml` instead | `high` |
-| `codex_timeout_ms` | Codex timeout in ms | `3600000` |
+| `codex_timeout_ms` | Deprecated, has no effect. ralphex no longer passes it to codex, because codex has no top-level `stream_idle_timeout_ms` key and codex 0.175.0 rejects it. Use `idle_timeout` and `session_timeout` | - |
 | `codex_sandbox` | Sandbox mode. External codex review defaults to `read-only`; first-class `executor = codex` uses `danger-full-access` (task/review/finalize need to write git metadata and commit) unless explicitly overridden | `read-only` (claude mode) / `danger-full-access` (codex mode) |
 | `external_review_tool` | External review tool (`codex`, `custom`, `none`) | `codex` |
 | `custom_review_script` | Path to custom review script (when `external_review_tool = custom`) | - |
@@ -1031,16 +1314,16 @@ Provider-related CLI flags (`--claude-command`, `--claude-args`, `--external-rev
 | `codex_limit_patterns` | Limit patterns for codex triggering wait+retry (comma-separated) | `Rate limit exceeded,rate limit reached,429 Too Many Requests,quota exceeded,insufficient_quota,You've hit your usage limit,Selected model is at capacity` |
 | `claude_retry_patterns` | Transient Claude/fya diagnostic or failed-run markers retried like executor timeouts (comma-separated) | `FYA_TRANSIENT_TIMEOUT,API Error: 529,API Error: 502,API Error: 503,API Error: 504` |
 | `wait_on_limit` | Wait duration before retrying on rate limit (e.g., `1h`, `30m`) | disabled |
-| `session_timeout` | Per-session timeout for task/review executor (e.g., `30m`, `1h`). Applies to Claude calls in default executor mode and every executor call under `executor = codex`; external codex/custom review in Claude mode is not affected | disabled |
+| `session_timeout` | Per-session timeout for task/review executor (e.g., `30m`, `1h`). Applies to Claude calls in default executor mode and every executor call under `executor = codex`; external codex/custom review in Claude mode is not affected. A timed-out session is resumed once in the task phase, the review loop and plan or design creation, then dropped (see Transient retry) | disabled |
 | `idle_timeout` | Kill executor session when no output for specified duration (e.g., `5m`). Resets on each output line. Applies to the claude executor in default mode and to every executor call under `--codex`; external codex review in default-claude mode is NOT affected (preserves master behavior). Custom review is also not affected | disabled |
 
 Colors use 24-bit RGB (true color), supported natively by all modern terminals (iTerm2, Kitty, Terminal.app, Windows Terminal, GNOME Terminal, Alacritty, Zed, VS Code, etc). Older terminals will degrade gracefully. Use `--no-color` to disable colors entirely.
 
 Patterns use case-insensitive substring matching, and multiple patterns are separated by commas with whitespace trimmed from each pattern. For Claude, successful assistant messages and successful result summaries are not pattern input: ralphex checks a bounded window of structured CLI diagnostics and non-JSON CLI lines. If the process exits non-zero or the stream fails (an idle timeout cancels the stream, so it counts), it also checks bounded recent surfaced output, which is what keeps limit detection working for wrapper scripts that report failures as ordinary text. A clean assistant response can therefore discuss or quote a configured phrase without being treated as a fresh CLI failure. Codex and custom executors keep their existing failed-exit checks. When an error pattern is detected, ralphex exits gracefully with an informative message suggesting how to check usage/status.
 
-**Transient retry:** Claude retry patterns (`claude_retry_patterns`) are checked before limit and error patterns. They cover wrapper-level stalls such as fya's `FYA_TRANSIENT_TIMEOUT` and transient server-side HTTP errors (`API Error: 529` Overloaded and the `502`/`503`/`504` gateway errors); matches are retried through the existing timeout-style phase path and do not use `wait_on_limit`, so they recover automatically without `--wait`. The task and review retry loops wait a short fixed backoff (5s) before re-running the failed iteration. `API Error: 500` is intentionally excluded — it can be a deterministic server failure and is caught by the enumerated `API Error: 500` error pattern instead.
+**Transient retry:** Claude retry patterns (`claude_retry_patterns`) are checked before limit and error patterns. They cover wrapper-level stalls such as fya's `FYA_TRANSIENT_TIMEOUT` and transient server-side HTTP errors (`API Error: 529` Overloaded and the `502`/`503`/`504` gateway errors); matches are retried through the existing timeout-style phase path and do not use `wait_on_limit`, so they recover automatically without `--wait`. The task and review retry loops wait a short fixed backoff (5s) before re-running the failed iteration. `API Error: 500` is intentionally excluded — it can be a deterministic server failure and is caught by the enumerated `API Error: 500` error pattern instead. Retries in the same process resume the session of the step instead of repeating its research: a rate-limit wait retry, a transient retry and a session timeout (resumed once, then a new session). This covers the task, review, plan and design creation, external review (the codex review and the evaluation of its findings) and finalize steps; the evaluation and finalize start a new session after a timeout. It works for the real `claude` CLI, for `agrouter` running `exec claude`, and for the codex executor (`--codex` or `executor = codex`) with every `codex_command` (a wrapper must forward `exec <options> resume <id> -` to codex; ralphex does not check this, and a wrapper that drops these arguments starts a new session that gets only the short resume prompt); other `claude_command` wrappers, including every `*-as-claude` wrapper, start fresh with the full prompt. While a step runs, ralphex saves its session id in a `session-<stem>.json` record beside the progress file; the progress log never holds the id. A restarted ralphex resumes the interrupted step when the record matches the phase and step, the executor and command, the plan, the branch, the review base and HEAD. Any difference starts a new session and logs the reason without a session id. Every task starts its own session; only the same interrupted task resumes, and ticking a checkbox does not change the plan for this check. Finalize resumes only while HEAD is unchanged. The custom review script has no session.
 
-**Rate limit retry:** Limit patterns (`claude_limit_patterns`, `codex_limit_patterns`) work similarly but support optional wait+retry behavior. When `--wait` is set (or `wait_on_limit` in config), a limit pattern match triggers a wait followed by automatic retry instead of exiting. Without `--wait`, limit patterns fall through to error pattern behavior. Limit patterns are checked before error patterns — if the same string matches both, the limit pattern takes priority when wait is enabled.
+**Rate limit retry:** Limit patterns (`claude_limit_patterns`, `codex_limit_patterns`) work similarly but support optional wait+retry behavior. When `--wait` is set (or `wait_on_limit` in config), a limit pattern match triggers a wait followed by automatic retry instead of exiting. Without `--wait`, limit patterns fall through to error pattern behavior. Limit patterns are checked before error patterns — if the same string matches both, the limit pattern takes priority when wait is enabled. After a `--wait`, the interrupted step (task, review, plan or design creation, external review evaluation or finalize) resumes its session when the executor supports it and HEAD did not move during the wait; otherwise a new session starts with the full prompt (see Transient retry).
 
 **Note for upgrades:** the codex defaults are tightened so review findings that *talk about* rate limiting in a codebase do not trip a false positive. Earlier defaults (`Rate limit,quota exceeded` or `Rate limit,quota exceeded,You've hit your usage limit`) substring-matched any text containing "rate limit", which fired on findings text when codex exited non-zero for an unrelated reason. Users who customized `codex_limit_patterns` or `codex_error_patterns` keep their values on update; comment the line out to inherit the new embedded default. The phrase `You've hit your usage limit` is retained because codex emits it on stderr when the ChatGPT plan quota is exhausted, and it never appears in findings text.
 
@@ -1117,7 +1400,7 @@ notify_webhook_urls = https://hooks.example.com/notify
 
 Supported channels: `telegram`, `email`, `slack`, `webhook`, `custom` (script). Misconfigured channels are detected at startup.
 
-See [notifications documentation](https://github.com/umputun/ralphex/blob/master/docs/notifications.md) for setup guides, message format examples, and custom script integration.
+See [notifications documentation](https://github.com/svtlv/ralphex/blob/windows/docs/notifications.md) for setup guides, message format examples, and custom script integration.
 
 **Prompt customization:**
 
@@ -1144,12 +1427,12 @@ The `claude_command` and `claude_args` config options let you replace Claude Cod
 
 Working examples are included:
 
-- [`scripts/codex-as-claude/codex-as-claude.sh`](https://github.com/umputun/ralphex/blob/master/scripts/codex-as-claude/codex-as-claude.sh) wraps codex to produce Claude-compatible events
-- [`scripts/copilot-as-claude/copilot-as-claude.sh`](https://github.com/umputun/ralphex/blob/master/scripts/copilot-as-claude/copilot-as-claude.sh) wraps GitHub Copilot CLI and translates its native JSONL stream into Claude-compatible events
-- [`scripts/gemini-as-claude/gemini-as-claude.sh`](https://github.com/umputun/ralphex/blob/master/scripts/gemini-as-claude/gemini-as-claude.sh) wraps Gemini CLI for the implementation slot
-- [`scripts/agy-as-claude/agy-as-claude.sh`](https://github.com/umputun/ralphex/blob/master/scripts/agy-as-claude/agy-as-claude.sh) wraps the Antigravity (`agy`) CLI — Google's successor to Gemini CLI — for the implementation slot
-- [`scripts/opencode/opencode-as-claude.sh`](https://github.com/umputun/ralphex/blob/master/scripts/opencode/opencode-as-claude.sh) wraps OpenCode CLI for the implementation slot, and `scripts/opencode/opencode-review.sh` is shipped alongside as a turn-key custom review script
-- [`scripts/pi-as-claude/pi-as-claude.sh`](https://github.com/umputun/ralphex/blob/master/scripts/pi-as-claude/pi-as-claude.sh) wraps the pi CLI, translating its `--mode json` JSONL events into Claude-compatible events
+- [`scripts/codex-as-claude/codex-as-claude.sh`](https://github.com/svtlv/ralphex/blob/windows/scripts/codex-as-claude/codex-as-claude.sh) wraps codex to produce Claude-compatible events
+- [`scripts/copilot-as-claude/copilot-as-claude.sh`](https://github.com/svtlv/ralphex/blob/windows/scripts/copilot-as-claude/copilot-as-claude.sh) wraps GitHub Copilot CLI and translates its native JSONL stream into Claude-compatible events
+- [`scripts/gemini-as-claude/gemini-as-claude.sh`](https://github.com/svtlv/ralphex/blob/windows/scripts/gemini-as-claude/gemini-as-claude.sh) wraps Gemini CLI for the implementation slot
+- [`scripts/agy-as-claude/agy-as-claude.sh`](https://github.com/svtlv/ralphex/blob/windows/scripts/agy-as-claude/agy-as-claude.sh) wraps the Antigravity (`agy`) CLI — Google's successor to Gemini CLI — for the implementation slot
+- [`scripts/opencode/opencode-as-claude.sh`](https://github.com/svtlv/ralphex/blob/windows/scripts/opencode/opencode-as-claude.sh) wraps OpenCode CLI for the implementation slot, and `scripts/opencode/opencode-review.sh` is shipped alongside as a turn-key custom review script
+- [`scripts/pi-as-claude/pi-as-claude.sh`](https://github.com/svtlv/ralphex/blob/windows/scripts/pi-as-claude/pi-as-claude.sh) wraps the pi CLI, translating its `--mode json` JSONL events into Claude-compatible events
 
 To use the included Copilot wrapper:
 
@@ -1161,6 +1444,7 @@ claude_command = /path/to/scripts/copilot-as-claude/copilot-as-claude.sh
 Authenticate with `copilot login` or set one of `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`. Set `COPILOT_MODEL` to choose the model.
 The wrapper runs Copilot in native autopilot mode with `--autopilot --no-ask-user --allow-all` so task and review phases can continue across multiple model turns without manual intervention.
 For ralphex plan creation, it switches to `--autopilot --allow-all` so clarification can surface through `<<<RALPHEX:QUESTION>>>` signals instead of being suppressed by the unattended question path.
+The wrapper does not detect a design prompt, so do not use it for `--design`.
 
 To use the included codex wrapper:
 
@@ -1188,7 +1472,7 @@ Provider-specific environment variables:
 - `PI_VERBOSE` - set to `1` to include tool execution events in the stream (default: `0`, only assistant text is shown)
 - `PI_EXTRA_ARGS` - extra flags appended verbatim to the pi invocation (word-split on whitespace); e.g. `--nolo-mode full` to auto-approve tools in non-interactive runs
 
-See [custom providers documentation](https://github.com/umputun/ralphex/blob/master/docs/custom-providers.md) for a detailed guide on writing wrappers for other providers.
+See [custom providers documentation](https://github.com/svtlv/ralphex/blob/windows/docs/custom-providers.md) for a detailed guide on writing wrappers for other providers.
 
 ### Swapping Implementation and Review Roles
 
@@ -1203,7 +1487,7 @@ custom_review_script = /path/to/scripts/opencode/opencode-review.sh
 
 The `claude_command` slot is documented above. The `custom_review_script` slot, including the script interface and expected output format, is documented in [Custom External Review](#custom-external-review).
 
-The repository ships a working custom review script at [`scripts/opencode/opencode-review.sh`](https://github.com/umputun/ralphex/blob/master/scripts/opencode/opencode-review.sh) that uses OpenCode CLI to produce review findings. Use it directly, or read it as a template when writing your own (for example, a `claude-as-review.sh` that calls Claude in the review slot).
+The repository ships a working custom review script at [`scripts/opencode/opencode-review.sh`](https://github.com/svtlv/ralphex/blob/windows/scripts/opencode/opencode-review.sh) that uses OpenCode CLI to produce review findings. Use it directly, or read it as a template when writing your own (for example, a `claude-as-review.sh` that calls Claude in the review slot).
 
 The wrappers under `scripts/codex-as-claude/`, `scripts/copilot-as-claude/`, `scripts/gemini-as-claude/`, `scripts/agy-as-claude/`, `scripts/opencode/`, and `scripts/pi-as-claude/` ship in the source tree but are not bundled with the binary. Vendor the one you need into your project (`.ralphex/scripts/`) or reference it from a checkout.
 
@@ -1220,9 +1504,9 @@ ralphex can work with Mercurial repositories through the `vcs_command` config op
 vcs_command = ~/.config/ralphex/scripts/hg2git.sh
 ```
 
-A reference translation script is included at [`scripts/hg2git/hg2git.sh`](https://github.com/umputun/ralphex/blob/master/scripts/hg2git/hg2git.sh). It maps the ~15 git subcommands ralphex uses internally to Mercurial equivalents, with phase-based commit logic (amend on draft, commit on public). Requires bash 4.0+ (for associative arrays used in diff stats parsing).
+A reference translation script is included at [`scripts/hg2git/hg2git.sh`](https://github.com/svtlv/ralphex/blob/windows/scripts/hg2git/hg2git.sh). It maps the ~15 git subcommands ralphex uses internally to Mercurial equivalents, with phase-based commit logic (amend on draft, commit on public). Requires bash 4.0+ (for associative arrays used in diff stats parsing).
 
-You will also need to customise prompt files to replace git commands that Claude executes as bash commands during reviews. See [Mercurial support documentation](https://github.com/umputun/ralphex/blob/master/docs/hg-support.md) for full setup instructions, prompt replacement examples, `.hgignore` setup, and known limitations.
+You will also need to customise prompt files to replace git commands that Claude executes as bash commands during reviews. See [Mercurial support documentation](https://github.com/svtlv/ralphex/blob/windows/docs/hg-support.md) for full setup instructions, prompt replacement examples, `.hgignore` setup, and known limitations.
 
 <details markdown>
 <summary><b>FAQ</b></summary>
@@ -1261,7 +1545,7 @@ For full mode, start on master - ralphex creates a branch automatically from the
 
 **How do I restore default agents after customizing?**
 
-Run `ralphex --reset` to interactively reset global config. Select which components to reset (config, prompts, agents). Alternatively, delete all `.txt` files from `~/.config/ralphex/agents/` manually. To smart-merge updated defaults into customized files (preserving your changes), use the `/ralphex-update` Claude Code skill or `ralphex --dump-defaults <dir>` to extract defaults for manual comparison.
+Run `ralphex --reset` to interactively reset global config. Select which components to reset (config, prompts, agents). Alternatively, delete all `.txt` files from `~/.config/ralphex/agents/` manually. To smart-merge updated defaults into customized files (preserving your changes), use `ralphex --dump-defaults=<dir>` to extract defaults for manual comparison.
 
 **How do I disable a default agent?**
 
@@ -1277,7 +1561,7 @@ Ralphex commits after each completed task. If execution fails, completed tasks a
 
 **What if ralphex is interrupted mid-execution?**
 
-Completed tasks are already committed to the feature branch. To resume, re-run `ralphex docs/plans/<plan>.md`. Ralphex detects completed tasks via `[x]` checkboxes in the plan and continues from the first incomplete task. For review sessions, simply restart. Reviews re-run from iteration 1, but fixes from previous iterations remain in the codebase. Before reusing a completed progress log, ralphex archives it under `.ralphex/progress/history/<stem>/`; the current log plus its nine newest completed archives are retained. Failed or interrupted runs keep appending to the canonical log with a restart separator.
+Completed tasks are already committed to the feature branch. To resume, re-run `ralphex docs/plans/<plan>.md`. Ralphex detects completed tasks via `[x]` checkboxes in the plan and continues from the first incomplete task. A restart of the same plan, mode, branch and executor skips the phases that the previous run finished (task, first review, review loop, external review, post-external review, finalize) and logs `skipping <phase>: finished in the previous run` for each one. A changed plan, branch, base ref, external tool or a rewritten HEAD runs the phases again. ralphex keeps the finished phases in `phases-<stem>.json` beside the progress file. The first unfinished phase resumes its interrupted session when the session record (`session-<stem>.json`) matches the plan, branch, review base and HEAD; otherwise it starts a new session, and fixes from previous iterations remain in the codebase. A plan whose tasks are all ticked starts no task session. Before reusing a completed progress log, ralphex archives it under `.ralphex/progress/history/<stem>/`; the current log plus its nine newest completed archives are retained. Failed or interrupted runs keep appending to the canonical log with a restart separator.
 
 **Can I adjust the plan or change direction while ralphex is running?**
 
@@ -1289,13 +1573,13 @@ Yes, two approaches depending on the situation:
 
 **What's the difference between progress file and plan file?**
 
-Progress file (`.ralphex/progress/progress-*.txt`) is a real-time execution log—tail it to monitor. Plan file tracks task state (`[ ]` vs `[x]`). To resume, re-run ralphex on the plan file; it finds incomplete tasks automatically.
+Progress file (`.ralphex/progress/progress-*.txt`) is a real-time execution log—tail it to monitor. The plan file holds the task state (`[ ]` vs `[x]`). Small files beside the progress file hold the rest of the restart state: `session-<stem>.json` holds the id of the running session, `phases-<stem>.json` holds the finished phases and, for `--plan` and `--design`, `plan-state-<stem>.json` holds the open question, the open draft or the written plan or epic. ralphex deletes them when it archives a completed log. To resume, re-run ralphex on the plan file; it finds incomplete tasks automatically.
 
 **Do I need to commit changes before running ralphex?**
 
 It depends on the mode. If the plan file is the only uncommitted change, ralphex auto-commits it after creating the feature branch and continues execution.
 
-In the default in-place branch mode, other uncommitted files stop the run with a helpful error and options: stash temporarily (`git stash`), commit first (`git commit -am "wip"`), or use review-only mode (`ralphex --review`). The feature branch is created in that same working tree, so unrelated changes would be mixed into the plan's work.
+In the default in-place branch mode, other uncommitted files (except the epic of a `--story` run) stop the run with a helpful error and options: stash temporarily (`git stash`), commit first (`git commit -am "wip"`), or use review-only mode (`ralphex --review`). The feature branch is created in that same working tree, so unrelated changes would be mixed into the plan's work.
 
 With `--worktree`, they do not stop the run — ralphex lists them in a warning and leaves them alone. The catch is the other way round: the worktree is built from committed content, so those edits are not in it. Commit anything the plan depends on before starting. See [Worktree Isolation](#worktree-isolation).
 
@@ -1354,6 +1638,7 @@ claude_command = /path/to/scripts/copilot-as-claude/copilot-as-claude.sh
 For Copilot, authenticate with `copilot login` or one of `COPILOT_GITHUB_TOKEN`, `GH_TOKEN`, or `GITHUB_TOKEN`, and set `COPILOT_MODEL` if you want to override the default model.
 The included Copilot wrapper runs Copilot in native autopilot mode with `--autopilot --no-ask-user --allow-all` for unattended task and review execution.
 For ralphex plan creation, it switches to `--autopilot --allow-all` so clarification can surface through `<<<RALPHEX:QUESTION>>>` signals instead of being suppressed by the unattended question path.
+The wrapper does not detect a design prompt, so do not use it for `--design`.
 
 Codex works the same way through its wrapper:
 
@@ -1361,7 +1646,7 @@ Codex works the same way through its wrapper:
 claude_command = /path/to/scripts/codex-as-claude/codex-as-claude.sh
 ```
 
-Set `CODEX_MODEL` env var to choose the model. See [Using Alternative Providers](#using-alternative-providers-for-claude-phases) and [custom providers documentation](https://github.com/umputun/ralphex/blob/master/docs/custom-providers.md) for the included Copilot example and for writing wrappers for other tools.
+Set `CODEX_MODEL` env var to choose the model. See [Using Alternative Providers](#using-alternative-providers-for-claude-phases) and [custom providers documentation](https://github.com/svtlv/ralphex/blob/windows/docs/custom-providers.md) for the included Copilot example and for writing wrappers for other tools.
 
 **How do I use multiple Claude accounts?**
 
@@ -1415,60 +1700,6 @@ Multi-session features:
 - **Session sidebar** - lists all discovered sessions, click to switch (keyboard: `S` to toggle)
 - **Active detection** - pulsing indicator for running sessions via file locking
 - **Auto-discovery** - new sessions appear automatically as they start
-
-## Claude Code Integration (Optional)
-
-ralphex works standalone from the terminal. Optionally, you can add slash commands to Claude Code for a more integrated experience.
-
-### Available Commands
-
-| Command | Description |
-|---------|-------------|
-| `/ralphex` | Launch and monitor ralphex execution with interactive mode/plan selection |
-| `/ralphex-plan` | Create structured implementation plans with guided context gathering |
-| `/ralphex-adopt` | Convert plans from various source formats (OpenSpec, spec-kit, GitHub/GitLab issues, generic task-lists, free-form markdown) into ralphex-format plans |
-| `/ralphex-update` | Smart-merge updated embedded defaults into customized prompts/agents |
-
-### Installation
-
-The ralphex CLI is the primary interface. Claude Code skills (`/ralphex`, `/ralphex-plan`, `/ralphex-adopt`, and `/ralphex-update`) are optional convenience commands.
-
-**Via Plugin Marketplace (Recommended)**
-
-```bash
-# Add ralphex marketplace
-/plugin marketplace add umputun/ralphex
-
-# Install the plugin
-/plugin install ralphex@ralphex
-```
-
-Benefits: Auto-updates when marketplace refreshes (at Claude Code startup).
-
-**Manual Installation (Alternative)**
-
-The slash command definitions are hosted at:
-- [`/ralphex`](https://ralphex.com/assets/claude/ralphex.md)
-- [`/ralphex-plan`](https://ralphex.com/assets/claude/ralphex-plan.md)
-- [`/ralphex-adopt`](https://ralphex.com/assets/claude/ralphex-adopt.md)
-- [`/ralphex-update`](https://ralphex.com/assets/claude/ralphex-update.md)
-
-To install, ask Claude Code to "install ralphex slash commands" or manually copy the files to `~/.claude/commands/`.
-
-### Usage
-
-Once installed:
-
-```
-# in Claude Code conversation
-/ralphex-plan add user authentication    # creates plan interactively
-/ralphex docs/plans/auth.md              # launches execution
-"check ralphex"                          # gets status update
-```
-
-The `/ralphex` command runs ralphex in the background and provides status updates on request. The `/ralphex-plan` command guides you through creating well-structured plans with context discovery and approach selection.
-
-> **Note:** ralphex automatically strips Claude Code's per-session env vars (`CLAUDECODE`, `CLAUDE_CODE_SESSION_ID`, `CLAUDE_CODE_MESSAGING_SOCKET` and the rest of the set) from the Claude and Codex child processes, allowing it to run from inside Claude Code. Marker names are matched exactly, so configuration variables such as `CLAUDE_CODE_USE_BEDROCK` are preserved. However, running from a standalone terminal is still recommended for the best experience. If the nested session error is somehow encountered, ralphex detects it via error pattern matching and exits gracefully.
 
 ## For LLMs
 

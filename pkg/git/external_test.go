@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -23,6 +24,10 @@ func setupExternalTestRepo(t *testing.T) string {
 	runGit(t, dir, "config", "user.email", "test@test.com")
 	runGit(t, dir, "config", "user.name", "test")
 	runGit(t, dir, "config", "commit.gpgsign", "false")
+	// pin line endings so a developer's global core.autocrlf cannot rewrite fixture content
+	runGit(t, dir, "config", "core.autocrlf", "false")
+	// pin ambiguous-ref warnings so a developer's global core.warnAmbiguousRefs cannot hide them
+	runGit(t, dir, "config", "core.warnAmbiguousRefs", "true")
 
 	// create a file and commit
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Test\n"), 0o600))
@@ -81,6 +86,43 @@ func TestExternalBackend_Root(t *testing.T) {
 	eb, err := newExternalBackend(dir, "git")
 	require.NoError(t, err)
 	assert.NotEmpty(t, eb.root())
+}
+
+func TestExternalBackend_statusPorcelainZ(t *testing.T) {
+	t.Run("clean repo returns empty output", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		out, err := eb.statusPorcelainZ()
+		require.NoError(t, err)
+		assert.Empty(t, out)
+	})
+
+	t.Run("lists individual files in untracked directory with exact paths", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		require.NoError(t, os.MkdirAll(filepath.Join(dir, "newdir"), 0o750))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "newdir", "a b.txt"), []byte("x"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "newdir", "c.txt"), []byte("y"), 0o600))
+
+		out, err := eb.statusPorcelainZ()
+		require.NoError(t, err)
+		assert.ElementsMatch(t, []string{"?? newdir/a b.txt", "?? newdir/c.txt"}, strings.Split(strings.TrimRight(out, "\x00"), "\x00"))
+	})
+
+	t.Run("service exposes the same output", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		svc, err := NewService(dir, noopServiceLogger())
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "f.txt"), []byte("x"), 0o600))
+
+		out, err := svc.StatusPorcelain()
+		require.NoError(t, err)
+		assert.Contains(t, out, "?? f.txt")
+	})
 }
 
 func TestExternalBackend_headHash(t *testing.T) {
@@ -180,6 +222,18 @@ func TestExternalBackend_CurrentBranch(t *testing.T) {
 		branch, err := eb.currentBranch()
 		require.NoError(t, err)
 		assert.Equal(t, "feature-test", branch)
+	})
+
+	t.Run("keeps a trailing non-breaking space of the branch name", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		name := "topic\u00a0"
+		runGit(t, dir, "checkout", "-b", name)
+		branch, err := eb.currentBranch()
+		require.NoError(t, err)
+		assert.Equal(t, name, branch, "a name that differs only by a trailing space must stay different")
 	})
 
 	t.Run("returns empty string for detached HEAD", func(t *testing.T) {
@@ -612,6 +666,23 @@ func TestExternalBackend_HasChangesOtherThan(t *testing.T) {
 		assert.Empty(t, dirty, "plan file with a non-ASCII name should be excluded")
 	})
 
+	t.Run("excludes every given file", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		for _, name := range []string{"plan.md", "epic.md", "other.md"} {
+			require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600))
+		}
+
+		dirty, err := eb.hasChangesOtherThan("plan.md", filepath.Join(dir, "EPIC.md"))
+		require.NoError(t, err)
+		assert.Equal(t, []string{"other.md"}, dirty)
+
+		_, err = eb.hasChangesOtherThan("plan.md", "../outside.md")
+		require.Error(t, err)
+	})
+
 	t.Run("reports non-ASCII file other than the plan", func(t *testing.T) {
 		dir := setupExternalTestRepo(t)
 		eb, err := newExternalBackend(dir, "git")
@@ -769,6 +840,8 @@ func TestExternalBackend_CreateInitialCommit(t *testing.T) {
 		runGit(t, dir, "config", "user.email", "test@test.com")
 		runGit(t, dir, "config", "user.name", "test")
 		runGit(t, dir, "config", "commit.gpgsign", "false")
+		// pin line endings so a developer's global core.autocrlf cannot rewrite fixture content
+		runGit(t, dir, "config", "core.autocrlf", "false")
 
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Test\n"), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "main.go"), []byte("package main\n"), 0o600))
@@ -790,6 +863,8 @@ func TestExternalBackend_CreateInitialCommit(t *testing.T) {
 		runGit(t, dir, "config", "user.email", "test@test.com")
 		runGit(t, dir, "config", "user.name", "test")
 		runGit(t, dir, "config", "commit.gpgsign", "false")
+		// pin line endings so a developer's global core.autocrlf cannot rewrite fixture content
+		runGit(t, dir, "config", "core.autocrlf", "false")
 
 		eb, err := newExternalBackend(dir, "git")
 		require.NoError(t, err)
@@ -805,6 +880,8 @@ func TestExternalBackend_CreateInitialCommit(t *testing.T) {
 		runGit(t, dir, "config", "user.email", "test@test.com")
 		runGit(t, dir, "config", "user.name", "test")
 		runGit(t, dir, "config", "commit.gpgsign", "false")
+		// pin line endings so a developer's global core.autocrlf cannot rewrite fixture content
+		runGit(t, dir, "config", "core.autocrlf", "false")
 
 		require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.log\n"), 0o600))
 		require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Test\n"), 0o600))
@@ -822,6 +899,289 @@ func TestExternalBackend_CreateInitialCommit(t *testing.T) {
 		assert.Contains(t, out, ".gitignore")
 		assert.NotContains(t, out, "debug.log")
 	})
+}
+
+func TestExternalBackend_mergeBase(t *testing.T) {
+	t.Run("returns the commit where the branch left the base", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+		forkPoint, err := eb.headHash()
+		require.NoError(t, err)
+
+		require.NoError(t, eb.createBranch("feature"))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x\n"), 0o600))
+		require.NoError(t, eb.add("new.txt"))
+		require.NoError(t, eb.commit("add new file"))
+
+		base, err := eb.mergeBase("master")
+		require.NoError(t, err)
+		assert.Equal(t, forkPoint, base)
+	})
+
+	t.Run("follows a base branch that moved into the feature history", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+		require.NoError(t, eb.createBranch("feature"))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x\n"), 0o600))
+		require.NoError(t, eb.add("new.txt"))
+		require.NoError(t, eb.commit("add new file"))
+		head, err := eb.headHash()
+		require.NoError(t, err)
+
+		// the base branch now holds the feature commit, so the review range is empty
+		out, err := eb.run("branch", "-f", "master", head)
+		require.NoError(t, err, out)
+		base, err := eb.mergeBase("master")
+		require.NoError(t, err)
+		assert.Equal(t, head, base)
+	})
+
+	t.Run("fails for a ref that does not resolve", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		_, err = eb.mergeBase("nonexistent")
+		require.Error(t, err)
+	})
+
+	t.Run("rejects an empty ref and an option-like ref", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		_, err = eb.mergeBase("")
+		require.Error(t, err)
+		_, err = eb.mergeBase("--all")
+		require.Error(t, err)
+	})
+
+	t.Run("resolves a tag like git diff does, not the remote tracking branch of the same name", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+		tagged, err := eb.headHash()
+		require.NoError(t, err)
+
+		require.NoError(t, eb.createBranch("feature"))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x\n"), 0o600))
+		require.NoError(t, eb.add("new.txt"))
+		require.NoError(t, eb.commit("add new file"))
+		head, err := eb.headHash()
+		require.NoError(t, err)
+
+		// "release" is a tag at the fork point and also a remote tracking branch at HEAD
+		out, err := eb.run("tag", "release", tagged)
+		require.NoError(t, err, out)
+		out, err = eb.run("update-ref", "refs/remotes/origin/release", head)
+		require.NoError(t, err, out)
+
+		base, err := eb.mergeBase("release")
+		require.NoError(t, err)
+		assert.Equal(t, tagged, base)
+	})
+}
+
+func TestExternalBackend_mergeBase_ignoresStderrWarning(t *testing.T) {
+	dir := setupExternalTestRepo(t)
+	eb, err := newExternalBackend(dir, "git")
+	require.NoError(t, err)
+	tagged, err := eb.headHash()
+	require.NoError(t, err)
+
+	require.NoError(t, eb.createBranch("feature"))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "new.txt"), []byte("x\n"), 0o600))
+	require.NoError(t, eb.add("new.txt"))
+	require.NoError(t, eb.commit("add new file"))
+	head, err := eb.headHash()
+	require.NoError(t, err)
+
+	// "release" is both a tag and a branch, so git warns about an ambiguous refname on stderr
+	out, err := eb.run("tag", "release", tagged)
+	require.NoError(t, err, out)
+	out, err = eb.run("branch", "release", head)
+	require.NoError(t, err, out)
+
+	warned, err := eb.run("merge-base", "release", "HEAD")
+	require.NoError(t, err)
+	require.NotEqual(t, tagged, warned, "test setup: combined output should include the warning")
+
+	base, err := eb.mergeBase("release")
+	require.NoError(t, err)
+	assert.Equal(t, tagged, base)
+
+	// deleting the branch removes the warning and must not change the value
+	out, err = eb.run("branch", "-D", "release")
+	require.NoError(t, err, out)
+	again, err := eb.mergeBase("release")
+	require.NoError(t, err)
+	assert.Equal(t, base, again)
+}
+
+func TestExternalBackend_headHash_ignoresStderrWarning(t *testing.T) {
+	dir := setupExternalTestRepo(t)
+	eb, err := newExternalBackend(dir, "git")
+	require.NoError(t, err)
+
+	want := strings.TrimSpace(runGit(t, dir, "rev-parse", "--verify", "refs/heads/master"))
+
+	// a tag named HEAD makes `git rev-parse HEAD` warn about an ambiguous refname on stderr
+	runGit(t, dir, "update-ref", "refs/tags/HEAD", want) // `git tag` refuses the name HEAD
+	warned, err := eb.run("rev-parse", "HEAD")
+	require.NoError(t, err)
+	require.NotEqual(t, want, warned, "test setup: combined output should include the warning")
+
+	withTag, err := eb.headHash()
+	require.NoError(t, err)
+	assert.Equal(t, want, withTag)
+
+	// deleting the tag removes the warning and must not change the value
+	runGit(t, dir, "update-ref", "-d", "refs/tags/HEAD")
+	withoutTag, err := eb.headHash()
+	require.NoError(t, err)
+	assert.Equal(t, want, withoutTag)
+}
+
+func TestExternalBackend_currentBranch_ignoresSameNameTag(t *testing.T) {
+	dir := setupExternalTestRepo(t)
+	eb, err := newExternalBackend(dir, "git")
+	require.NoError(t, err)
+
+	runGit(t, dir, "checkout", "-b", "topic")
+	before, err := eb.currentBranch()
+	require.NoError(t, err)
+	assert.Equal(t, "topic", before)
+
+	// a tag with the branch name makes `symbolic-ref --short` print heads/topic
+	runGit(t, dir, "tag", "topic")
+	withTag, err := eb.currentBranch()
+	require.NoError(t, err)
+	assert.Equal(t, "topic", withTag, "a tag with the same name must not change the branch name")
+
+	runGit(t, dir, "tag", "-d", "topic")
+	after, err := eb.currentBranch()
+	require.NoError(t, err)
+	assert.Equal(t, "topic", after)
+}
+
+func TestExternalBackend_currentBranch_oldWrapper(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper")
+	}
+	// emulates an hg2git.sh copy from before the full form: only `symbolic-ref --short HEAD` works
+	wrapper := filepath.Join(t.TempDir(), "old-wrapper.sh")
+	script := `#!/bin/sh
+if [ "$1" = "symbolic-ref" ] && [ "$2" = "HEAD" ]; then
+  echo "hg2git: symbolic-ref: unsupported arguments: HEAD" >&2
+  exit 128
+fi
+exec git "$@"
+`
+	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o600))
+	require.NoError(t, os.Chmod(wrapper, 0o700)) //nolint:gosec // test script must be executable
+
+	dir := setupExternalTestRepo(t)
+	runGit(t, dir, "checkout", "-b", "topic")
+	eb, err := newExternalBackend(dir, wrapper)
+	require.NoError(t, err)
+
+	branch, err := eb.currentBranch()
+	require.NoError(t, err)
+	assert.Equal(t, "topic", branch)
+
+	runGit(t, dir, "checkout", "--detach")
+	branch, err = eb.currentBranch()
+	require.NoError(t, err)
+	assert.Empty(t, branch, "detached HEAD still reads as no branch")
+}
+
+func TestExternalBackend_currentBranch_wrapperRejectsFullFormSilently(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper")
+	}
+	// a wrapper may reject the full form with exit 1 and no output; the short form still works
+	wrapper := filepath.Join(t.TempDir(), "silent-wrapper.sh")
+	script := `#!/bin/sh
+if [ "$1" = "symbolic-ref" ] && [ "$2" = "HEAD" ]; then
+  exit 1
+fi
+exec git "$@"
+`
+	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o600))
+	require.NoError(t, os.Chmod(wrapper, 0o700)) //nolint:gosec // test script must be executable
+
+	dir := setupExternalTestRepo(t)
+	runGit(t, dir, "checkout", "-b", "topic")
+	eb, err := newExternalBackend(dir, wrapper)
+	require.NoError(t, err)
+
+	branch, err := eb.currentBranch()
+	require.NoError(t, err)
+	assert.Equal(t, "topic", branch)
+
+	runGit(t, dir, "checkout", "--detach")
+	branch, err = eb.currentBranch()
+	require.NoError(t, err)
+	assert.Empty(t, branch, "detached HEAD still reads as no branch")
+}
+
+func TestExternalBackend_currentBranch_bothFormsFailKeepsFirstError(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper")
+	}
+	wrapper := filepath.Join(t.TempDir(), "failing-wrapper.sh")
+	script := `#!/bin/sh
+if [ "$1" = "symbolic-ref" ] && [ "$2" = "HEAD" ]; then
+  echo "first form failed" >&2
+  exit 128
+fi
+if [ "$1" = "symbolic-ref" ] && [ "$2" = "--short" ]; then
+  echo "second form failed" >&2
+  exit 128
+fi
+exec git "$@"
+`
+	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o600))
+	require.NoError(t, os.Chmod(wrapper, 0o700)) //nolint:gosec // test script must be executable
+
+	eb, err := newExternalBackend(setupExternalTestRepo(t), wrapper)
+	require.NoError(t, err)
+
+	_, err = eb.currentBranch()
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "first form failed")
+	assert.NotContains(t, err.Error(), "second form failed")
+}
+
+func TestExternalBackend_currentBranch_oldWrapperKeepsPrefixedName(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("shell wrapper")
+	}
+	// an old hg2git.sh copy prints the bare bookmark name; a bookmark called `refs/heads/bk` is a valid
+	// hg name, so the short-form result must not lose its prefix
+	wrapper := filepath.Join(t.TempDir(), "old-wrapper.sh")
+	script := `#!/bin/sh
+if [ "$1" = "symbolic-ref" ] && [ "$2" = "HEAD" ]; then
+  echo "hg2git: symbolic-ref: unsupported arguments: HEAD" >&2
+  exit 128
+fi
+if [ "$1" = "symbolic-ref" ] && [ "$2" = "--short" ]; then
+  echo "refs/heads/bk"
+  exit 0
+fi
+exec git "$@"
+`
+	require.NoError(t, os.WriteFile(wrapper, []byte(script), 0o600))
+	require.NoError(t, os.Chmod(wrapper, 0o700)) //nolint:gosec // test script must be executable
+
+	eb, err := newExternalBackend(setupExternalTestRepo(t), wrapper)
+	require.NoError(t, err)
+
+	branch, err := eb.currentBranch()
+	require.NoError(t, err)
+	assert.Equal(t, "refs/heads/bk", branch)
 }
 
 func TestExternalBackend_diffStats(t *testing.T) {
@@ -909,7 +1269,7 @@ func TestExternalBackend_toRelative(t *testing.T) {
 	t.Run("returns repo-relative path unchanged", func(t *testing.T) {
 		rel, err := eb.toRelative("docs/plans/test.md")
 		require.NoError(t, err)
-		assert.Equal(t, "docs/plans/test.md", rel)
+		assert.Equal(t, "docs/plans/test.md", rel, "an already-relative slash path passes through untouched")
 	})
 
 	t.Run("converts os-specific separators to forward slashes", func(t *testing.T) {
