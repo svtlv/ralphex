@@ -86,8 +86,9 @@ codex_model =
 # keep empty so ralphex emits no -c effort override; agrouter selects the effort.
 codex_reasoning_effort =
 
-# codex_timeout_ms: timeout for codex execution in milliseconds
-# default: 3600000 (1 hour)
+# codex_timeout_ms: deprecated, has no effect. ralphex no longer passes it to codex,
+# because codex has no top-level stream_idle_timeout_ms key and codex 0.175.0 rejects it.
+# use idle_timeout and session_timeout instead.
 # codex_timeout_ms = 3600000
 
 # codex_sandbox: sandbox mode for codex execution

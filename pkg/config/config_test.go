@@ -225,7 +225,7 @@ func TestLoad_PartialConfig(t *testing.T) {
 	assert.Equal(t, "read-only", cfg.CodexSandbox)
 	assert.False(t, cfg.CodexSandboxSet)
 	assert.Equal(t, 2000, cfg.IterationDelayMs)
-	assert.Equal(t, 3600000, cfg.CodexTimeoutMs)
+	assert.Equal(t, 0, cfg.CodexTimeoutMs, "codex_timeout_ms is deprecated and not set by the embedded config")
 	assert.True(t, cfg.CodexEnabled)
 	assert.Equal(t, 1, cfg.TaskRetryCount)
 }
@@ -253,7 +253,7 @@ func TestLoad_EmptyConfig(t *testing.T) {
 	assert.False(t, cfg.CodexSandboxSet)
 	assert.Equal(t, "docs/plans", cfg.PlansDir)
 	assert.Equal(t, 2000, cfg.IterationDelayMs)
-	assert.Equal(t, 3600000, cfg.CodexTimeoutMs)
+	assert.Equal(t, 0, cfg.CodexTimeoutMs, "codex_timeout_ms is deprecated and not set by the embedded config")
 	assert.True(t, cfg.CodexEnabled)
 	assert.Equal(t, 1, cfg.TaskRetryCount)
 }

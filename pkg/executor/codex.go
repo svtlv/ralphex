@@ -101,9 +101,7 @@ type CodexExecutor struct {
 	Command         string            // command to execute, defaults to "codex"
 	Model           string            // model override; empty means inherit from ~/.codex/config.toml (no -c model= flag emitted)
 	ReasoningEffort string            // reasoning effort override; empty means inherit from ~/.codex/config.toml
-	TimeoutMs       int               // stream idle timeout in ms, defaults to 3600000
 	Sandbox         string            // sandbox mode, defaults to "read-only"
-	ProjectDoc      string            // path to project documentation file
 	OutputHandler   func(text string) // called for each filtered output line in real-time
 	Debug           bool              // enable debug output
 	ErrorPatterns   []string          // patterns to detect in output (e.g., rate limit messages)
@@ -195,7 +193,7 @@ func (e *CodexExecutor) NewSessionID() string { return "" }
 
 // buildArgs assembles the codex argv for one run. a resume run ends with `resume <id> -`, so
 // the prompt is still read from stdin; every other flag stays the same as a fresh run.
-func (e *CodexExecutor) buildArgs(timeoutMs int, resumeID string) []string {
+func (e *CodexExecutor) buildArgs(resumeID string) []string {
 	sandbox := e.Sandbox
 	if sandbox == "" {
 		sandbox = "read-only"
@@ -226,11 +224,10 @@ func (e *CodexExecutor) buildArgs(timeoutMs int, resumeID string) []string {
 	if e.ReasoningEffort != "" {
 		args = append(args, "-c", "model_reasoning_effort="+e.ReasoningEffort)
 	}
-	args = append(args, "-c", fmt.Sprintf("stream_idle_timeout_ms=%d", timeoutMs))
-
-	if e.ProjectDoc != "" {
-		args = append(args, "-c", fmt.Sprintf("project_doc=%q", e.ProjectDoc))
-	}
+	// no stream_idle_timeout_ms or project_doc override: codex has no such top-level keys.
+	// older codex ignored an unknown -c key, codex 0.175.0 rejects it and fails the run.
+	// stream_idle_timeout_ms exists only inside a [model_providers.<id>] block, and the
+	// built-in openai provider cannot be changed there.
 	if resumeID != "" {
 		args = append(args, "resume", resumeID, "-")
 	}
@@ -245,16 +242,11 @@ func (e *CodexExecutor) runCodex(ctx context.Context, prompt string, spec Sessio
 		cmd = "codex"
 	}
 
-	timeoutMs := e.TimeoutMs
-	if timeoutMs <= 0 {
-		timeoutMs = 3600000
-	}
-
 	resumeID := ""
 	if spec.Resume {
 		resumeID = spec.ID
 	}
-	args := e.buildArgs(timeoutMs, resumeID)
+	args := e.buildArgs(resumeID)
 
 	// codex appends a resumed run to the existing rollout file, so record its size now and let
 	// the tailer start there; otherwise the old records would replay into the output.
