@@ -283,7 +283,7 @@ ralphex provides Docker images for isolated execution:
 | Image | Contents |
 |-------|----------|
 | `ghcr.io/svtlv/ralphex:latest` | Base: Claude Code, Codex, fya, Node.js, Python, git, docker-cli, make, gcc, bash, fzf, ripgrep |
-| `ghcr.io/svtlv/ralphex-go:latest` | Go development: base + Go 1.26, golangci-lint, moq, goimports |
+| `ghcr.io/svtlv/ralphex-go:latest` | Go development: base + Go 1.27, golangci-lint, moq, goimports |
 
 **Using Docker wrapper** (requires Python 3.9+):
 ```bash
