@@ -447,6 +447,37 @@ Started: 2026-01-22 10:30:00
 		assert.Equal(t, "codex · design gpt-5.5:xhigh · task gpt-5.5:high · review gpt-5.5:low", sessions[0].RunParams)
 	})
 
+	// sessions under .ralphex/progress were labeled with the progress dir, not the repository
+	t.Run("derives the project from the progress directory layout", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		repo := filepath.Join(tmpDir, "myrepo")
+		progressDir := filepath.Join(repo, ".ralphex", "progress")
+		require.NoError(t, os.MkdirAll(progressDir, 0o750))
+		progressPath := filepath.Join(progressDir, "progress-test-plan.txt")
+		progressContent := "# Ralphex Progress Log\nPlan: docs/plans/test-plan.md\nBranch: feature-branch\n" +
+			"Mode: full\nStarted: 2026-01-22 10:30:00\n------------------------------------------------------------\n"
+		require.NoError(t, os.WriteFile(progressPath, []byte(progressContent), 0o600))
+
+		sm := NewSessionManager()
+		defer sm.Close()
+		_, err := sm.DiscoverRecursive(tmpDir)
+		require.NoError(t, err)
+
+		srv, err := NewServerWithSessions(ServerConfig{Port: 8080}, sm)
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/sessions", http.NoBody)
+		w := httptest.NewRecorder()
+		srv.handleSessions(w, req)
+
+		var sessions []SessionInfo
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &sessions))
+		require.Len(t, sessions, 1)
+		assert.Equal(t, "myrepo", sessions[0].Dir,
+			"the project name must come from the repository, not from the progress directory")
+		assert.Equal(t, repo, sessions[0].DirPath, "the copied project path must be the repository")
+	})
+
 	t.Run("rejects non-GET methods", func(t *testing.T) {
 		sm := NewSessionManager()
 		defer sm.Close()
@@ -553,6 +584,38 @@ func TestServer_HandlePlan_WithSession(t *testing.T) {
 		assert.Equal(t, http.StatusNotFound, resp.StatusCode)
 		body, _ := io.ReadAll(resp.Body)
 		assert.Contains(t, string(body), "session not found")
+	})
+
+	// a relative "Plan:" line was joined to .ralphex/progress, so the plan view answered 500
+	t.Run("resolves a relative plan path against the project root", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		repo := filepath.Join(tmpDir, "myrepo")
+		planPath := filepath.Join(repo, "docs", "plans", "test-plan.md")
+		require.NoError(t, os.MkdirAll(filepath.Dir(planPath), 0o750))
+		require.NoError(t, os.WriteFile(planPath,
+			[]byte("# Project Root Plan\n\n### Task 1: Work\n\n- [ ] step\n"), 0o600))
+
+		progressDir := filepath.Join(repo, ".ralphex", "progress")
+		require.NoError(t, os.MkdirAll(progressDir, 0o750))
+		progressPath := filepath.Join(progressDir, "progress-relative-plan.txt")
+		progressContent := "# Ralphex Progress Log\nPlan: docs/plans/test-plan.md\nBranch: test-plan\nMode: full\n" +
+			"Started: 2026-01-22 10:30:00\n------------------------------------------------------------\n"
+		require.NoError(t, os.WriteFile(progressPath, []byte(progressContent), 0o600))
+
+		sm := NewSessionManager()
+		defer sm.Close()
+		_, err := sm.DiscoverRecursive(tmpDir)
+		require.NoError(t, err)
+
+		srv, err := NewServerWithSessions(ServerConfig{Port: 8080}, sm)
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/plan?session="+sessionIDFromPath(progressPath), http.NoBody)
+		w := httptest.NewRecorder()
+		srv.handlePlan(w, req)
+
+		require.Equal(t, http.StatusOK, w.Result().StatusCode)
+		assert.Contains(t, w.Body.String(), "Project Root Plan")
 	})
 
 	// pins #440: the recorded "Plan:" path is the main checkout, which a worktree run never ticks
@@ -808,6 +871,16 @@ func TestExtractProjectDir(t *testing.T) {
 			name:     "nested path extracts parent directory",
 			path:     "/home/user/project/progress-test.txt",
 			expected: "project",
+		},
+		{
+			name:     "progress directory layout extracts the repository",
+			path:     "/home/user/project/.ralphex/progress/progress-test.txt",
+			expected: "project",
+		},
+		{
+			name:     "progress directory of a repository named progress",
+			path:     "/srv/progress/.ralphex/progress/progress-test.txt",
+			expected: "progress",
 		},
 		{
 			name:     "deeply nested path",
