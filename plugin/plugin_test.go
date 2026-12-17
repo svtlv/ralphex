@@ -551,19 +551,8 @@ func TestHasActiveSetting(t *testing.T) {
 		})
 	}
 
-	t.Run("file written in its own temp folder", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "config")
-		require.NoError(t, os.WriteFile(path, []byte("# plan_model = opus\n"), 0o600))
-		data, err := os.ReadFile(path) //nolint:gosec // path is inside the test temp dir
-		require.NoError(t, err)
-		assert.False(t, hasActiveSetting(string(data)))
-
-		require.NoError(t, os.WriteFile(path, []byte("# plan_model = opus\nplan_model = sonnet\n"), 0o600))
-		data, err = os.ReadFile(path) //nolint:gosec // path is inside the test temp dir
-		require.NoError(t, err)
-		assert.True(t, hasActiveSetting(string(data)))
-	})
+	assert.False(t, hasActiveSetting("# plan_model = opus\n"))
+	assert.True(t, hasActiveSetting("# plan_model = opus\nplan_model = sonnet\n"))
 }
 
 func TestRalphexSkill_ConfigurationCheck(t *testing.T) {
@@ -818,7 +807,6 @@ func TestSetupSkill_ConfigurePath(t *testing.T) {
 
 	// a commented-only file is no configuration (also in the detection step)
 	assert.Contains(t, section(body, "Repository detection"), "A commented template does not count")
-	assert.False(t, hasActiveSetting("# plan_model = opus\n"))
 }
 
 func TestSetupSkill_ConfigOptionsExist(t *testing.T) {
@@ -876,12 +864,7 @@ func TestSkillFiles_NoSecrets(t *testing.T) {
 	}
 
 	t.Run("detector finds a planted secret", func(t *testing.T) {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "SKILL.md")
-		require.NoError(t, os.WriteFile(path, []byte("export ANTHROPIC_API_KEY=abc\n"), 0o600))
-		data, readErr := os.ReadFile(path) //nolint:gosec // path is inside the test temp dir
-		require.NoError(t, readErr)
-		assert.NotEmpty(t, findSecret(string(data)))
+		assert.NotEmpty(t, findSecret("export ANTHROPIC_API_KEY=abc\n"))
 		assert.NotEmpty(t, findSecret("key sk-abcdefghijkl1234"))
 		assert.NotEmpty(t, findSecret("ghp_abc"))
 		assert.Empty(t, findSecret("the sk- prefix and an API key"))
