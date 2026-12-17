@@ -140,15 +140,15 @@ This task replaces the earlier rule of Task 2 (change request c2) that a missing
 
 ### Task 7: Verify acceptance criteria
 
-- [ ] check each acceptance criterion of the backlog item against the files: skill definition, interactive setup flow, repository and branch and config detection, both marketplace manifests, coverage of install, upgrade, configure and quick-start modes, site documentation
-- [ ] manual check: docs/backlog/ralphex-marketplace-skill.md does not exist and docs/backlog/README.md has no link to it
-- [ ] run the full test suite: make test (test rule: each test uses its own new folder from t.TempDir() or mktemp -d and never deletes or writes the autopilot state folder, a flow file or another worktree)
-- [ ] run the linter: make lint
-- [ ] run make fmt and confirm no diff
-- [ ] run go test ./plugin/... and confirm it passes; confirm go test ./... leaves no file outside t.TempDir() (check git status)
-- [ ] confirm real issues found on the way were recorded as separate backlog files and not fixed
-- [ ] confirm README.md, llms.txt and CLAUDE.md match the final file names and commands
-- [ ] confirm the move of finished plans to docs/plans/completed/ is left to the framework
+- [x] check each acceptance criterion of the backlog item against the files: skill definition, interactive setup flow, repository and branch and config detection, both marketplace manifests, coverage of install, upgrade, configure and quick-start modes, site documentation
+- [x] manual check: docs/backlog/ralphex-marketplace-skill.md does not exist and docs/backlog/README.md has no link to it
+- [x] run the full test suite: make test (note: one pkg/web failure in the first run did not repeat on rerun, a flake in code this branch does not touch; test rule: each test uses its own new folder from t.TempDir() or mktemp -d and never deletes or writes the autopilot state folder, a flow file or another worktree)
+- [x] run the linter: make lint
+- [x] run make fmt and confirm no diff
+- [x] run go test ./plugin/... and confirm it passes; confirm go test ./... leaves no file outside t.TempDir() (check git status)
+- [x] confirm real issues found on the way were recorded as separate backlog files and not fixed
+- [x] confirm README.md, llms.txt and CLAUDE.md match the final file names and commands
+- [x] confirm the move of finished plans to docs/plans/completed/ is left to the framework
 
 ## Post-Completion
 - Manual check by the user in a real Claude Code and Codex session: add the marketplace from the pushed branch, install the plugin, run /ralphex-setup. This needs a published branch and credits, so it is not a task above.
