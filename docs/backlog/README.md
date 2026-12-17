@@ -26,11 +26,6 @@ The linked records contain the requirements and the `worth` decisions. This orde
 9. [Shorter CLAUDE.md](20261208-claude-md-size.md).
    Keep the upstream sync simple. Decide first where the change goes.
 
-## Feature work (`worth: yes`)
-
-10. [Marketplace skill for Claude and Codex](ralphex-marketplace-skill.md).
-    Add a skill and marketplace manifest so users can install, configure and use ralphex through `/ralphex` or `/ralphex-setup`.
-
 ## Design decisions (`worth: maybe`, not rejected)
 
 - [OAuth token and keychain order](wrapper-reads-keychain-despite-oauth-token.md).

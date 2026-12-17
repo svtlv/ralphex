@@ -1,3 +1,8 @@
+// Sync rules for the plugin files:
+//   - the version in plugin/.claude-plugin/plugin.json and plugin/.codex-plugin/plugin.json must stay equal
+//   - the skills use the detected program name (ralphex.windows, then ralphex), never a fixed one
+//   - this file checks both rules, so change the files and the tests together
+
 package plugin_test
 
 import (
@@ -1044,4 +1049,36 @@ func TestMarketplacePage_LinksAreAbsolute(t *testing.T) {
 		}
 	}
 	assert.Positive(t, repoLinks)
+}
+
+func TestDocsMentionMarketplaceCommands(t *testing.T) {
+	var mp marketplaceFile
+	require.NoError(t, readJSON(repoRoot(t), claudeMarketplacePath, &mp))
+	require.NotEmpty(t, mp.Plugins)
+	install := fmt.Sprintf("%s@%s", mp.Plugins[0].Name, mp.Name)
+
+	tests := []struct {
+		file string
+		want []string
+	}{
+		{"README.md", []string{"/plugin marketplace add svtlv/ralphex", "/plugin install " + install, "codex plugin marketplace add svtlv/ralphex", "codex plugin add " + install, "`/ralphex-setup`", "`$ralphex-setup`", "https://svtlv.github.io/ralphex/docs/marketplace/"}},
+		{"llms.txt", []string{"/plugin marketplace add svtlv/ralphex", "/plugin install " + install, "codex plugin marketplace add svtlv/ralphex", "codex plugin add " + install, "plugin/skills/ralphex/SKILL.md", "plugin/skills/ralphex-setup/SKILL.md", "`/ralphex-setup`", "`$ralphex-setup`"}},
+		{"CLAUDE.md", []string{"plugin/             #"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.file, func(t *testing.T) {
+			content := readRepoFile(t, tc.file)
+			for _, want := range tc.want {
+				assert.Contains(t, content, want)
+			}
+		})
+	}
+}
+
+func TestBacklogItemRemoved(t *testing.T) {
+	root := repoRoot(t)
+	assert.NoFileExists(t, filepath.Join(root, "docs", "backlog", "ralphex-marketplace-skill.md"))
+	index := readRepoFile(t, "docs/backlog/README.md")
+	assert.NotContains(t, index, "ralphex-marketplace-skill")
+	assert.NotContains(t, index, "Feature work")
 }

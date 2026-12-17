@@ -129,14 +129,14 @@ This task replaces the earlier rule of Task 2 (change request c2) that a missing
 - Modify: `docs/backlog/README.md`
 - Modify: `plugin/plugin_test.go`
 
-- [ ] add a short README section in Installation ("Install the Claude Code or Codex skill") with the two marketplace commands and a link to the site page
-- [ ] add the same facts to llms.txt (plugin layout, marketplace commands, skill names)
-- [ ] add only the `plugin/` line (plugin manifests and skills) to the Project Structure block of CLAUDE.md; add no Key Patterns bullet, because the P2 backlog item 20261208-claude-md-size.md wants a shorter CLAUDE.md. Put the version-sync rule (the two plugin.json versions must stay equal, the skills use the detected program name) in a comment at the top of plugin/plugin_test.go
-- [ ] delete docs/backlog/ralphex-marketplace-skill.md; remove item 10 and the empty "Feature work" heading from docs/backlog/README.md
-- [ ] do not touch CHANGELOG.md
-- [ ] write tests: README.md and llms.txt mention the marketplace add command from the manifests (no test for the deleted backlog file; Task 7 checks it by hand)
-- [ ] test rule: each test uses its own new folder (t.TempDir() in Go, mktemp -d in shell) and never deletes or writes the autopilot state folder, a flow file or another worktree
-- [ ] run project test suite - must pass before task 7
+- [x] add a short README section in Installation ("Install the Claude Code or Codex skill") with the two marketplace commands and a link to the site page
+- [x] add the same facts to llms.txt (plugin layout, marketplace commands, skill names)
+- [x] add only the `plugin/` line (plugin manifests and skills) to the Project Structure block of CLAUDE.md; add no Key Patterns bullet, because the P2 backlog item 20261208-claude-md-size.md wants a shorter CLAUDE.md. Put the version-sync rule (the two plugin.json versions must stay equal, the skills use the detected program name) in a comment at the top of plugin/plugin_test.go
+- [x] delete docs/backlog/ralphex-marketplace-skill.md; remove item 10 and the empty "Feature work" heading from docs/backlog/README.md
+- [x] do not touch CHANGELOG.md
+- [x] write tests: README.md and llms.txt mention the marketplace add command from the manifests (no test for the deleted backlog file; Task 7 checks it by hand)
+- [x] test rule: each test uses its own new folder (t.TempDir() in Go, mktemp -d in shell) and never deletes or writes the autopilot state folder, a flow file or another worktree
+- [x] run project test suite - must pass before task 7
 
 ### Task 7: Verify acceptance criteria
 
