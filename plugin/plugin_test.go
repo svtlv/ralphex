@@ -6,11 +6,14 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"gopkg.in/yaml.v3"
 )
 
 // manifest file locations, relative to the repository root
@@ -280,4 +283,289 @@ func rewrite(t *testing.T, dir, rel, old, updated string) {
 	require.Contains(t, string(data), old)
 	out := []byte(strings.Replace(string(data), old, updated, 1))
 	require.NoError(t, os.WriteFile(path, out, 0o600))
+}
+
+// skill file helpers
+
+type skillFrontmatter struct {
+	Name         string `yaml:"name"`
+	Description  string `yaml:"description"`
+	ArgumentHint string `yaml:"argument-hint"`
+	AllowedTools string `yaml:"allowed-tools"`
+}
+
+// splitSkill separates the YAML frontmatter of a SKILL.md from its body.
+func splitSkill(content string) (skillFrontmatter, string, error) {
+	var fm skillFrontmatter
+	rest, ok := strings.CutPrefix(content, "---\n")
+	if !ok {
+		return fm, "", errors.New("skill has no frontmatter")
+	}
+	head, body, ok := strings.Cut(rest, "\n---\n")
+	if !ok {
+		return fm, "", errors.New("skill frontmatter is not closed")
+	}
+	if err := yaml.Unmarshal([]byte(head), &fm); err != nil {
+		return fm, "", fmt.Errorf("parse frontmatter: %w", err)
+	}
+	return fm, body, nil
+}
+
+// loadRalphexSkill reads plugin/skills/ralphex/SKILL.md and returns its frontmatter and body.
+func loadRalphexSkill(t *testing.T) (skillFrontmatter, string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "plugin", "skills", "ralphex", "SKILL.md"))
+	require.NoError(t, err)
+	fm, body, err := splitSkill(string(data))
+	require.NoError(t, err)
+	return fm, body
+}
+
+func readRepoFile(t *testing.T, rel string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), rel)) //nolint:gosec // fixed repository path
+	require.NoError(t, err)
+	return string(data)
+}
+
+// section returns the text under a "## " heading up to the next "## " heading.
+func section(body, heading string) string {
+	_, rest, ok := strings.Cut(body, "\n## "+heading+"\n")
+	if !ok {
+		return ""
+	}
+	before, _, _ := strings.Cut(rest, "\n## ")
+	return before
+}
+
+// releaseTagPattern is the release tag form of this fork: vX.Y.Z-windows.N.
+var releaseTagPattern = regexp.MustCompile(`^v?(\d+)\.(\d+)\.(\d+)-windows\.(\d+)$`)
+
+// parseReleaseTag returns X, Y, Z and N of a vX.Y.Z-windows.N tag. A tag without the
+// -windows.N suffix (an upstream tag) or a development build is not comparable.
+func parseReleaseTag(tag string) ([4]int, bool) {
+	m := releaseTagPattern.FindStringSubmatch(strings.TrimSpace(tag))
+	if m == nil {
+		return [4]int{}, false
+	}
+	var out [4]int
+	for i := range out {
+		n, err := strconv.Atoi(m[i+1])
+		if err != nil {
+			return [4]int{}, false
+		}
+		out[i] = n
+	}
+	return out, true
+}
+
+// isNewerRelease reports whether candidate is newer than installed, comparing X, Y, Z
+// and N as numbers. The second result is false when either version is not comparable.
+func isNewerRelease(installed, candidate string) (newer, ok bool) {
+	a, okA := parseReleaseTag(installed)
+	b, okB := parseReleaseTag(candidate)
+	if !okA || !okB {
+		return false, false
+	}
+	for i := range a {
+		if a[i] != b[i] {
+			return b[i] > a[i], true
+		}
+	}
+	return false, true
+}
+
+func TestIsNewerRelease(t *testing.T) {
+	tests := []struct {
+		name           string
+		installed      string
+		candidate      string
+		wantNewer      bool
+		wantComparable bool
+	}{
+		{"windows.10 newer than windows.9", "v1.7.0-windows.9", "v1.7.0-windows.10", true, true},
+		{"windows.9 not newer than windows.10", "v1.7.0-windows.10", "v1.7.0-windows.9", false, true},
+		{"equal versions", "v1.7.0-windows.2", "v1.7.0-windows.2", false, true},
+		{"minor beats windows number", "v1.7.0-windows.9", "v1.8.0-windows.1", true, true},
+		{"patch compared as number", "v1.7.9-windows.1", "v1.7.10-windows.1", true, true},
+		{"installed without v prefix", "1.7.0-windows.1", "v1.7.0-windows.2", true, true},
+		{"upstream tag is not comparable", "v1.7.0", "v1.7.1-windows.1", false, false},
+		{"candidate upstream tag is not comparable", "v1.7.0-windows.1", "v1.8.0", false, false},
+		{"development build is not comparable", "dev", "v1.7.0-windows.1", false, false},
+		{"unknown build is not comparable", "unknown-abc123", "v1.7.0-windows.1", false, false},
+		{"empty is not comparable", "", "v1.7.0-windows.1", false, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			newer, ok := isNewerRelease(tc.installed, tc.candidate)
+			assert.Equal(t, tc.wantNewer, newer)
+			assert.Equal(t, tc.wantComparable, ok)
+		})
+	}
+}
+
+func TestSplitSkill_Negative(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{"no frontmatter", "# title\n", "no frontmatter"},
+		{"unclosed frontmatter", "---\nname: x\n", "not closed"},
+		{"invalid yaml", "---\nname: [\n---\nbody\n", "parse frontmatter"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, _, err := splitSkill(tc.content)
+			require.Error(t, err)
+			assert.Contains(t, err.Error(), tc.wantErr)
+		})
+	}
+
+	t.Run("valid", func(t *testing.T) {
+		fm, body, err := splitSkill("---\nname: x\ndescription: d\n---\nbody\n")
+		require.NoError(t, err)
+		assert.Equal(t, "x", fm.Name)
+		assert.Equal(t, "body\n", body)
+	})
+}
+
+func TestRalphexSkill_Frontmatter(t *testing.T) {
+	fm, _ := loadRalphexSkill(t)
+	assert.Equal(t, "ralphex", fm.Name, "name must equal the directory name")
+	assert.NotEmpty(t, fm.Description)
+	assert.NotEmpty(t, fm.ArgumentHint)
+
+	for _, phrase := range []string{"/ralphex", "what is ralphex", "run a plan with ralphex", "ralphex review", "ralphex modes"} {
+		assert.Contains(t, fm.Description, phrase)
+	}
+
+	tools := strings.Split(fm.AllowedTools, ",")
+	for i := range tools {
+		tools[i] = strings.TrimSpace(tools[i])
+	}
+	for _, want := range []string{"Bash", "Read", "Grep", "Glob", "AskUserQuestion", "Skill"} {
+		assert.Contains(t, tools, want)
+	}
+}
+
+func TestRalphexSkill_ModeFlagsExistInLLMsTxt(t *testing.T) {
+	_, body := loadRalphexSkill(t)
+	quick := section(body, "Quick start: modes")
+	require.NotEmpty(t, quick)
+
+	flags := regexp.MustCompile(`--[a-z][a-z-]*`).FindAllString(quick, -1)
+	require.NotEmpty(t, flags)
+
+	llms := readRepoFile(t, "llms.txt")
+	for _, flag := range flags {
+		assert.Contains(t, llms, flag, "flag %s of the skill is not in llms.txt", flag)
+	}
+	for _, flag := range []string{"--review", "--plan", "--design", "--story", "--tasks-only", "--external-only", "--codex", "--worktree"} {
+		assert.Contains(t, flags, flag)
+	}
+}
+
+func TestRalphexSkill_InstallCheckIsFirstStep(t *testing.T) {
+	_, body := loadRalphexSkill(t)
+
+	install := strings.Index(body, "## Step 1: Install check")
+	upgrade := strings.Index(body, "## Step 2: Upgrade check")
+	overview := strings.Index(body, "## What ralphex does")
+	require.GreaterOrEqual(t, install, 0)
+	assert.Less(t, install, upgrade, "install check comes before the upgrade check")
+	assert.Less(t, upgrade, overview, "both checks come before the overview")
+
+	step1 := section(body, "Step 1: Install check")
+	for _, want := range []string{
+		"ralphex.windows", "command -v ralphex.windows ralphex", "Get-Command ralphex.windows", "where.exe",
+		"ralphex-setup", "Skill tool", "$ralphex-setup", "yes",
+	} {
+		assert.Contains(t, step1, want)
+	}
+	assert.Contains(t, body, "continue with the original request")
+}
+
+func TestRalphexSkill_SkipRule(t *testing.T) {
+	_, body := loadRalphexSkill(t)
+	step1 := section(body, "Step 1: Install check")
+
+	assert.Contains(t, step1, "do NOT call ralphex-setup")
+	assert.Contains(t, step1, "nothing needs configuration")
+	assert.Contains(t, step1, "four cases")
+	for _, want := range []string{
+		"ralphex is not installed",
+		"A tool that the request needs is missing",
+		"asks to install, upgrade or configure",
+		"upgrade check below finds a newer release and the user answers yes",
+	} {
+		assert.Contains(t, step1, want)
+	}
+	assert.Contains(t, step1, "missing `.ralphex/` folder or config file is no need for setup")
+}
+
+func TestRalphexSkill_UpgradeCheck(t *testing.T) {
+	_, body := loadRalphexSkill(t)
+	upgrade := section(body, "Step 2: Upgrade check")
+	require.NotEmpty(t, upgrade)
+
+	for _, want := range []string{
+		"--version",
+		"https://github.com/svtlv/ralphex/releases",
+		"vX.Y.Z-windows.N",
+		"as numbers",
+		"`windows.10` is newer than `windows.9`",
+		"at most once in a conversation",
+		"5 seconds",
+		"say nothing and continue",
+		"development build",
+		"without the `-windows.N` suffix",
+		"Never upgrade without a yes",
+		"Do not offer the upgrade while a ralphex run is active",
+		"Do not ask again in this conversation",
+		"pgrep -x ralphex.windows",
+		"Get-Process ralphex.windows,ralphex",
+	} {
+		assert.Contains(t, upgrade, want)
+	}
+}
+
+// secretPatterns match literals that must never appear in a skill file.
+var secretPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`API_KEY=`),
+	regexp.MustCompile(`TOKEN=`),
+	regexp.MustCompile(`sk-[A-Za-z0-9_-]{10,}`),
+	regexp.MustCompile(`ghp_`),
+}
+
+func findSecret(content string) string {
+	for _, re := range secretPatterns {
+		if m := re.FindString(content); m != "" {
+			return m
+		}
+	}
+	return ""
+}
+
+func TestSkillFiles_NoSecrets(t *testing.T) {
+	files, err := filepath.Glob(filepath.Join(repoRoot(t), "plugin", "skills", "*", "SKILL.md"))
+	require.NoError(t, err)
+	require.NotEmpty(t, files)
+	for _, f := range files {
+		data, readErr := os.ReadFile(f) //nolint:gosec // globbed repository path
+		require.NoError(t, readErr)
+		assert.Empty(t, findSecret(string(data)), f)
+	}
+
+	t.Run("detector finds a planted secret", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "SKILL.md")
+		require.NoError(t, os.WriteFile(path, []byte("export ANTHROPIC_API_KEY=abc\n"), 0o600))
+		data, readErr := os.ReadFile(path) //nolint:gosec // path is inside the test temp dir
+		require.NoError(t, readErr)
+		assert.NotEmpty(t, findSecret(string(data)))
+		assert.NotEmpty(t, findSecret("key sk-abcdefghijkl1234"))
+		assert.NotEmpty(t, findSecret("ghp_abc"))
+		assert.Empty(t, findSecret("the sk- prefix and an API key"))
+	})
 }
