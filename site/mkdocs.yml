@@ -83,3 +83,4 @@ markdown_extensions:
 
 nav:
   - Documentation: index.md
+  - Marketplace skill: marketplace.md

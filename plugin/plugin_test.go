@@ -882,3 +882,166 @@ func TestSkillFiles_NoSecrets(t *testing.T) {
 		assert.Empty(t, findSecret("the sk- prefix and an API key"))
 	})
 }
+
+// marketplacePagePath is the site page that documents the plugin.
+const marketplacePagePath = "site/pages/marketplace.md"
+
+// markdownLinkPattern matches the target of an inline Markdown link.
+var markdownLinkPattern = regexp.MustCompile(`\]\(([^)\s]+)\)`)
+
+func TestMarketplacePage_Wiring(t *testing.T) {
+	root := repoRoot(t)
+	_, err := os.Stat(filepath.Join(root, marketplacePagePath))
+	require.NoError(t, err, "the page file must exist")
+
+	// the Makefile copy line and the nav entry name the same file
+	makefile := readRepoFile(t, "Makefile")
+	copyLine := regexp.MustCompile(`(?m)^\tcp -fv site/pages/(\S+) site/docs-src/(\S+)$`).FindStringSubmatch(makefile)
+	require.NotNil(t, copyLine, "prep_site must copy the page into the root of site/docs-src")
+	assert.Equal(t, filepath.Base(marketplacePagePath), copyLine[1])
+	assert.Equal(t, copyLine[1], copyLine[2], "the page keeps its name in docs-src")
+	prep := section2(makefile, "prep_site:")
+	assert.Contains(t, prep, copyLine[0], "the copy line is inside the prep_site target")
+
+	nav := regexp.MustCompile(`(?m)^ {2}- Marketplace skill: (\S+)$`).FindStringSubmatch(readRepoFile(t, "site/mkdocs.yml"))
+	require.NotNil(t, nav, "the nav entry needs the title Marketplace skill")
+	assert.Equal(t, copyLine[2], nav[1])
+
+	// the sitemap holds the URL of the nav page slug
+	slug := "/docs/" + strings.TrimSuffix(nav[1], ".md") + "/"
+	assert.Equal(t, "/docs/marketplace/", slug)
+	assert.Regexp(t, `<loc>https://[^<]+`+regexp.QuoteMeta(slug)+`</loc>`, readRepoFile(t, "site/docs/sitemap.xml"))
+}
+
+// section2 returns the text of a Makefile target from its header to the next blank line.
+func section2(makefile, header string) string {
+	_, rest, ok := strings.Cut(makefile, "\n"+header)
+	if !ok {
+		return ""
+	}
+	before, _, _ := strings.Cut(rest, "\n\n")
+	return before
+}
+
+func TestMarketplacePage_Commands(t *testing.T) {
+	page := readRepoFile(t, marketplacePagePath)
+
+	var mp marketplaceFile
+	require.NoError(t, readJSON(repoRoot(t), claudeMarketplacePath, &mp))
+	require.NotEmpty(t, mp.Plugins)
+	name := mp.Name
+	plugin := mp.Plugins[0].Name
+
+	for _, want := range []string{
+		"/plugin marketplace add svtlv/ralphex",
+		fmt.Sprintf("/plugin install %s@%s", plugin, name),
+		"codex plugin marketplace add svtlv/ralphex",
+		fmt.Sprintf("codex plugin add %s@%s", plugin, name),
+		"`/ralphex`", "`/ralphex-setup`", "`$ralphex`", "`$ralphex-setup`",
+	} {
+		assert.Contains(t, page, want)
+	}
+	assert.NotContains(t, page, "unverified", "the Codex command was confirmed with codex --help")
+}
+
+func TestMarketplacePage_AutoSetupAndSkipRule(t *testing.T) {
+	page := readRepoFile(t, marketplacePagePath)
+	for _, want := range []string{
+		"starts the skill `ralphex-setup` by itself",
+		"Skill tool",
+		"`$ralphex-setup`",
+		"The install command still needs a yes",
+		"continues with your original request",
+		"When ralphex is installed and configured, and you do not ask to reconfigure, `/ralphex` does not start the skill `ralphex-setup` and asks no setup question.",
+		"```\n/ralphex\n", // the ASCII flow
+		"**Note:**",
+	} {
+		assert.Contains(t, page, want)
+	}
+}
+
+func TestMarketplacePage_ConfigurationCheck(t *testing.T) {
+	page := readRepoFile(t, marketplacePagePath)
+	cfg := section(page, "Configuration check")
+	require.NotEmpty(t, cfg)
+
+	for _, want := range []string{
+		"`.ralphex/config`",
+		"`~/.config/ralphex/config`",
+		"`RALPHEX_CONFIG_DIR`",
+		"at least one active setting",
+		"A file with only comments does not count",
+		"ralphex installs its config as a commented template",
+		"There are three rules",
+		"Configured: `/ralphex` does not start setup",
+		"Configured, and you ask to reconfigure",
+		"shows the current active settings",
+		"keep it, or change it",
+		"Keep it changes no file",
+		"Not configured: `/ralphex` asks one question, configure now or continue with the built-in defaults",
+		"does not ask again in this conversation",
+	} {
+		assert.Contains(t, cfg, want)
+	}
+
+	// the superseded rule of change request c2 is gone
+	for _, bad := range []string{"no need for setup", "never starts setup", "missing `.ralphex/` folder", "nothing needs configuration"} {
+		assert.NotContains(t, page, bad)
+	}
+}
+
+func TestMarketplacePage_UpgradeCheck(t *testing.T) {
+	page := readRepoFile(t, marketplacePagePath)
+	upgrade := section(page, "Upgrade check")
+	require.NotEmpty(t, upgrade)
+
+	for _, want := range []string{
+		"https://github.com/svtlv/ralphex/releases",
+		"`vX.Y.Z-windows.N`",
+		"`windows.10` is newer than `windows.9`",
+		"asks once: upgrade now, or continue",
+		"upgrade path of `ralphex-setup`",
+		"does not ask again in this conversation",
+		"at most once in a conversation",
+		"short timeout",
+		"With no network, or with a version that cannot be compared",
+		"development build",
+		"no `-windows.N` suffix",
+		"It never upgrades without a yes.",
+		"It does not offer the upgrade while a ralphex run is active.",
+	} {
+		assert.Contains(t, upgrade, want)
+	}
+
+	// the upgrade is one of the cases that call ralphex-setup
+	cases := section(page, "When the setup skill starts")
+	assert.Contains(t, cases, "The upgrade check finds a newer release and you answer yes.")
+	for _, want := range []string{
+		"ralphex is not installed.",
+		"A tool that your request needs is missing",
+		"You ask to install, upgrade, configure or reconfigure.",
+		"ralphex is not configured and you answer yes to the configuration question.",
+	} {
+		assert.Contains(t, cases, want)
+	}
+}
+
+func TestMarketplacePage_LinksAreAbsolute(t *testing.T) {
+	page := readRepoFile(t, marketplacePagePath)
+	links := markdownLinkPattern.FindAllStringSubmatch(page, -1)
+	require.NotEmpty(t, links)
+
+	const repoPrefix = "https://github.com/svtlv/ralphex/blob/windows/"
+	var repoLinks int
+	for _, l := range links {
+		target := l[1]
+		assert.False(t, strings.HasPrefix(target, "."), "relative link %q breaks on the built site", target)
+		assert.False(t, strings.HasPrefix(target, "/docs"), "link %q points at a repository folder", target)
+		assert.True(t, strings.HasPrefix(target, "https://"), "link %q must be absolute", target)
+		if strings.Contains(target, "github.com/svtlv/ralphex/") && !strings.HasSuffix(target, "/releases") {
+			assert.True(t, strings.HasPrefix(target, repoPrefix), "repository file link %q needs the %s prefix", target, repoPrefix)
+			repoLinks++
+		}
+	}
+	assert.Positive(t, repoLinks)
+}
