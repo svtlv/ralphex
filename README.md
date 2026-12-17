@@ -634,6 +634,22 @@ Release tags use `v<upstream-version>-windows.<increment>`. For example, `v1.7.0
 
 See [Release setup](docs/windows-release.md) for the release procedure and repository permissions.
 
+### Install the Claude Code or Codex skill
+
+This repository is also a plugin marketplace. The plugin `ralphex` holds two skills: `ralphex` explains the modes and options, and `ralphex-setup` installs, upgrades and configures ralphex for the current repository.
+
+```
+# Claude Code
+/plugin marketplace add svtlv/ralphex
+/plugin install ralphex@ralphex
+
+# Codex
+codex plugin marketplace add svtlv/ralphex
+codex plugin add ralphex@ralphex
+```
+
+Then call `/ralphex` or `/ralphex-setup` in Claude Code, or `$ralphex` or `$ralphex-setup` in Codex. See the [marketplace skill page](https://svtlv.github.io/ralphex/docs/marketplace/) for details.
+
 ### Using Docker
 
 Download the wrapper script and install to PATH:

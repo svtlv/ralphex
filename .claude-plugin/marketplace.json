@@ -1,0 +1,14 @@
+{
+  "name": "ralphex",
+  "owner": {
+    "name": "svtlv"
+  },
+  "plugins": [
+    {
+      "name": "ralphex",
+      "source": "./plugin",
+      "description": "Learn, install, upgrade and configure ralphex, the autonomous plan runner: a guide to its modes and options, and a guided setup for this machine and repository"
+    }
+  ],
+  "description": "Skills for ralphex, the autonomous plan runner for Claude Code and Codex"
+}
