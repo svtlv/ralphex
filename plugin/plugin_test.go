@@ -471,10 +471,12 @@ func TestRalphexSkill_InstallCheckIsFirstStep(t *testing.T) {
 
 	install := strings.Index(body, "## Step 1: Install check")
 	upgrade := strings.Index(body, "## Step 2: Upgrade check")
+	config := strings.Index(body, "## Step 3: Configuration check")
 	overview := strings.Index(body, "## What ralphex does")
 	require.GreaterOrEqual(t, install, 0)
 	assert.Less(t, install, upgrade, "install check comes before the upgrade check")
-	assert.Less(t, upgrade, overview, "both checks come before the overview")
+	assert.Less(t, upgrade, config, "upgrade check comes before the configuration check")
+	assert.Less(t, config, overview, "all three checks come before the overview")
 
 	step1 := section(body, "Step 1: Install check")
 	for _, want := range []string{
@@ -490,18 +492,115 @@ func TestRalphexSkill_SkipRule(t *testing.T) {
 	_, body := loadRalphexSkill(t)
 	step1 := section(body, "Step 1: Install check")
 
-	assert.Contains(t, step1, "do NOT call ralphex-setup")
-	assert.Contains(t, step1, "nothing needs configuration")
-	assert.Contains(t, step1, "four cases")
+	assert.Contains(t, step1, "installed and configured")
+	assert.Contains(t, step1, "do NOT call ralphex-setup and ask no setup question")
+	assert.Contains(t, step1, "five cases")
 	for _, want := range []string{
 		"ralphex is not installed",
 		"A tool that the request needs is missing",
-		"asks to install, upgrade or configure",
+		"asks to install, upgrade, configure or reconfigure",
 		"upgrade check below finds a newer release and the user answers yes",
+		"ralphex is not configured and the user answers yes to the configuration question",
 	} {
 		assert.Contains(t, step1, want)
 	}
-	assert.Contains(t, step1, "missing `.ralphex/` folder or config file is no need for setup")
+	assert.Contains(t, step1, `"Not configured" does not block the request`)
+	assert.Contains(t, step1, "built-in defaults")
+}
+
+// hasActiveSetting reports whether config file content holds at least one active setting:
+// a line that is not blank, not a comment (# or ;) and not an INI section header.
+func hasActiveSetting(content string) bool {
+	for line := range strings.SplitSeq(content, "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") || strings.HasPrefix(line, ";") || strings.HasPrefix(line, "[") {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func TestHasActiveSetting(t *testing.T) {
+	tests := []struct {
+		name    string
+		content string
+		want    bool
+	}{
+		{"empty content", "", false},
+		{"blank lines", "\n  \n\t\n", false},
+		{"only hash comments", "# plan_model = opus\n# task_model = sonnet\n", false},
+		{"only semicolon comments", "; plan_model = opus\n  ; task_model = sonnet\n", false},
+		{"section header with only comments", "[ralphex]\n# plan_model = opus\n", false},
+		{"section header alone", "[ralphex]\n", false},
+		{"active setting", "plan_model = opus\n", true},
+		{"active line after comments", "# comment\n; other\n\nplan_model = opus\n", true},
+		{"indented active line", "# comment\n    plan_model = opus\n", true},
+		{"active line inside a section", "[ralphex]\n# comment\nplan_model = opus\n", true},
+		{"windows line endings", "# comment\r\nplan_model = opus\r\n", true},
+		{"windows line endings with only comments", "# comment\r\n\r\n", false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, hasActiveSetting(tc.content))
+		})
+	}
+
+	t.Run("file written in its own temp folder", func(t *testing.T) {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "config")
+		require.NoError(t, os.WriteFile(path, []byte("# plan_model = opus\n"), 0o600))
+		data, err := os.ReadFile(path) //nolint:gosec // path is inside the test temp dir
+		require.NoError(t, err)
+		assert.False(t, hasActiveSetting(string(data)))
+
+		require.NoError(t, os.WriteFile(path, []byte("# plan_model = opus\nplan_model = sonnet\n"), 0o600))
+		data, err = os.ReadFile(path) //nolint:gosec // path is inside the test temp dir
+		require.NoError(t, err)
+		assert.True(t, hasActiveSetting(string(data)))
+	})
+}
+
+func TestRalphexSkill_ConfigurationCheck(t *testing.T) {
+	fm, body := loadRalphexSkill(t)
+	cfg := section(body, "Step 3: Configuration check")
+	require.NotEmpty(t, cfg)
+
+	for _, want := range []string{
+		// the files that count
+		"`.ralphex/config`",
+		"`~/.config/ralphex/config`",
+		"`RALPHEX_CONFIG_DIR`",
+		// the definition of an active setting
+		"An active setting is a line that is not empty and does not start with `#` or `;`",
+		"`plan_model = opus`",
+		"A file with only comments or blank lines does not count",
+		"ralphex installs its config as a commented template",
+		"A missing file does not count",
+		// commands for each shell
+		"grep -Evq",
+		"Select-String -Path <file>",
+		// the three rules
+		"Configured, and the user does not ask to reconfigure: do NOT call ralphex-setup",
+		"Configured, and the user asks to reconfigure: call ralphex-setup on its configure path",
+		"Not configured: ask one question with AskUserQuestion",
+		"configure now, or continue with the built-in defaults",
+		"On yes: call ralphex-setup on its configure path",
+		"Do not ask again in this conversation",
+		"Ask the question at most once in a conversation",
+		"`$ralphex-setup`",
+		// the check never writes
+		"It reads files only. It never writes them.",
+	} {
+		assert.Contains(t, cfg, want)
+	}
+
+	// the superseded sentence of change request c2 is gone from the whole skill
+	assert.NotContains(t, body, "no need for setup")
+	assert.NotContains(t, body, "Do not start setup for it")
+	assert.NotContains(t, body, "nothing needs configuration")
+
+	assert.Contains(t, fm.Description, "checks that ralphex is configured")
 }
 
 func TestRalphexSkill_UpgradeCheck(t *testing.T) {

@@ -1,6 +1,6 @@
 ---
 name: ralphex
-description: This skill should be used when the user runs "/ralphex" or "$ralphex", or asks "what is ralphex", "run a plan with ralphex", "ralphex review", "ralphex modes", "how do I use ralphex", "execute this plan autonomously with ralphex" or "review my branch with ralphex". It checks that ralphex is installed (and starts the ralphex-setup skill when it is not), offers an upgrade when a newer release exists, then explains what ralphex does, its modes and how to run them.
+description: This skill should be used when the user runs "/ralphex" or "$ralphex", or asks "what is ralphex", "run a plan with ralphex", "ralphex review", "ralphex modes", "how do I use ralphex", "execute this plan autonomously with ralphex" or "review my branch with ralphex". It checks that ralphex is installed (and starts the ralphex-setup skill when it is not), offers an upgrade when a newer release exists, checks that ralphex is configured (and offers the configure path of ralphex-setup when it is not), then explains what ralphex does, its modes and how to run them.
 argument-hint: "[question | mode | plan file]"
 allowed-tools: Bash, Read, Grep, Glob, AskUserQuestion, Skill
 ---
@@ -9,7 +9,7 @@ allowed-tools: Bash, Read, Grep, Glob, AskUserQuestion, Skill
 
 ralphex runs an implementation plan task by task, each task in a fresh agent session. After the tasks it runs multi-agent code reviews. The user writes a plan, starts ralphex and walks away.
 
-Work through the steps in order. Answer the request of the user after Step 2.
+Work through the steps in order. Answer the request of the user after Step 3.
 
 ## Step 1: Install check
 
@@ -30,14 +30,15 @@ The setup skill asks the user for a yes before it runs any install command. When
 
 ### When this skill calls ralphex-setup (skip rule)
 
-When ralphex is installed and nothing needs configuration, do NOT call ralphex-setup. Go straight to the request of the user and ask no setup question. Call ralphex-setup only in these four cases:
+When ralphex is installed and configured, and the user does not ask for install, upgrade or reconfigure, do NOT call ralphex-setup and ask no setup question. Go straight to the request of the user. Call ralphex-setup only in these five cases:
 
 1. ralphex is not installed.
 2. A tool that the request needs is missing: no usable agent CLI (`claude`, or `codex` when the codex executor is configured).
-3. The user asks to install, upgrade or configure.
+3. The user asks to install, upgrade, configure or reconfigure.
 4. The upgrade check below finds a newer release and the user answers yes.
+5. ralphex is not configured and the user answers yes to the configuration question below.
 
-A missing `.ralphex/` folder or config file is no need for setup, because ralphex works with its built-in defaults. Do not start setup for it.
+"Not configured" does not block the request. When the user answers no to the configuration question, go on with the built-in defaults.
 
 ## Step 2: Upgrade check
 
@@ -58,6 +59,32 @@ Limits:
 - With no network, or with a version that cannot be compared (a development build, or a version without the `-windows.N` suffix), say nothing and continue.
 - Never upgrade without a yes.
 - Do not offer the upgrade while a ralphex run is active. Check for a running process: Unix `pgrep -x ralphex.windows` and `pgrep -x ralphex`; Windows `Get-Process ralphex.windows,ralphex -ErrorAction SilentlyContinue`.
+
+## Step 3: Configuration check
+
+Run this check only when ralphex is installed. It reads files only. It never writes them.
+
+ralphex counts as configured when at least one of these files has an active setting:
+
+- `.ralphex/config` in the repository.
+- The global config file: `~/.config/ralphex/config`, or `config` in the folder of `RALPHEX_CONFIG_DIR` when that variable is set.
+
+An active setting is a line that is not empty and does not start with `#` or `;`, for example `plan_model = opus`, also inside an INI section. A section header such as `[ralphex]` alone is not a setting. A file with only comments or blank lines does not count, because ralphex installs its config as a commented template. A missing file does not count.
+
+Check a file with a command (replace `<file>` with the path):
+
+- Unix shell: `grep -Evq '^[[:space:]]*([#;[]|$)' <file>` (exit code 0 means an active setting exists)
+- Windows PowerShell: `Select-String -Path <file> -Pattern '^\s*[^#;\s\[]' -Quiet` (True means an active setting exists)
+
+Apply one of three rules:
+
+1. Configured, and the user does not ask to reconfigure: do NOT call ralphex-setup. Ask no setup question. Go straight to the request.
+2. Configured, and the user asks to reconfigure: call ralphex-setup on its configure path (Skill tool with `ralphex-setup` in Claude Code, `$ralphex-setup` in Codex).
+3. Not configured: ask one question with AskUserQuestion: configure now, or continue with the built-in defaults.
+   - On yes: call ralphex-setup on its configure path. When it is complete, continue with the original request.
+   - On no: continue at once. Do not ask again in this conversation.
+
+Ask the question at most once in a conversation.
 
 ## What ralphex does
 
