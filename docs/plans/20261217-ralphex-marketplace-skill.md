@@ -27,6 +27,12 @@ Add one plugin, named ralphex, that Claude Code and Codex users install from thi
 - Invocation: /ralphex and /ralphex-setup in Claude Code (the namespaced form /ralphex:ralphex-setup also works when names clash), $ralphex and $ralphex-setup in Codex. The docs state this.
 - Skills never run a destructive command without asking, never write to ~/.codex, and ask before editing any config file.
 
+## Safety rules for every task (autopilot)
+
+- Run each test or smoke test with your own folder: make it with `mktemp -d`, keep it in a variable with a new name (for example `TMP_STATE`) and use it inside one shell call.
+- Never delete or write the live autopilot state folder (`~/.local/state/autopilot`), a flow file, the state mirror or the worktree of another story.
+- Never run `rm` on this worktree, the state root or the mirror, or on `AUTOPILOT_STATE_DIR` or another variable that the runner set.
+
 ## Implementation Steps
 
 ### Task 1: Create the plugin manifests and marketplace files
@@ -38,12 +44,12 @@ Add one plugin, named ralphex, that Claude Code and Codex users install from thi
 - Create: `plugin/.codex-plugin/plugin.json`
 - Create: `plugin/plugin_test.go` (package plugin_test, tests only)
 
-- [ ] write the Claude marketplace file: name ralphex, owner svtlv, one plugin ralphex with source ./plugin and a description
-- [ ] write the Codex marketplace file: name ralphex, interface displayName, one plugin with source local path ./plugin, policy AVAILABLE and ON_INSTALL, category Productivity
-- [ ] write both plugin.json files with name ralphex, version 0.1.0, description, author, homepage, repository https://github.com/svtlv/ralphex, license MIT, keywords; the Codex file adds "skills": "./skills/"
-- [ ] write tests: all four files parse as JSON; plugin names and versions agree across the four files; each marketplace source path resolves to a directory that holds the plugin manifest; the Claude and Codex descriptions are equal; a negative case in t.TempDir() with a mismatched version fails the same checker function
-- [ ] test rule: each test uses its own new folder (t.TempDir() in Go, mktemp -d in shell) and never deletes or writes the autopilot state folder, a flow file or another worktree
-- [ ] run project test suite - must pass before task 2
+- [x] write the Claude marketplace file: name ralphex, owner svtlv, one plugin ralphex with source ./plugin and a description
+- [x] write the Codex marketplace file: name ralphex, interface displayName, one plugin with source local path ./plugin, policy AVAILABLE and ON_INSTALL, category Productivity
+- [x] write both plugin.json files with name ralphex, version 0.1.0, description, author, homepage, repository https://github.com/svtlv/ralphex, license MIT, keywords; the Codex file adds "skills": "./skills/"
+- [x] write tests: all four files parse as JSON; plugin names and versions agree across the four files; each marketplace source path resolves to a directory that holds the plugin manifest; the Claude and Codex descriptions are equal; a negative case in t.TempDir() with a mismatched version fails the same checker function
+- [x] test rule: each test uses its own new folder (t.TempDir() in Go, mktemp -d in shell) and never deletes or writes the autopilot state folder, a flow file or another worktree
+- [x] run project test suite - must pass before task 2
 
 ### Task 2: Write the ralphex skill (learn and use)
 
