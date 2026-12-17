@@ -629,6 +629,220 @@ func TestRalphexSkill_UpgradeCheck(t *testing.T) {
 	}
 }
 
+// loadSetupSkill reads plugin/skills/ralphex-setup/SKILL.md and returns its frontmatter and body.
+func loadSetupSkill(t *testing.T) (skillFrontmatter, string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), "plugin", "skills", "ralphex-setup", "SKILL.md"))
+	require.NoError(t, err)
+	fm, body, err := splitSkill(string(data))
+	require.NoError(t, err)
+	return fm, body
+}
+
+func TestSetupSkill_Frontmatter(t *testing.T) {
+	fm, _ := loadSetupSkill(t)
+	assert.Equal(t, "ralphex-setup", fm.Name, "name must equal the directory name")
+	assert.NotEmpty(t, fm.Description)
+
+	for _, phrase := range []string{"/ralphex-setup", "install ralphex", "upgrade ralphex", "configure ralphex for this repo"} {
+		assert.Contains(t, fm.Description, phrase)
+	}
+
+	tools := strings.Split(fm.AllowedTools, ",")
+	for i := range tools {
+		tools[i] = strings.TrimSpace(tools[i])
+	}
+	for _, want := range []string{"Bash", "Read", "Write", "Edit", "Glob", "Grep", "AskUserQuestion"} {
+		assert.Contains(t, tools, want)
+	}
+}
+
+func TestSetupSkill_Sections(t *testing.T) {
+	_, body := loadSetupSkill(t)
+	for _, heading := range []string{
+		"Step 1: First question",
+		"Learn path",
+		"Install and upgrade path",
+		"Repository detection",
+		"Configure path",
+		"Docker and Bedrock",
+	} {
+		assert.NotEmpty(t, section(body, heading), "missing section %q", heading)
+	}
+	// the install, upgrade and configure paths are all present
+	install := section(body, "Install and upgrade path")
+	assert.Contains(t, install, "### Choose a method")
+	assert.Contains(t, install, "### Upgrade path")
+}
+
+func TestSetupSkill_FirstQuestion(t *testing.T) {
+	_, body := loadSetupSkill(t)
+	first := section(body, "Step 1: First question")
+
+	for _, want := range []string{
+		"AskUserQuestion",
+		"learn, install or upgrade, or configure this repository",
+		"go straight to the install path",
+		"tell it at the end that the setup is complete",
+		"continues with the original request",
+	} {
+		assert.Contains(t, first, want)
+	}
+	assert.Contains(t, section(body, "Learn path"), "ralphex skill")
+}
+
+func TestSetupSkill_InstallMethodsExistInREADME(t *testing.T) {
+	_, body := loadSetupSkill(t)
+	install := section(body, "Install and upgrade path")
+	readme := readRepoFile(t, "README.md")
+
+	// every install method of the skill, with the token that the README carries for it
+	methods := []string{
+		"brew install --cask ralphex.windows",
+		"scripts/install.sh",
+		"scripts/install-windows.ps1",
+		"go install github.com/svtlv/ralphex/cmd/ralphex.windows@windows",
+		"sudo apt install",
+		"sudo dnf install",
+		"RALPHEX_VERSION",
+		"RALPHEX_INSTALL_DIR",
+	}
+	for _, token := range methods {
+		assert.Contains(t, install, token, "skill misses install token %q", token)
+		assert.Contains(t, readme, token, "README misses install token %q", token)
+	}
+	assert.Contains(t, body, "scripts/ralphex-dk.sh")
+	assert.Contains(t, readme, "scripts/ralphex-dk.sh")
+	assert.Contains(t, section(body, "Docker and Bedrock"), "docs/bedrock-setup.md")
+	assert.FileExists(t, filepath.Join(repoRoot(t), "docs", "bedrock-setup.md"))
+	assert.FileExists(t, filepath.Join(repoRoot(t), "scripts", "ralphex-dk.sh"))
+	assert.FileExists(t, filepath.Join(repoRoot(t), "scripts", "install.sh"))
+	assert.FileExists(t, filepath.Join(repoRoot(t), "scripts", "install-windows.ps1"))
+
+	// the skill explains why it checks both program names and names the detection forms
+	for _, want := range []string{
+		"installs the binary as `ralphex`",
+		"`ralphex.windows`",
+		"command -v ralphex.windows ralphex",
+		"Get-Command ralphex.windows",
+		"where.exe",
+		"--version",
+		"command -v claude codex fzf",
+	} {
+		assert.Contains(t, install, want)
+	}
+	assert.Contains(t, install, "Run no install command without a yes")
+}
+
+func TestSetupSkill_UpgradePath(t *testing.T) {
+	_, body := loadSetupSkill(t)
+	upgrade := section(body, "Install and upgrade path")
+	_, upgrade, ok := strings.Cut(upgrade, "### Upgrade path")
+	require.True(t, ok)
+
+	for _, want := range []string{
+		"https://github.com/svtlv/ralphex/releases",
+		"vX.Y.Z-windows.N",
+		"Never use upstream tags without the `-windows.N` suffix",
+		"as numbers",
+		"`windows.10` is newer than `windows.9`",
+		"cannot be compared",
+		"development build",
+		"Do not claim that ralphex is current or outdated",
+		"Ask for a yes before you run the command",
+		"Do not upgrade while a ralphex run is active",
+		"tell the ralphex skill that the upgrade is complete",
+	} {
+		assert.Contains(t, upgrade, want)
+	}
+}
+
+func TestSetupSkill_RepositoryDetection(t *testing.T) {
+	_, body := loadSetupSkill(t)
+	detect := section(body, "Repository detection")
+
+	for _, want := range []string{
+		"git rev-parse --show-toplevel",
+		"git branch --show-current",
+		"git symbolic-ref refs/remotes/origin/HEAD",
+		"`main`",
+		"`master`",
+		"`.ralphex/config`",
+		"`~/.config/ralphex/config`",
+		"`RALPHEX_CONFIG_DIR`",
+		"at least one active setting",
+		"A commented template does not count",
+		"`docs/plans/`",
+		"test command",
+		"lint command",
+		"Write nothing in this step",
+	} {
+		assert.Contains(t, detect, want)
+	}
+}
+
+func TestSetupSkill_ConfigurePath(t *testing.T) {
+	_, body := loadSetupSkill(t)
+	cfg := section(body, "Configure path")
+	require.NotEmpty(t, cfg)
+
+	// the first step shows the current settings and asks keep it or change it
+	stepA, _, ok := strings.Cut(cfg, "### Step B")
+	require.True(t, ok)
+	for _, want := range []string{
+		"Show the current active settings first",
+		"the active lines of each file, with the file path",
+		"keep it, or change it",
+		"On keep it: change no file",
+		"On change it",
+		"skip this question and go straight to Step B",
+	} {
+		assert.Contains(t, stepA, want)
+	}
+
+	for _, want := range []string{
+		"`<program> --init`",
+		"Uncomment only the chosen lines",
+		"Show the diff before you write",
+		"Never overwrite a customized file without asking",
+		"Never put a secret",
+		"Do not invent options",
+	} {
+		assert.Contains(t, cfg, want)
+	}
+
+	// a commented-only file is no configuration (also in the detection step)
+	assert.Contains(t, section(body, "Repository detection"), "A commented template does not count")
+	assert.False(t, hasActiveSetting("# plan_model = opus\n"))
+}
+
+func TestSetupSkill_ConfigOptionsExist(t *testing.T) {
+	_, body := loadSetupSkill(t)
+	cfg := section(body, "Configure path")
+	defaults := readRepoFile(t, "pkg/config/defaults/config")
+
+	options := regexp.MustCompile("`([a-z]+(?:_[a-z]+)+)`").FindAllStringSubmatch(cfg, -1)
+	require.NotEmpty(t, options)
+	seen := map[string]bool{}
+	for _, m := range options {
+		seen[m[1]] = true
+		assert.Contains(t, defaults, m[1], "option %s of the skill is not in pkg/config/defaults/config", m[1])
+	}
+	for _, want := range []string{
+		"plan_model", "task_model", "review_model", "external_review_tool", "use_worktree",
+		"finalize_enabled", "notify_channels", "wait_on_limit", "session_timeout", "idle_timeout", "default_branch",
+	} {
+		assert.True(t, seen[want], "skill does not name option %s", want)
+	}
+}
+
+func TestSetupSkill_Safety(t *testing.T) {
+	_, body := loadSetupSkill(t)
+	assert.Contains(t, body, "never writes to `~/.codex`")
+	assert.Contains(t, body, "asks before every command that changes something")
+	assert.Contains(t, body, "never puts a secret in the repository")
+}
+
 // secretPatterns match literals that must never appear in a skill file.
 var secretPatterns = []*regexp.Regexp{
 	regexp.MustCompile(`API_KEY=`),
