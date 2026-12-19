@@ -25,11 +25,13 @@ The linked records contain the requirements and the `worth` decisions. This orde
    Start Claude without unused plugins, skills and connectors. Check first if `claude_args` is sufficient.
 9. [Shorter CLAUDE.md](20261208-claude-md-size.md).
    Keep the upstream sync simple. Decide first where the change goes.
+10. [Use CODEX_HOME for rollout lookup](rollout-lookup-ignores-codex-home.md).
+    The earlier deferred record below requests the same result. Resolve the different value decisions before consolidation; the code still uses the default home.
 
 ## Feature work (`worth: yes`)
 
-10. [Marketplace skill for Claude and Codex](ralphex-marketplace-skill.md).
-    Add a skill and marketplace manifest so users can install, configure and use ralphex through `/ralphex` or `/ralphex-setup`.
+11. [Marketplace skill for Claude and Codex](ralphex-marketplace-skill.md).
+    [PR #39](https://github.com/svtlv/ralphex/pull/39) proposes the implementation. Keep the item open until the default branch meets all acceptance criteria.
 
 ## Design decisions (`worth: maybe`, not rejected)
 
@@ -62,6 +64,8 @@ The linked records contain the requirements and the `worth` decisions. This orde
 - [Plan restart can select another plan](20261207-plan-restart-can-select-another-plan.md)
 - [Plan progress name collision](20261207-plan-progress-name-collision.md)
 - [Plan run and design run share a progress file](20261207-progress-name-of-plan-file-and-task.md)
+- [Verify the Go image archive checksum](go-image-archive-not-checksum-verified.md)
+- [Pin the Go image linter installer and version](go-image-golangci-installer-unpinned.md)
 
 ## Existing plans
 
