@@ -478,6 +478,37 @@ Started: 2026-01-22 10:30:00
 		assert.Equal(t, repo, sessions[0].DirPath, "the copied project path must be the repository")
 	})
 
+	// sessions under .ralphex/progress were labeled with the progress dir, not the repository
+	t.Run("derives the project from the progress directory layout", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		repo := filepath.Join(tmpDir, "myrepo")
+		progressDir := filepath.Join(repo, ".ralphex", "progress")
+		require.NoError(t, os.MkdirAll(progressDir, 0o750))
+		progressPath := filepath.Join(progressDir, "progress-test-plan.txt")
+		progressContent := "# Ralphex Progress Log\nPlan: docs/plans/test-plan.md\nBranch: feature-branch\n" +
+			"Mode: full\nStarted: 2026-01-22 10:30:00\n------------------------------------------------------------\n"
+		require.NoError(t, os.WriteFile(progressPath, []byte(progressContent), 0o600))
+
+		sm := NewSessionManager()
+		defer sm.Close()
+		_, err := sm.DiscoverRecursive(tmpDir)
+		require.NoError(t, err)
+
+		srv, err := NewServerWithSessions(ServerConfig{Port: 8080}, sm)
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/sessions", http.NoBody)
+		w := httptest.NewRecorder()
+		srv.handleSessions(w, req)
+
+		var sessions []SessionInfo
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &sessions))
+		require.Len(t, sessions, 1)
+		assert.Equal(t, "myrepo", sessions[0].Dir,
+			"the project name must come from the repository, not from the progress directory")
+		assert.Equal(t, repo, sessions[0].DirPath, "the copied project path must be the repository")
+	})
+
 	t.Run("rejects non-GET methods", func(t *testing.T) {
 		sm := NewSessionManager()
 		defer sm.Close()

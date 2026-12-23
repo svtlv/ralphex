@@ -238,7 +238,7 @@ ralphex --codex --pass-claude-md docs/plans/feature.md
 
 **How it differs from `codex-as-claude.sh`:** the `--codex` flag is the native codex path. It calls the codex CLI directly and configures multi-agent reviews through additive `-c` flag overrides on the codex command line. Review prompts are shared with claude. The `{{agent:<name>}}` expansion produces `spawn_agent` calls for codex and Task-tool calls for claude at runtime. The `scripts/codex-as-claude/codex-as-claude.sh` wrapper still exists for backwards compatibility. It translates codex JSONL output into Claude stream-json events, which adds overhead and keeps Claude-flavored prompt vocabulary in front of a codex model.
 
-**Project CLAUDE.md passthrough (`--pass-claude-md`):** adds `-c project_doc_fallback_filenames=["CLAUDE.md"]` to the codex invocation so codex's native AGENTS.md walk picks up the project-level `./CLAUDE.md` file. This works for project-level CLAUDE.md only. For user-level `~/.claude/CLAUDE.md`, ralphex never modifies the user's `~/.codex/` directory. If `~/.claude/CLAUDE.md` exists and `~/.codex/AGENTS.md` does not, ralphex prints a one-time hint suggesting `ln -s ~/.claude/CLAUDE.md ~/.codex/AGENTS.md` and continues; the user opts in by running the command themselves.
+**Project CLAUDE.md passthrough (`--pass-claude-md`):** adds `-c project_doc_fallback_filenames=["CLAUDE.md"]` to the codex invocation so codex's native AGENTS.md walk picks up the project-level `./CLAUDE.md` file. This works for project-level CLAUDE.md only. For user-level `~/.claude/CLAUDE.md`, ralphex never modifies the user's codex home (`$CODEX_HOME` when set, else `~/.codex/`). If `~/.claude/CLAUDE.md` exists and the codex home has neither `AGENTS.md` nor `AGENTS.override.md`, ralphex prints a one-time hint suggesting `ln -s ~/.claude/CLAUDE.md ~/.codex/AGENTS.md` for the default home. For a custom home, the hint shows only the destination path and continues; the user opts in by running the command themselves.
 
 **Configuration alternative:** instead of passing `--codex` every run, set it in `~/.config/ralphex/config` or `.ralphex/config`:
 
@@ -1424,6 +1424,8 @@ When running ralphex in Docker, your script must be accessible inside the contai
 ### Using Alternative Providers for Claude Phases
 
 The `claude_command` and `claude_args` config options let you replace Claude Code with any CLI that produces compatible `stream-json` output. This means codex, GitHub Copilot CLI, Gemini CLI, local LLMs, or any other tool can drive task execution and review phases — you just need a wrapper script that translates the tool's output format. Use `--claude-command` and `--claude-args` to choose a wrapper for a single run without changing config.
+
+To keep Claude Code and only route its requests through an Anthropic-compatible gateway, no wrapper is needed: set `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN` (with the Docker wrapper, pass them with `-E`). See [Anthropic-compatible gateways](https://github.com/umputun/ralphex/blob/master/docs/custom-providers.md#anthropic-compatible-gateways-no-wrapper-needed) for model IDs and other details.
 
 Working examples are included:
 

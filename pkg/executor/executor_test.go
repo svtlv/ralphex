@@ -13,6 +13,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/stretchr/testify/assert"
@@ -750,7 +751,8 @@ func TestSplitArgs(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := splitArgs(tc.input)
+			e := &ClaudeExecutor{}
+			got := e.splitArgs(tc.input)
 			assert.Equal(t, tc.want, got)
 		})
 	}
@@ -778,7 +780,8 @@ func TestStripFlag(t *testing.T) {
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			got := stripFlag(tc.args, tc.flag)
+			e := &ClaudeExecutor{}
+			got := e.stripFlag(tc.args, tc.flag)
 			assert.Equal(t, tc.want, got)
 		})
 	}
@@ -1830,27 +1833,39 @@ func TestClaudeExecutor_Run_IdleTimeoutFires(t *testing.T) {
 }
 
 func TestClaudeExecutor_Run_IdleTimeoutNotFiredOnContinuousOutput(t *testing.T) {
-	// continuous output keeps resetting the timer, so idle timeout never fires
-	pr, pw := io.Pipe()
+	// continuous output keeps resetting the timer, so idle timeout never fires.
+	// the 150ms gaps add up to more than the 200ms timeout, so the run completes only if each line resets
+	// the timer. the fake clock advances only while every goroutine is blocked, so a starved process
+	// cannot run the timeout out between two lines.
+	synctest.Test(t, func(t *testing.T) {
+		pr, pw := io.Pipe()
+		writerDone := make(chan struct{})
 
-	mock := &mocks.CommandRunnerMock{
-		RunFunc: func(_ context.Context, _ string, _ ...string) (io.Reader, func() error, error) {
-			go func() {
-				defer pw.Close()
-				for range 5 {
-					fmt.Fprintln(pw, `{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}`)
-					time.Sleep(30 * time.Millisecond) // well within idle timeout
-				}
-			}()
-			return pr, func() error { return nil }, nil
-		},
-	}
+		mock := &mocks.CommandRunnerMock{
+			RunFunc: func(_ context.Context, _ string, _ ...string) (io.Reader, func() error, error) {
+				go func() {
+					defer close(writerDone)
+					defer pw.Close()
+					for range 5 {
+						fmt.Fprintln(pw, `{"type":"content_block_delta","delta":{"type":"text_delta","text":"x"}}`)
+						time.Sleep(150 * time.Millisecond)
+					}
+				}()
+				return pr, func() error {
+					pr.Close() // unblocks the writer if the run ended early
+					<-writerDone
+					return nil
+				}, nil
+			},
+		}
 
-	e := &ClaudeExecutor{cmdRunner: mock, IdleTimeout: 200 * time.Millisecond}
-	result := e.Run(context.Background(), "test prompt")
+		e := &ClaudeExecutor{cmdRunner: mock, IdleTimeout: 200 * time.Millisecond}
+		result := e.Run(t.Context(), "test prompt")
 
-	require.NoError(t, result.Error)
-	assert.Equal(t, "xxxxx", result.Output)
+		require.NoError(t, result.Error)
+		assert.Equal(t, "xxxxx", result.Output)
+		assert.False(t, result.IdleTimedOut, "IdleTimedOut should be false when output keeps coming")
+	})
 }
 
 func TestClaudeExecutor_Run_IdleTimeoutDisabledWhenZero(t *testing.T) {

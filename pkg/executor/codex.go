@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log"
 	"os"
 	"path/filepath"
@@ -803,7 +804,8 @@ func (e *CodexExecutor) startRolloutTail(parent context.Context, sessionIDCh <-c
 
 // findRolloutFile resolves the path to codex's session-rollout JSONL file
 // for the given session id. codex stores the file under
-// ~/.codex/sessions/<year>/<month>/<day>/rollout-<timestamp>-<session-id>.jsonl
+// <codex-home>/sessions/<year>/<month>/<day>/rollout-<timestamp>-<session-id>.jsonl
+// where codex-home is $CODEX_HOME when set and non-empty, ~/.codex otherwise,
 // and may take a brief moment to create it after printing the session-id
 // banner, so we poll up to ~5s. returns "" when the file cannot be located.
 func (e *CodexExecutor) findRolloutFile(ctx context.Context, sessionID string) string {
@@ -828,16 +830,17 @@ func (e *CodexExecutor) findRolloutFile(ctx context.Context, sessionID string) s
 // lookupRolloutFile does one glob for the session's rollout file, without polling.
 // returns "" when the file does not exist (yet) or the home directory is unknown.
 func (e *CodexExecutor) lookupRolloutFile(sessionID string) string {
-	home, err := os.UserHomeDir()
-	if err != nil {
+	codexHome := CodexHomeDir()
+	if codexHome == "" {
 		return ""
 	}
-	pattern := filepath.Join(home, ".codex", "sessions", "*", "*", "*", "rollout-*-"+sessionID+".jsonl")
-	matches, _ := filepath.Glob(pattern)
+	// Interpret glob syntax only below the Codex home.
+	pattern := "sessions/*/*/*/rollout-*-" + sessionID + ".jsonl"
+	matches, _ := fs.Glob(os.DirFS(codexHome), pattern)
 	if len(matches) == 0 {
 		return ""
 	}
-	return matches[0]
+	return filepath.Join(codexHome, filepath.FromSlash(matches[0]))
 }
 
 // rolloutSize returns the current size of the session's rollout file, or 0 when the file
@@ -853,6 +856,22 @@ func (e *CodexExecutor) rolloutSize(sessionID string) int64 {
 		return 0
 	}
 	return fi.Size()
+}
+
+// CodexHomeDir returns the directory codex keeps its state in: $CODEX_HOME
+// when set and non-empty, ~/.codex otherwise. this mirrors find_codex_home in
+// codex (codex-rs/utils/home-dir), so the rollout lookup and the AGENTS.md setup
+// hint use the home codex actually uses. returns "" when the home directory
+// cannot be resolved.
+func CodexHomeDir() string {
+	if dir := os.Getenv("CODEX_HOME"); dir != "" {
+		return dir
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".codex")
 }
 
 // tailRolloutFile follows codex's session rollout JSONL file like `tail -f`,
