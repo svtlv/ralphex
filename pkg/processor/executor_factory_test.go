@@ -409,6 +409,7 @@ func setIsolatedHome(t *testing.T) string {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("HOMEDRIVE", "")
 	t.Setenv("HOMEPATH", "")
+	t.Setenv("CODEX_HOME", "")
 	claudeMdHintOnce = sync.Once{}
 	return home
 }
@@ -487,21 +488,81 @@ func TestRunner_ClaudeMdSetupHint_EmitsOnce(t *testing.T) {
 }
 
 func TestRunner_ClaudeMdSetupHint_SkippedWhenCodexAgentsMdExists(t *testing.T) {
+	for _, name := range []string{"AGENTS.md", "AGENTS.override.md"} {
+		t.Run(name, func(t *testing.T) {
+			home := setIsolatedHome(t)
+
+			claudeDir := filepath.Join(home, ".claude")
+			require.NoError(t, os.MkdirAll(claudeDir, 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(claudeDir, "CLAUDE.md"), []byte("user CLAUDE.md\n"), 0o600))
+
+			codexDir := filepath.Join(home, ".codex")
+			require.NoError(t, os.MkdirAll(codexDir, 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(codexDir, name), []byte("user instructions\n"), 0o600))
+
+			var captured []string
+			log := newCapturingLogger(&captured)
+			maybeEmitClaudeMdSetupHint(log)
+
+			assert.Empty(t, captured, "hint must not emit when ~/.codex/%s already exists", name)
+		})
+	}
+}
+
+func TestRunner_ClaudeMdSetupHint_HonorsCodexHome(t *testing.T) {
+	tests := []struct {
+		name     string
+		agentsIn string // directory below the user home that holds AGENTS.md, "" for none
+		wantHint bool
+	}{
+		{name: "no AGENTS.md", wantHint: true},
+		{name: "AGENTS.md in CODEX_HOME", agentsIn: "codex home", wantHint: false},
+		{name: "AGENTS.md only in ~/.codex", agentsIn: ".codex", wantHint: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			home := setIsolatedHome(t)
+			codexHome := filepath.Join(home, "codex home") // the space checks that the path is quoted
+			t.Setenv("CODEX_HOME", codexHome)
+
+			claudeDir := filepath.Join(home, ".claude")
+			require.NoError(t, os.MkdirAll(claudeDir, 0o750))
+			require.NoError(t, os.WriteFile(filepath.Join(claudeDir, "CLAUDE.md"), []byte("user CLAUDE.md\n"), 0o600))
+			if tc.agentsIn != "" {
+				agentsDir := filepath.Join(home, tc.agentsIn)
+				require.NoError(t, os.MkdirAll(agentsDir, 0o750))
+				require.NoError(t, os.WriteFile(filepath.Join(agentsDir, "AGENTS.md"), []byte("user AGENTS.md\n"), 0o600))
+			}
+
+			var captured []string
+			maybeEmitClaudeMdSetupHint(newCapturingLogger(&captured))
+
+			if !tc.wantHint {
+				assert.Empty(t, captured, "hint must not emit when $CODEX_HOME/AGENTS.md exists")
+				return
+			}
+			require.Len(t, captured, 1, "hint must emit when $CODEX_HOME/AGENTS.md does not exist")
+			agents := fmt.Sprintf("%q", filepath.Join(codexHome, "AGENTS.md"))
+			assert.Contains(t, captured[0], "~/.claude/CLAUDE.md exists. To use it in Codex, link it to "+agents)
+			assert.NotContains(t, captured[0], "ln -s ")
+		})
+	}
+}
+
+func TestRunner_ClaudeMdSetupHint_CodexHomeIsDefault(t *testing.T) {
 	home := setIsolatedHome(t)
+	t.Setenv("CODEX_HOME", filepath.Join(home, ".codex"))
 
 	claudeDir := filepath.Join(home, ".claude")
 	require.NoError(t, os.MkdirAll(claudeDir, 0o750))
 	require.NoError(t, os.WriteFile(filepath.Join(claudeDir, "CLAUDE.md"), []byte("user CLAUDE.md\n"), 0o600))
 
-	codexDir := filepath.Join(home, ".codex")
-	require.NoError(t, os.MkdirAll(codexDir, 0o750))
-	require.NoError(t, os.WriteFile(filepath.Join(codexDir, "AGENTS.md"), []byte("user AGENTS.md\n"), 0o600))
-
 	var captured []string
-	log := newCapturingLogger(&captured)
-	maybeEmitClaudeMdSetupHint(log)
+	maybeEmitClaudeMdSetupHint(newCapturingLogger(&captured))
 
-	assert.Empty(t, captured, "hint must not emit when ~/.codex/AGENTS.md already exists")
+	require.Len(t, captured, 1)
+	assert.Contains(t, captured[0], "ln -s ~/.claude/CLAUDE.md ~/.codex/AGENTS.md")
 }
 
 func TestRunner_ClaudeMdSetupHint_SkippedWhenClaudeMdMissing(t *testing.T) {

@@ -190,9 +190,10 @@ func (cfg Config) buildCustomExecutor(log Logger) *executor.CustomExecutor {
 var claudeMdHintOnce sync.Once
 
 // maybeEmitClaudeMdSetupHint prints a one-time hint when ~/.claude/CLAUDE.md exists
-// but ~/.codex/AGENTS.md does not. ralphex never creates the symlink itself; the
-// user owns ~/.codex/. probing errors are swallowed so a missing or unreadable
-// home directory simply suppresses the hint.
+// but the codex home ($CODEX_HOME, else ~/.codex) has neither AGENTS.md nor
+// AGENTS.override.md. ralphex never creates the symlink itself; the user owns the
+// codex home. probing errors are swallowed so a missing or unreadable home directory
+// simply suppresses the hint.
 func maybeEmitClaudeMdSetupHint(log Logger) {
 	claudeMdHintOnce.Do(func() {
 		home, err := os.UserHomeDir()
@@ -200,16 +201,23 @@ func maybeEmitClaudeMdSetupHint(log Logger) {
 			return
 		}
 		claudeMd := filepath.Join(home, ".claude", "CLAUDE.md")
-		codexAgents := filepath.Join(home, ".codex", "AGENTS.md")
+		codexHome := executor.CodexHomeDir()
+		codexAgents := filepath.Join(codexHome, "AGENTS.md")
 		if !fileExists(claudeMd) {
 			return
 		}
 		if fileExists(codexAgents) {
 			return
 		}
+		if fileExists(filepath.Join(codexHome, "AGENTS.override.md")) {
+			return // codex prefers a nonblank override to AGENTS.md
+		}
+		if codexHome != filepath.Join(home, ".codex") {
+			log.Print("hint: ~/.claude/CLAUDE.md exists. To use it in Codex, link it to %q", codexAgents)
+			return
+		}
 		log.Print("hint: ~/.claude/CLAUDE.md exists but ~/.codex/AGENTS.md does not. " +
-			"to get user-level CLAUDE.md content into codex, link it: " +
-			"ln -s ~/.claude/CLAUDE.md ~/.codex/AGENTS.md")
+			"To use it in Codex, create this link: ln -s ~/.claude/CLAUDE.md ~/.codex/AGENTS.md")
 	})
 }
 
