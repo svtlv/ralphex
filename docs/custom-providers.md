@@ -2,7 +2,39 @@
 
 ralphex uses Claude Code as the primary agent for task execution and code reviews. The `claude_command` and `claude_args` configuration options allow replacing Claude Code with any CLI tool that produces compatible output — codex, Gemini CLI, local LLMs, or custom scripts. The same provider can also be selected per run with `--claude-command` and `--claude-args`.
 
-**For codex specifically, use the first-class `--codex` flag** described in the next section when you want codex to be the primary executor. The `claude_command` wrapper path remains supported for backwards compatibility and for tools without first-class integration (Gemini, Copilot, OpenCode, local LLMs).
+**For codex specifically, use the first-class `--codex` flag** described below when you want codex to be the primary executor. The `claude_command` wrapper path remains supported for backwards compatibility and for tools without first-class integration (Gemini, Copilot, OpenCode, local LLMs).
+
+To keep Claude Code and only send its requests to an Anthropic-compatible gateway, no wrapper is needed; see the next section.
+
+## Anthropic-compatible gateways (no wrapper needed)
+
+A gateway that speaks the Anthropic API, such as a LiteLLM proxy, a corporate LLM gateway or a self-hosted relay, needs no wrapper: Claude Code talks to it natively once told where it is. ralphex passes its own environment to the claude process, removing only Claude Code's per-session markers and `ANTHROPIC_API_KEY` (see below), so the standard Claude Code variables reach it unchanged:
+
+- `ANTHROPIC_BASE_URL` - the gateway endpoint
+- `ANTHROPIC_AUTH_TOKEN` - the gateway credential, sent as a bearer token
+
+Running ralphex directly:
+
+```bash
+export ANTHROPIC_BASE_URL=https://gateway.example.com
+export ANTHROPIC_AUTH_TOKEN='your-gateway-token'
+ralphex docs/plans/feature.md
+```
+
+With the Docker wrapper, pass both with `-E` (or `RALPHEX_EXTRA_ENV`). Give the token by name only, so docker inherits its value from the host environment and it never appears on the docker command line:
+
+```bash
+export ANTHROPIC_AUTH_TOKEN='your-gateway-token'
+ralphex -E ANTHROPIC_BASE_URL=https://gateway.example.com -E ANTHROPIC_AUTH_TOKEN docs/plans/feature.md
+```
+
+**Model IDs.** Gateways often use their own model names (for example `anthropic/claude-sonnet-5-5`), and Claude Code's built-in IDs then fail with a model-not-found error. Map the `opus`, `sonnet`, `haiku` and `fable` aliases to the gateway's names with `ANTHROPIC_DEFAULT_OPUS_MODEL`, `ANTHROPIC_DEFAULT_SONNET_MODEL`, `ANTHROPIC_DEFAULT_HAIKU_MODEL` and `ANTHROPIC_DEFAULT_FABLE_MODEL`, set in the environment or passed with `-E` the same way; this also covers review agents that pick a model in their frontmatter. A gateway name in `--task-model`, `--review-model` or `--plan-model` (or the matching config options) works too, because its model part goes to claude's `--model` as written. ralphex splits those values at the first colon to read an effort level, so a gateway ID that contains a colon has to go through the `ANTHROPIC_DEFAULT_*_MODEL` variables instead.
+
+**Gateways that take an API key.** Some gateways expect `ANTHROPIC_API_KEY` (the `x-api-key` header) instead of a bearer token. ralphex removes `ANTHROPIC_API_KEY` from the claude environment by default; add `--preserve-anthropic-api-key` (or `preserve_anthropic_api_key = true`) to keep it. With the Docker wrapper, also forward the key by name with `-E ANTHROPIC_API_KEY`, since the wrapper does not forward `ANTHROPIC_API_KEY` on its own.
+
+**Scope.** These variables route only the Claude phases. External codex review still runs through codex and its own configuration.
+
+**Docker wrapper limitation.** The wrapper refuses to start unless `~/.claude` (or `$CLAUDE_CONFIG_DIR`) exists on the host, and on macOS it also needs a keychain entry or a `.credentials.json` file in that directory. This applies even when the gateway handles authentication. The wrapper checks only that these are present, not that they hold a working login, so on Linux an empty directory (`mkdir -p ~/.claude`) is enough; once Claude Code runs, it sends the gateway token.
 
 ## Codex executor mode (`--codex`) — native codex path
 
@@ -49,7 +81,7 @@ Under `--codex` ralphex automatically prepends a section-level orchestration dir
 
 ### User-level CLAUDE.md
 
-`--pass-claude-md` enables project-level `./CLAUDE.md` discovery only. For user-level `~/.claude/CLAUDE.md`, ralphex never writes to the user's `~/.codex/` directory. At first `--codex --pass-claude-md` run, if `~/.claude/CLAUDE.md` exists and `~/.codex/AGENTS.md` does not, ralphex prints a one-time hint suggesting `ln -s ~/.claude/CLAUDE.md ~/.codex/AGENTS.md` and continues. The user opts in by running the command themselves.
+`--pass-claude-md` enables project-level `./CLAUDE.md` discovery only. For user-level `~/.claude/CLAUDE.md`, ralphex never writes to the user's codex home (`$CODEX_HOME` when set, else `~/.codex/`). At first `--codex --pass-claude-md` run, if `~/.claude/CLAUDE.md` exists and the codex home has neither `AGENTS.md` nor `AGENTS.override.md`, ralphex prints a one-time hint suggesting `ln -s ~/.claude/CLAUDE.md ~/.codex/AGENTS.md` (with the `$CODEX_HOME` path when that is set) and continues. The user opts in by running the command themselves.
 
 ## How it works (`claude_command` wrapper path)
 
@@ -387,7 +419,7 @@ ralphex appends `--model <m>` / `--effort <e>` per phase. The wrapper forwards `
 |---|---|
 | `off`, `minimal`, `low`, `medium`, `high`, `xhigh`, `max` | passed through verbatim |
 
-pi does not fail on a level it cannot honor, so an effort ralphex forwards is not necessarily the one that runs. `max` needs pi 0.80.6 or newer: older releases print a warning and run at their own default level instead. Any pi version clamps the level to what the selected model exposes. The wrapper replays pi's stderr after the run ends, so that warning appears in the log only once the work is done.
+pi does not fail on a level it cannot honor, so an effort ralphex forwards is not necessarily the one that runs. `max` needs pi 0.80.6 or newer: older releases print a warning and run at their own default level instead. Any pi version clamps the level to what the selected model exposes. The wrapper replays pi's stderr after the run ends, so that warning appears in the log only once the work is done. pi 0.99.0 and newer record the level each response ran at, and the wrapper compares it with the requested one: on the first response that ran at a different level it writes `warning: pi ran at thinking level <effective>, not the requested <requested>` to the log. The warning comes when that response's message ends, never before the run starts, so it can appear just above the response's last line, and older pi releases do not report the level, so they get no warning.
 
 ### Event translation
 

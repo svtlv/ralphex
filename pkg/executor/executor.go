@@ -180,81 +180,6 @@ func (r *execClaudeRunner) Run(ctx context.Context, name string, args ...string)
 	return stdout, cleanup.Wait, nil
 }
 
-// splitArgs splits a space-separated argument string into a slice.
-// handles quoted strings (both single and double quotes).
-func splitArgs(s string) []string {
-	var args []string
-	var current strings.Builder
-	var inQuote rune
-	var escaped bool
-
-	for _, r := range s {
-		if escaped {
-			current.WriteRune(r)
-			escaped = false
-			continue
-		}
-
-		if r == '\\' {
-			escaped = true
-			continue
-		}
-
-		if r == '"' || r == '\'' {
-			switch { //nolint:staticcheck // cannot use tagged switch because we compare with both inQuote and r
-			case inQuote == 0:
-				inQuote = r
-			case inQuote == r:
-				inQuote = 0
-			default:
-				current.WriteRune(r)
-			}
-			continue
-		}
-
-		if r == ' ' && inQuote == 0 {
-			if current.Len() > 0 {
-				args = append(args, current.String())
-				current.Reset()
-			}
-			continue
-		}
-
-		current.WriteRune(r)
-	}
-
-	if current.Len() > 0 {
-		args = append(args, current.String())
-	}
-
-	return args
-}
-
-// stripFlag removes all occurrences of a flag and its value from args. Handles three forms:
-// "--flag value" (space-separated, skips next element only if it doesn't look like another flag),
-// "--flag=value" (single token), and a bare "--flag" with no following value. Returns a new slice.
-// The "looks like another flag" heuristic (starts with "-") preserves unrelated flags that happen
-// to follow a malformed bare "--flag" in the middle of args.
-func stripFlag(args []string, flag string) []string {
-	prefix := flag + "="
-	result := make([]string, 0, len(args))
-	for i := 0; i < len(args); i++ {
-		if args[i] == flag {
-			// space form: skip the next token only if it's an actual value, not another flag
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
-				i++
-			}
-			continue
-		}
-		if strings.HasPrefix(args[i], prefix) {
-			// equals form: drop the single token "--flag=value"
-			continue
-		}
-		result = append(result, args[i])
-	}
-	return result
-}
-
 // stripSessionSelectors removes the configured session selectors: --continue, --fork-session, and the
 // short flags -c and -r, bare or inside a cluster such as -cp, -cd or -pr<id>. claude rejects them
 // together with --session-id (or --resume) unless --fork-session is set, and --fork-session itself
@@ -460,20 +385,20 @@ func (e *ClaudeExecutor) runClaude(ctx context.Context, prompt string, spec Sess
 	// inject --model flag if a model override is configured;
 	// strip any existing --model from args to avoid duplicate/conflicting flags
 	if e.Model != "" {
-		args = stripFlag(args, "--model")
+		args = e.stripFlag(args, "--model")
 		args = append(args, "--model", e.Model)
 	}
 	// inject --effort flag if an effort override is configured;
 	// strip any existing --effort from args to avoid duplicate/conflicting flags
 	if e.Effort != "" {
-		args = stripFlag(args, "--effort")
+		args = e.stripFlag(args, "--effort")
 		args = append(args, "--effort", e.Effort)
 	}
 	// inject the session flag next to --model/--effort so it stays after any "--" separator a
 	// launcher such as agrouter uses; strip configured copies to avoid conflicting flags
 	if spec.ID != "" {
-		args = stripFlag(args, "--session-id")
-		args = stripFlag(args, "--resume")
+		args = e.stripFlag(args, "--session-id")
+		args = e.stripFlag(args, "--resume")
 		args = stripSessionSelectors(args)
 		if spec.Resume {
 			args = append(args, "--resume", spec.ID)
@@ -563,13 +488,88 @@ func (e *ClaudeExecutor) NewSessionID() string {
 // and --print injection.
 func (e *ClaudeExecutor) configuredArgs() []string {
 	if e.ArgsSet || e.Args != "" {
-		return splitArgs(e.Args)
+		return e.splitArgs(e.Args)
 	}
 	return []string{
 		"--dangerously-skip-permissions",
 		"--output-format", "stream-json",
 		"--verbose",
 	}
+}
+
+// splitArgs splits a space-separated argument string into a slice.
+// handles quoted strings (both single and double quotes).
+func (e *ClaudeExecutor) splitArgs(s string) []string {
+	var args []string
+	var current strings.Builder
+	var inQuote rune
+	var escaped bool
+
+	for _, r := range s {
+		if escaped {
+			current.WriteRune(r)
+			escaped = false
+			continue
+		}
+
+		if r == '\\' {
+			escaped = true
+			continue
+		}
+
+		if r == '"' || r == '\'' {
+			switch { //nolint:staticcheck // cannot use tagged switch because we compare with both inQuote and r
+			case inQuote == 0:
+				inQuote = r
+			case inQuote == r:
+				inQuote = 0
+			default:
+				current.WriteRune(r)
+			}
+			continue
+		}
+
+		if r == ' ' && inQuote == 0 {
+			if current.Len() > 0 {
+				args = append(args, current.String())
+				current.Reset()
+			}
+			continue
+		}
+
+		current.WriteRune(r)
+	}
+
+	if current.Len() > 0 {
+		args = append(args, current.String())
+	}
+
+	return args
+}
+
+// stripFlag removes all occurrences of a flag and its value from args. Handles three forms:
+// "--flag value" (space-separated, skips next element only if it doesn't look like another flag),
+// "--flag=value" (single token), and a bare "--flag" with no following value. Returns a new slice.
+// The "looks like another flag" heuristic (starts with "-") preserves unrelated flags that happen
+// to follow a malformed bare "--flag" in the middle of args.
+func (e *ClaudeExecutor) stripFlag(args []string, flag string) []string {
+	prefix := flag + "="
+	result := make([]string, 0, len(args))
+	for i := 0; i < len(args); i++ {
+		if args[i] == flag {
+			// space form: skip the next token only if it's an actual value, not another flag
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "-") {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(args[i], prefix) {
+			// equals form: drop the single token "--flag=value"
+			continue
+		}
+		result = append(result, args[i])
+	}
+	return result
 }
 
 // claudeRunOutcome records process state that is not available while parsing the
@@ -747,34 +747,34 @@ func (e *ClaudeExecutor) extractDiagnostic(event *streamEvent) string {
 	case "assistant":
 		if event.IsAPIErrorMessage || event.Error != "" {
 			if text := e.extractText(event); text != "" {
-				return formatStructuredError(event.APIErrorStatus, text)
+				return e.formatStructuredError(event.APIErrorStatus, text)
 			}
-			return formatStructuredError(event.APIErrorStatus, event.Error, event.Description)
+			return e.formatStructuredError(event.APIErrorStatus, event.Error, event.Description)
 		}
 	case "result":
 		// a string-valued result is normally a session summary that extractText drops,
 		// so error prose arriving only there would be lost. capture it, but only when the
 		// record authenticates itself as an error: treating every result string as
 		// diagnostic would readmit the quoted-summary false positive.
-		if isErrorResult(event) {
-			if text := extractResultText(event.Result); text != "" {
-				return formatStructuredError(event.APIErrorStatus, text)
+		if e.isErrorResult(event) {
+			if text := e.extractResultText(event.Result); text != "" {
+				return e.formatStructuredError(event.APIErrorStatus, text)
 			}
-			return formatStructuredError(event.APIErrorStatus, event.Error, event.Description)
+			return e.formatStructuredError(event.APIErrorStatus, event.Error, event.Description)
 		}
 	case "system":
 		if strings.Contains(event.Subtype, "error") {
-			return formatStructuredError(event.ErrorStatus, event.Error, event.Description)
+			return e.formatStructuredError(event.ErrorStatus, event.Error, event.Description)
 		}
 	case "error":
-		if text := extractResultText(event.Result); text != "" {
+		if text := e.extractResultText(event.Result); text != "" {
 			return text
 		}
 		statusCode := event.APIErrorStatus
 		if statusCode == 0 {
 			statusCode = event.ErrorStatus
 		}
-		return formatStructuredError(statusCode, event.Error, event.Description)
+		return e.formatStructuredError(statusCode, event.Error, event.Description)
 	}
 	return ""
 }
@@ -784,11 +784,11 @@ func (e *ClaudeExecutor) extractDiagnostic(event *streamEvent) string {
 // successful result can carry a terminal reason of its own. subtype is never consulted:
 // Claude Code has been observed emitting subtype:"success" on a genuine rate-limit
 // result, so is_error and the error fields are the authoritative signals.
-func isErrorResult(event *streamEvent) bool {
+func (e *ClaudeExecutor) isErrorResult(event *streamEvent) bool {
 	return event.IsError || event.TerminalReason == "api_error" || event.APIErrorStatus != 0
 }
 
-func formatStructuredError(statusCode int, parts ...string) string {
+func (e *ClaudeExecutor) formatStructuredError(statusCode int, parts ...string) string {
 	var result []string
 	if statusCode != 0 {
 		result = append(result, fmt.Sprintf("API Error: %d", statusCode))
@@ -857,12 +857,12 @@ func (e *ClaudeExecutor) extractText(event *streamEvent) string {
 		if err := json.Unmarshal(event.Result, &resultStr); err == nil {
 			return "" // skip session summary - content already streamed
 		}
-		return extractResultText(event.Result)
+		return e.extractResultText(event.Result)
 	}
 	return ""
 }
 
-func extractResultText(result json.RawMessage) string {
+func (e *ClaudeExecutor) extractResultText(result json.RawMessage) string {
 	if len(result) == 0 {
 		return ""
 	}

@@ -1905,6 +1905,7 @@ func TestCodexExecutor_tailRolloutFile_streamsAssistantMessages(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
 	sessionID := "019e3bbe-9788-79f1-b668-deadbeefcafe"
 	dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "18")
 	require.NoError(t, os.MkdirAll(dir, 0o750))
@@ -1980,6 +1981,7 @@ func TestCodexExecutor_findRolloutFile(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
 	e := &CodexExecutor{}
 
 	t.Run("returns empty when no file", func(t *testing.T) {
@@ -1998,6 +2000,52 @@ func TestCodexExecutor_findRolloutFile(t *testing.T) {
 
 		got := e.findRolloutFile(context.Background(), sessionID)
 		assert.Equal(t, path, got)
+	})
+
+	t.Run("honors CODEX_HOME", func(t *testing.T) {
+		codexHome := t.TempDir()
+		t.Setenv("CODEX_HOME", codexHome)
+		sessionID := "019e3bbe-9788-79f1-b668-333333333333"
+
+		// plant the same session under both roots: the one codex actually
+		// writes (CODEX_HOME) must win over the default ~/.codex copy.
+		write := func(root string) string {
+			t.Helper()
+			dir := filepath.Join(root, "sessions", "2026", "12", "13")
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			path := filepath.Join(dir, "rollout-2026-12-13T09-00-00-"+sessionID+".jsonl")
+			require.NoError(t, os.WriteFile(path, nil, 0o600))
+			return path
+		}
+		want := write(codexHome)
+		write(filepath.Join(home, ".codex"))
+
+		got := e.findRolloutFile(context.Background(), sessionID)
+		assert.Equal(t, want, got)
+	})
+
+	t.Run("reads CODEX_HOME literally, not as a glob pattern", func(t *testing.T) {
+		base := t.TempDir()
+		codexHome := filepath.Join(base, "home[1]")
+		t.Setenv("CODEX_HOME", codexHome)
+		sessionID := "019e3bbe-9788-79f1-b668-444444444444"
+
+		write := func(root string) string {
+			t.Helper()
+			dir := filepath.Join(root, "sessions", "2026", "12", "13")
+			require.NoError(t, os.MkdirAll(dir, 0o750))
+			path := filepath.Join(dir, "rollout-2026-12-13T09-00-00-"+sessionID+".jsonl")
+			require.NoError(t, os.WriteFile(path, nil, 0o600))
+			return path
+		}
+		// "home[1]" read as a pattern matches "home1", which codex never writes to
+		want := write(codexHome)
+		write(filepath.Join(base, "home1"))
+
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		got := e.findRolloutFile(ctx, sessionID)
+		assert.Equal(t, want, got)
 	})
 
 	t.Run("respects ctx cancellation", func(t *testing.T) {
@@ -2582,6 +2630,7 @@ func TestCodexExecutor_rolloutSize(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
 	e := &CodexExecutor{}
 
 	assert.Zero(t, e.rolloutSize(resumeTestSessionID), "missing file starts at zero")
@@ -2597,9 +2646,11 @@ func TestCodexExecutor_RunSession_resumeTailsOnlyNewRecords(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	codexHome := filepath.Join(home, "codex [test]")
+	t.Setenv("CODEX_HOME", codexHome)
 	t.Setenv("RALPHEX_DOCKER", "")
 
-	dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "18")
+	dir := filepath.Join(codexHome, "sessions", "2026", "05", "18")
 	require.NoError(t, os.MkdirAll(dir, 0o750))
 	path := filepath.Join(dir, "rollout-2026-05-18T10-40-06-"+resumeTestSessionID+".jsonl")
 	record := func(text string) string {
@@ -2645,6 +2696,7 @@ func TestCodexExecutor_RunSession_resumeWithNewBannerIDTailsWholeFile(t *testing
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
+	t.Setenv("CODEX_HOME", "")
 	t.Setenv("RALPHEX_DOCKER", "")
 
 	dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "18")
