@@ -2056,7 +2056,7 @@ func TestCodexExecutor_findRolloutFile(t *testing.T) {
 	})
 
 	t.Run("canceled ctx still finds a file created before the cancel", func(t *testing.T) {
-		sessionID := "019e3bbe-9788-79f1-b668-333333333333"
+		sessionID := "019e3bbe-9788-79f1-b668-555555555555"
 		dir := filepath.Join(home, ".codex", "sessions", "2026", "05", "19")
 		require.NoError(t, os.MkdirAll(dir, 0o750))
 		path := filepath.Join(dir, "rollout-2026-05-19T10-40-06-"+sessionID+".jsonl")

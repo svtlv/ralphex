@@ -554,8 +554,8 @@ func TestWatcher_StartTwiceIsIdempotent(t *testing.T) {
 	// give it time to start
 	time.Sleep(50 * time.Millisecond)
 
-	// calling Start again should return nil immediately
-	err = w.Start(t.Context())
+	// A second Start call must return immediately.
+	err = w.Start(ctx)
 	require.NoError(t, err)
 }
 
