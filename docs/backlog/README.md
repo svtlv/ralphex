@@ -28,11 +28,6 @@ The linked records contain the requirements and the `worth` decisions. This orde
 10. [Use CODEX_HOME for rollout lookup](rollout-lookup-ignores-codex-home.md).
     The earlier deferred record below requests the same result. Resolve the different value decisions before consolidation; the code still uses the default home.
 
-## Feature work (`worth: yes`)
-
-11. [Marketplace skill for Claude and Codex](ralphex-marketplace-skill.md).
-    [PR #39](https://github.com/svtlv/ralphex/pull/39) proposes the implementation. Keep the item open until the default branch meets all acceptance criteria.
-
 ## Design decisions (`worth: maybe`, not rejected)
 
 - [OAuth token and keychain order](wrapper-reads-keychain-despite-oauth-token.md).

@@ -48,6 +48,20 @@ irm https://raw.githubusercontent.com/svtlv/ralphex/windows/scripts/install-wind
 
 The Windows installer and `go install` install `ralphex.windows.exe` on Windows. Use that command instead of `ralphex` in the examples below. On Linux and macOS, `go install` names the command `ralphex.windows`. Build from a Windows checkout with `make -f build/windows/Makefile build` to produce `.bin/ralphex.windows.exe` on the `windows` branch or `.bin/ralphex.windows.<branch>.exe` on other branches (or tags).
 
+Claude Code and Codex plugin: the repository is a plugin marketplace. The plugin `ralphex` lives in `plugin/` (manifests `plugin/.claude-plugin/plugin.json` and `plugin/.codex-plugin/plugin.json`, skills `plugin/skills/ralphex/SKILL.md` and `plugin/skills/ralphex-setup/SKILL.md`). The marketplace files are `.claude-plugin/marketplace.json` and `.agents/plugins/marketplace.json`.
+
+```
+# Claude Code
+/plugin marketplace add svtlv/ralphex
+/plugin install ralphex@ralphex
+
+# Codex
+codex plugin marketplace add svtlv/ralphex
+codex plugin add ralphex@ralphex
+```
+
+Skills: `ralphex` (learn the modes and options, runs the install, upgrade and configuration checks) and `ralphex-setup` (install, upgrade, configure the current repository). Call them as `/ralphex` and `/ralphex-setup` in Claude Code, or `$ralphex` and `$ralphex-setup` in Codex. The skills detect the installed program name (`ralphex.windows`, then `ralphex`). Docs: https://svtlv.github.io/ralphex/docs/marketplace/
+
 ## Quick Usage
 
 ```bash

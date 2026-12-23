@@ -44,6 +44,7 @@ pkg/session/        # session record, finished-phases record and plan state file
 pkg/status/         # shared execution model types: signals, phases, sections
 pkg/web/            # web dashboard, SSE streaming, session management
 e2e/                # playwright e2e tests for web dashboard
+plugin/             # Claude Code and Codex plugin: manifests and the ralphex and ralphex-setup skills
 scripts/            # utility scripts organized by function
 scripts/ralphex-dk/ # Docker wrapper script (Python) with tests
 scripts/codex-as-claude/ # codex wrapper for Claude-compatible output
