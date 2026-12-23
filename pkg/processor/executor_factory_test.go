@@ -543,9 +543,8 @@ func TestRunner_ClaudeMdSetupHint_HonorsCodexHome(t *testing.T) {
 				return
 			}
 			require.Len(t, captured, 1, "hint must emit when $CODEX_HOME/AGENTS.md does not exist")
-			agents := `"` + filepath.Join(codexHome, "AGENTS.md") + `"`
-			assert.Contains(t, captured[0], "~/.claude/CLAUDE.md exists but "+agents+" does not")
-			assert.Contains(t, captured[0], fmt.Sprintf("%q", agents))
+			agents := fmt.Sprintf("%q", filepath.Join(codexHome, "AGENTS.md"))
+			assert.Contains(t, captured[0], "~/.claude/CLAUDE.md exists. To use it in Codex, link it to "+agents)
 			assert.NotContains(t, captured[0], "ln -s ")
 		})
 	}
