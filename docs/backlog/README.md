@@ -10,23 +10,17 @@ The linked records contain the requirements and the `worth` decisions. This orde
 ## Next: actionable fixes (`worth: yes`)
 
 2. [External authentication without local Claude credentials](wrapper-blocks-users-without-local-claude-creds.md).
-   Define the provider-neutral credential requirements before you document an authentication route.
-3. [Gateway environment documentation](gateway-env-route-undocumented.md).
-   This depends on the external authentication decision.
-4. [Reject unknown pi thinking levels](pi-ignores-unknown-thinking-level.md).
-   Check upstream behavior before you select a fix for this fork. This is separate from reporting the effective thinking level.
-5. [Restart after a killed worktree run](20261206-worktree-restart-after-crash.md).
+   Select provider-neutral credential requirements. Existing gateway instructions do not remove the wrapper credential gate.
+3. [Reject unknown pi thinking levels](pi-ignores-unknown-thinking-level.md).
+   Check upstream behavior before you select a fix for this fork. Reporting the effective thinking level does not complete this input-validation work.
+4. [Restart after a killed worktree run](20261206-worktree-restart-after-crash.md).
    A killed `--worktree` run blocks the restart, so session resume cannot start.
-6. [Correct the Git path-quoting comment](unquote-comment-understates-git-quoting.md).
-   Keep the existing unquote behavior. This item changes comments, not path handling.
-7. [Worktree rerun overwrites the branch plan](20261207-worktree-rerun-overwrites-branch-plan.md).
+5. [Worktree rerun overwrites the branch plan](20261207-worktree-rerun-overwrites-branch-plan.md).
    A second `--worktree` run of an uncommitted plan removes the ticks of the branch plan.
-8. [Lean Claude sessions](20261208-lean-claude-sessions.md).
+6. [Lean Claude sessions](20261208-lean-claude-sessions.md).
    Start Claude without unused plugins, skills and connectors. Check first if `claude_args` is sufficient.
-9. [Shorter CLAUDE.md](20261208-claude-md-size.md).
+7. [Shorter CLAUDE.md](20261208-claude-md-size.md).
    Keep the upstream sync simple. Decide first where the change goes.
-10. [Use CODEX_HOME for rollout lookup](rollout-lookup-ignores-codex-home.md).
-    The earlier deferred record below requests the same result. Resolve the different value decisions before consolidation; the code still uses the default home.
 
 ## Design decisions (`worth: maybe`, not rejected)
 
@@ -44,14 +38,12 @@ The linked records contain the requirements and the `worth` decisions. This orde
 ## Deferred (`worth: later`, not obsolete)
 
 - [Diagnostic aging](diagnostic-window-evicted-only-by-diagnostics.md)
-- [Executor helper conventions](executor-helpers-called-only-from-methods.md)
-- [Effective pi thinking level](pi-effective-thinking-level-unobservable.md)
 - [Unobserved diagnostic classes](system-error-diagnostic-branches-unverified.md)
-- [Watcher test shutdown joins](watcher-tests-never-join-start-goroutine.md)
 - [Durable completed-worktree progress](worktree-archives-unticked-plan.md)
 - [Decomposed plan names on macOS](nfd-plan-name-refused-on-macos.md)
 - [Plan commits and a staged case-twin](plan-commit-sweeps-staged-case-twin.md)
-- [Codex rollout lookup ignores CODEX_HOME](20261203-codex-rollout-ignores-codex-home.md)
+- [Show the correct inherited Codex config path](banner-names-default-codex-config.md)
+  This is a banner-label decision. The rollout lookup already uses CODEX_HOME; see the completion record below.
 - [Codex session id in the error tail](20261206-codex-session-id-in-error-tail.md)
 - [Orphan executor after a ralphex kill](20261206-orphan-executor-survives-ralphex-kill.md)
 - [Finalize restart after a moved HEAD](20261206-finalize-restart-after-head-moved.md)
@@ -67,5 +59,23 @@ The linked records contain the requirements and the `worth` decisions. This orde
 The [long command-line transport plan](../plans/long-lines-plan.md) still has unchecked work. Existing Codex stdin transport does not complete Gemini or OpenCode transport, wrapper verification, or the full test suite.
 
 ## Records no longer in this list
+
+### Earlier upstream removals
+
+[PR #41](https://github.com/svtlv/ralphex/pull/41) removed the following files before this review. This review replaces their stale index links with historical links; it does not remove those files again.
+
+- [`gateway-env-route-undocumented.md`](https://github.com/svtlv/ralphex/blob/24433a7c07/docs/backlog/gateway-env-route-undocumented.md): [gateway environment instructions](../custom-providers.md#anthropic-compatible-gateways-no-wrapper-needed) now exist. The separate wrapper credential gate remains open above.
+- [`unquote-comment-understates-git-quoting.md`](https://github.com/svtlv/ralphex/blob/24433a7c07/docs/backlog/unquote-comment-understates-git-quoting.md): the comment in [`extractPathFromPorcelain`](../../pkg/git/external.go) now names spaces, quotes, backslashes, control bytes, and the default non-ASCII quoting.
+- [`executor-helpers-called-only-from-methods.md`](https://github.com/svtlv/ralphex/blob/24433a7c07/docs/backlog/executor-helpers-called-only-from-methods.md): the five named helpers are now methods in [`executor.go`](../../pkg/executor/executor.go).
+- [`pi-effective-thinking-level-unobservable.md`](https://github.com/svtlv/ralphex/blob/24433a7c07/docs/backlog/pi-effective-thinking-level-unobservable.md): the [pi wrapper](../../scripts/pi-as-claude/pi-as-claude.sh) now reports a different effective level from the first assistant `message_end`. Unknown input values remain a separate open item.
+- [`watcher-tests-never-join-start-goroutine.md`](https://github.com/svtlv/ralphex/blob/24433a7c07/docs/backlog/watcher-tests-never-join-start-goroutine.md): [`startWatcherForTest`](../../pkg/web/watcher_test.go) now cancels and joins the watcher before it closes the session manager. This navigation update is not a new Windows runtime verification.
+
+### CODEX_HOME rollout lookup — completed before this review
+
+[PR #41](https://github.com/svtlv/ralphex/pull/41) brought the fix into `windows` on December 23, 2026. This review records that earlier fix; it changes no executor behavior.
+
+- [`rollout-lookup-ignores-codex-home.md`](https://github.com/svtlv/ralphex/blob/329e168a47978e27ef6ccd1969cc1570a8842f29/docs/backlog/rollout-lookup-ignores-codex-home.md), added December 9, and [`20261203-codex-rollout-ignores-codex-home.md`](https://github.com/svtlv/ralphex/blob/329e168a47978e27ef6ccd1969cc1570a8842f29/docs/backlog/20261203-codex-rollout-ignores-codex-home.md), added December 3, requested the same lookup fix. The earlier record also required a test with a temporary CODEX_HOME. Both requirements are complete.
+- [`lookupRolloutFile` and `CodexHomeDir`](../../pkg/executor/codex.go) use a nonempty CODEX_HOME, then the default `~/.codex`. [`TestCodexExecutor_findRolloutFile`](../../pkg/executor/codex_test.go) checks the custom home, its priority over the default, literal directory names, and default lookup. The [build on the current default commit](https://github.com/svtlv/ralphex/actions/runs/51275389242/job/158389882641) passed. No test was run locally for this documentation review.
+- The former `yes` and `later` value decisions do not need a new implementation decision after this fix. The separate inherited-config banner label remains deferred above. Restore the linked historical record if later evidence shows a lookup regression.
 
 [Upstream PR #483](https://github.com/umputun/ralphex/pull/483) removed eight records. The [commit](https://github.com/svtlv/ralphex/commit/cd1ca6b18958bc2b4bdae71657b412611dcd6e3a) shows the changes and the deleted records. The CI job checks the tagged package with `go vet`. It does not run the browser tests.
