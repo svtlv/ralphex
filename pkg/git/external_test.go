@@ -1143,9 +1143,8 @@ func TestExternalBackend_mergeBase_ignoresStderrWarning(t *testing.T) {
 	out, err = eb.run("branch", "release", head)
 	require.NoError(t, err, out)
 
-	warned, err := eb.run("merge-base", "release", "HEAD")
-	require.NoError(t, err)
-	require.NotEqual(t, tagged, warned, "test setup: combined output should include the warning")
+	warned := runGit(t, dir, "merge-base", "release", "HEAD")
+	require.Contains(t, warned, "ambiguous", "test setup: combined output must contain the warning")
 
 	base, err := eb.mergeBase("release")
 	require.NoError(t, err)
@@ -1168,9 +1167,8 @@ func TestExternalBackend_headHash_ignoresStderrWarning(t *testing.T) {
 
 	// a tag named HEAD makes `git rev-parse HEAD` warn about an ambiguous refname on stderr
 	runGit(t, dir, "update-ref", "refs/tags/HEAD", want) // `git tag` refuses the name HEAD
-	warned, err := eb.run("rev-parse", "HEAD")
-	require.NoError(t, err)
-	require.NotEqual(t, want, warned, "test setup: combined output should include the warning")
+	warned := runGit(t, dir, "rev-parse", "HEAD")
+	require.Contains(t, warned, "ambiguous", "test setup: combined output must contain the warning")
 
 	withTag, err := eb.headHash()
 	require.NoError(t, err)
