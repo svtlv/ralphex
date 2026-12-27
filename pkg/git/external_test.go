@@ -28,6 +28,7 @@ func setupExternalTestRepo(t *testing.T) string {
 	runGit(t, dir, "config", "core.autocrlf", "false")
 	// pin ambiguous-ref warnings so a developer's global core.warnAmbiguousRefs cannot hide them
 	runGit(t, dir, "config", "core.warnAmbiguousRefs", "true")
+	runGit(t, dir, "config", "merge.ff", "true")
 
 	// create a file and commit
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "README.md"), []byte("# Test\n"), 0o600))
@@ -45,6 +46,17 @@ func runGit(t *testing.T, dir string, args ...string) string {
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "git %v failed: %s", args, string(out))
 	return string(out)
+}
+
+// skipIfSameFile skips the test when both paths exist and name the same file on disk, which is
+// what a case-insensitive filesystem does for two spellings of one name.
+func skipIfSameFile(t *testing.T, a, b string) {
+	t.Helper()
+	aInfo, aErr := os.Stat(a)
+	bInfo, bErr := os.Stat(b)
+	if aErr == nil && bErr == nil && os.SameFile(aInfo, bInfo) {
+		t.Skip("filesystem is case-insensitive, both spellings name the same file")
+	}
 }
 
 func TestNewExternalBackend(t *testing.T) {
@@ -520,6 +532,54 @@ func TestExternalBackend_FileHasChanges(t *testing.T) {
 	})
 }
 
+func TestExternalBackend_isIgnored(t *testing.T) {
+	dir := setupExternalTestRepo(t)
+	eb, err := newExternalBackend(dir, "git")
+	require.NoError(t, err)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, ".gitignore"), []byte("*.log\n"), 0o600))
+	for _, name := range []string{"tracked.log", "untracked.log", "plan.md"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600))
+	}
+	runGit(t, dir, "add", "-f", "tracked.log")
+
+	tests := []struct {
+		name, path string
+		ignored    bool
+		wantErr    string
+	}{
+		{name: "ignored and untracked", path: "untracked.log", ignored: true},
+		{name: "ignore rule matches a tracked file", path: "tracked.log"},
+		{name: "not ignored", path: "plan.md"},
+		{name: "absolute path", path: filepath.Join(eb.root(), "untracked.log"), ignored: true},
+		{name: "outside the repository", path: filepath.Join(t.TempDir(), "plan.md"), wantErr: "outside"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ignored, err := eb.isIgnored(tc.path)
+			if tc.wantErr != "" {
+				require.ErrorContains(t, err, tc.wantErr)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, tc.ignored, ignored)
+		})
+	}
+
+	t.Run("stderr output does not hide the answer", func(t *testing.T) {
+		t.Setenv("GIT_TRACE", "1")
+		ignored, err := eb.isIgnored("plan.md")
+		require.NoError(t, err)
+		assert.False(t, ignored)
+	})
+
+	t.Run("git failure is not an answer", func(t *testing.T) {
+		require.NoError(t, os.RemoveAll(filepath.Join(dir, ".git")))
+		_, err := eb.isIgnored("plan.md")
+		require.ErrorContains(t, err, "check ignored file")
+	})
+}
+
 func TestExternalBackend_operationInProgress(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -565,6 +625,43 @@ func TestExternalBackend_operationInProgress(t *testing.T) {
 		operation, err := eb.operationInProgress()
 		require.NoError(t, err)
 		assert.Empty(t, operation)
+	})
+}
+
+func TestExternalBackend_GitWarnings(t *testing.T) {
+	t.Setenv("LC_ALL", "C")
+
+	t.Run("warning about an unreadable directory is not a change", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("needs a directory that git cannot open")
+		}
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		// git status exits with 0 here and prints "warning: could not open directory" to stderr
+		dataDir := filepath.Join(dir, "data")
+		require.NoError(t, os.Mkdir(dataDir, 0o000))
+		t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) }) //nolint:gosec // lets TempDir remove it
+		require.Contains(t, runGit(t, dir, "status", "--porcelain", "-uall"), "could not open directory")
+
+		dirty, err := eb.isDirty()
+		require.NoError(t, err)
+		assert.False(t, dirty)
+
+		files, err := eb.hasChangesOtherThan("plan.md")
+		require.NoError(t, err)
+		assert.Empty(t, files)
+	})
+
+	t.Run("failed command reports its output", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		// git explains this one on stderr, and an empty commit on stdout
+		require.ErrorContains(t, eb.checkoutBranch("no-such-branch"), "no-such-branch")
+		require.ErrorContains(t, eb.commit("empty"), "nothing to commit")
 	})
 }
 
@@ -680,6 +777,49 @@ func TestExternalBackend_HasChangesOtherThan(t *testing.T) {
 
 		_, err = eb.hasChangesOtherThan("plan.md", "../outside.md")
 		require.Error(t, err)
+	})
+
+	t.Run("reports a staged case-twin of the plan", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		plansDir := filepath.Join(dir, "docs", "plans")
+		require.NoError(t, os.MkdirAll(plansDir, 0o750))
+		planFile := filepath.Join("docs", "plans", "Plan.md")
+		twinFile := filepath.Join("docs", "plans", "plan.md")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, planFile), []byte("# Plan"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, twinFile), []byte("# Twin"), 0o600))
+		skipIfSameFile(t, filepath.Join(dir, planFile), filepath.Join(dir, twinFile))
+
+		runGit(t, dir, "add", "docs/plans/plan.md")
+
+		dirty, err := eb.hasChangesOtherThan(planFile)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"docs/plans/plan.md"}, dirty)
+	})
+
+	t.Run("reports a staged deletion of a case-twin", func(t *testing.T) {
+		dir := setupExternalTestRepo(t)
+		eb, err := newExternalBackend(dir, "git")
+		require.NoError(t, err)
+
+		plansDir := filepath.Join(dir, "docs", "plans")
+		require.NoError(t, os.MkdirAll(plansDir, 0o750))
+		planFile := filepath.Join("docs", "plans", "Plan.md")
+		twinFile := filepath.Join("docs", "plans", "plan.md")
+		require.NoError(t, os.WriteFile(filepath.Join(dir, planFile), []byte("# Plan"), 0o600))
+		require.NoError(t, os.WriteFile(filepath.Join(dir, twinFile), []byte("# Twin"), 0o600))
+		skipIfSameFile(t, filepath.Join(dir, planFile), filepath.Join(dir, twinFile))
+
+		runGit(t, dir, "add", "docs/plans/plan.md")
+		runGit(t, dir, "commit", "-m", "add twin")
+		runGit(t, dir, "rm", "docs/plans/plan.md")
+
+		// the twin is gone from disk with its deletion staged: a fold match over a missing twin is not the plan
+		dirty, err := eb.hasChangesOtherThan(planFile)
+		require.NoError(t, err)
+		assert.Equal(t, []string{"docs/plans/plan.md"}, dirty)
 	})
 
 	t.Run("reports non-ASCII file other than the plan", func(t *testing.T) {
@@ -1003,9 +1143,8 @@ func TestExternalBackend_mergeBase_ignoresStderrWarning(t *testing.T) {
 	out, err = eb.run("branch", "release", head)
 	require.NoError(t, err, out)
 
-	warned, err := eb.run("merge-base", "release", "HEAD")
-	require.NoError(t, err)
-	require.NotEqual(t, tagged, warned, "test setup: combined output should include the warning")
+	warned := runGit(t, dir, "merge-base", "release", "HEAD")
+	require.Contains(t, warned, "ambiguous", "test setup: combined output must contain the warning")
 
 	base, err := eb.mergeBase("release")
 	require.NoError(t, err)
@@ -1028,9 +1167,8 @@ func TestExternalBackend_headHash_ignoresStderrWarning(t *testing.T) {
 
 	// a tag named HEAD makes `git rev-parse HEAD` warn about an ambiguous refname on stderr
 	runGit(t, dir, "update-ref", "refs/tags/HEAD", want) // `git tag` refuses the name HEAD
-	warned, err := eb.run("rev-parse", "HEAD")
-	require.NoError(t, err)
-	require.NotEqual(t, want, warned, "test setup: combined output should include the warning")
+	warned := runGit(t, dir, "rev-parse", "HEAD")
+	require.Contains(t, warned, "ambiguous", "test setup: combined output must contain the warning")
 
 	withTag, err := eb.headHash()
 	require.NoError(t, err)
@@ -1258,6 +1396,80 @@ func TestExternalBackend_diffStats(t *testing.T) {
 		assert.Equal(t, 8, stats.Additions) // 5 from new.txt + 3 from README.md
 		assert.Equal(t, 1, stats.Deletions) // 1 from README.md
 	})
+}
+
+func TestExternalBackend_hasChangesIn(t *testing.T) {
+	dir := setupExternalTestRepo(t)
+	eb, err := newExternalBackend(dir, "git")
+	require.NoError(t, err)
+	for _, name := range []string{"clean.md", "deleted.md", "renamed.md"} {
+		require.NoError(t, os.WriteFile(filepath.Join(dir, name), []byte("# "+name+"\n"), 0o600))
+		runGit(t, dir, "add", name)
+	}
+	runGit(t, dir, "commit", "-m", "add files")
+	require.NoError(t, os.Remove(filepath.Join(dir, "deleted.md")))
+	runGit(t, dir, "mv", "renamed.md", "new.md")
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o750))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sub", "untracked.md"), []byte("# untracked\n"), 0o600))
+
+	tests := []struct {
+		name  string
+		paths []string
+		want  bool
+	}{
+		{name: "no path", want: false},
+		{name: "clean file", paths: []string{"clean.md"}, want: false},
+		{name: "deleted file", paths: []string{"deleted.md"}, want: true},
+		{name: "second path changed", paths: []string{"clean.md", "deleted.md"}, want: true},
+		{name: "another case", paths: []string{"Deleted.md"}, want: true},
+		{name: "old name of a staged rename in another case", paths: []string{"Renamed.md"}, want: true},
+		{name: "file of an untracked directory in another case", paths: []string{"sub/Untracked.md"}, want: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			paths := make([]string, 0, len(tc.paths))
+			for _, name := range tc.paths {
+				paths = append(paths, filepath.Join(dir, name))
+			}
+			got, err := eb.hasChangesIn(paths...)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, got)
+		})
+	}
+
+	t.Run("outside the repository", func(t *testing.T) {
+		got, err := eb.hasChangesIn(filepath.Join(t.TempDir(), "deleted.md"))
+		require.NoError(t, err)
+		assert.False(t, got)
+	})
+
+	t.Run("directory cannot be resolved", func(t *testing.T) {
+		_, err := eb.hasChangesIn(filepath.Join(dir, "missing", "plan.md"))
+		require.ErrorContains(t, err, "resolve directory")
+	})
+}
+
+func TestExternalBackend_relativeOnDisk(t *testing.T) {
+	dir := setupExternalTestRepo(t)
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Skipf("symlinks not available: %v", err)
+	}
+	// a root under another name than the path stands for a root spelled in another case
+	eb := &externalBackend{path: link, command: "git"}
+
+	rel, err := eb.relativeOnDisk(filepath.Join(dir, "plan.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "plan.md", rel)
+
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "real"), 0o750))
+	require.NoError(t, os.Symlink("real", filepath.Join(dir, "plans")))
+	rel, err = eb.relativeOnDisk(filepath.Join(dir, "plans", "plan.md"))
+	require.NoError(t, err)
+	assert.Equal(t, "real/plan.md", rel, "git status does not follow a symlinked directory")
+
+	_, err = eb.relativeOnDisk(filepath.Join(t.TempDir(), "plan.md"))
+	require.ErrorIs(t, err, errOutsideRepository)
 }
 
 func TestExternalBackend_toRelative(t *testing.T) {

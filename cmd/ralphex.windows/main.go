@@ -538,13 +538,13 @@ func buildNotifyResult(req executePlanRequest, branch, elapsed string, stats git
 
 // displayStats prints completion summary with optional diff statistics and paths.
 // mirrors the startup header format using displayMeta for plan/branch/progress.
-// shows the completed/ path only when the archive succeeded; original path when it was
+// shows archivedPlan, the path in completed/, when the archive succeeded; original path when it was
 // skipped or failed. a failed archive can still have moved the file on disk, which is
 // what the planMoveErr note points at: it is non-nil only when the archive was attempted
 // and failed, and it goes last because the warning at the failure site is well above the
 // completion line.
 func displayStats(req executePlanRequest, baseLog *progress.Logger, runnerLog processor.Logger, stats git.DiffStats, elapsed, branch string,
-	planMoved bool, planMoveErr error) {
+	archivedPlan string, planMoveErr error) {
 	if stats.Files > 0 {
 		// under --serve the runner logger is the BroadcastLogger, which also publishes the line
 		if w, ok := runnerLog.(interface{ LogDiffStats(int, int, int) }); ok {
@@ -561,26 +561,34 @@ func displayStats(req executePlanRequest, baseLog *progress.Logger, runnerLog pr
 	planPath, planNote := "", ""
 	if req.PlanFile != "" {
 		planPath = req.PlanFile
-		if planMoved {
-			planPath = filepath.Join(filepath.Dir(req.PlanFile), "completed", filepath.Base(req.PlanFile))
+		if archivedPlan != "" {
+			planPath = archivedPlan
 			// in worktree mode the archive exists only in the branch's history: the worktree is
 			// deleted moments later and the main checkout keeps the user's own untouched copy,
 			// so an unqualified path names a file that is about to resolve to nothing.
-			if req.WtPreserve != nil {
+			// a worktree still marked for retention means the move is not known to be committed.
+			if req.WtPreserve != nil && !req.WtPreserve.Load() {
 				planNote = " (committed on branch " + branch + ")"
 			}
 		}
 	}
 	displayMeta(req.Colors, 2, planPath, planNote, branch, baseLog.Path())
+	wtKept := req.WtPreserve != nil && req.WtPreserve.Load()
 	if planMoveErr == nil {
+		// git status may show nothing for this copy, and git worktree remove then deletes it without a warning
+		if wtKept {
+			req.Colors.Warn().Printf("  plan moved without a commit, worktree kept at %s - copy the plan before removing it\n",
+				req.GitSvc.Root())
+		}
 		return
 	}
 	// a retained worktree is about to stop being the working directory, so name it explicitly:
 	// a bare "git status" after the chdir back would inspect the main checkout instead.
-	if req.WtPreserve != nil && req.WtPreserve.Load() {
+	if wtKept {
 		root := req.GitSvc.Root()
 		req.Colors.Warn().Printf("  plan archive did not complete: %v\n"+
-			"  worktree kept at %s - inspect with git -C %s status, then git worktree remove %s before retrying\n",
+			"  worktree kept at %s - inspect with git -C %s status --ignored and copy anything you need, "+
+			"then git worktree remove %s before retrying\n",
 			planMoveErr, root, root, root)
 		return
 	}
@@ -717,12 +725,12 @@ func executePlan(ctx context.Context, o opts, req executePlanRequest) error {
 	}
 
 	// track actual success so the completion summary reflects where the plan really lives
-	planMoved, planMoveErr := archivePlan(req, runnerLog)
+	archivedPlan, planMoveErr := archivePlan(req, runnerLog)
 
 	// notify after the archive so a retained worktree is already recorded when the message goes out
 	sendNotification(req, branch, elapsed, stats, nil)
 
-	displayStats(req, plr.baseLog, runnerLog, stats, elapsed, branch, planMoved, planMoveErr)
+	displayStats(req, plr.baseLog, runnerLog, stats, elapsed, branch, archivedPlan, planMoveErr)
 	keepDashboardAlive(ctx, o, req, plr.closeLog)
 
 	return nil
@@ -855,15 +863,16 @@ func runWithWorktree(ctx context.Context, o opts, req executePlanRequest) (err e
 // cleanupWorktree restores the original working directory and removes the worktree.
 // removal is skipped when preserve is set, which covers the whole archive attempt: removal is
 // forced, so anything the attempt left in the worktree - a rename staged by a rejected commit
-// most of all - would go with it. the message is deliberately generic about what is there,
-// since an archive that failed before touching the tree leaves nothing to recover.
+// most of all, or a plan moved without a commit - would go with it. the message is deliberately generic
+// about what is there, since an archive that failed before touching the tree leaves nothing to recover.
 func cleanupWorktree(gitSvc *git.Service, origDir, wtPath string, preserve *atomic.Bool) {
 	if chdirErr := os.Chdir(origDir); chdirErr != nil {
 		fmt.Fprintf(os.Stderr, "warning: failed to restore working directory: %v\n", chdirErr)
 	}
 	if preserve.Load() {
-		fmt.Fprintf(os.Stderr, "worktree kept at %s: the plan archive did not complete\n"+
-			"inspect with git -C %s status, then git worktree remove %s before retrying this plan\n",
+		fmt.Fprintf(os.Stderr, "worktree kept at %s: the plan archive is not committed\n"+
+			"inspect with git -C %s status --ignored and copy anything you need, "+
+			"then git worktree remove %s before retrying this plan\n",
 			wtPath, wtPath, wtPath)
 		return
 	}
@@ -1005,34 +1014,35 @@ func makePauseHandler(stdin io.Reader, stdout io.Writer) func(ctx context.Contex
 // logger, so the progress file holds it - a bare stderr write left no trace in the run's own record.
 // the archive always runs against req.GitSvc, so in worktree mode the move and its commit land
 // on the feature branch alongside the ticked plan rather than in the user's main checkout.
-// the returned error is what displayStats repeats at the end of the summary.
-func archivePlan(req executePlanRequest, log processor.Logger) (moved bool, err error) {
+// it returns the path of the archived plan, empty when there is none; displayStats prints it, and repeats the
+// error at the end of the summary.
+func archivePlan(req executePlanRequest, log processor.Logger) (archived string, err error) {
 	if !shouldMovePlan(req) {
-		return false, nil
+		return "", nil
 	}
 
 	// armed before the move rather than on failure: a hook that hangs until the interrupt
 	// watcher's force-exit fires would otherwise have cleanup delete the worktree mid-archive,
-	// taking the staged rename with it. cleared again only once the archive has committed.
+	// taking the staged rename with it. cleared again only once the archive has committed: after a
+	// move without a commit the worktree holds the only archived copy.
 	if req.WtPreserve != nil {
 		req.WtPreserve.Store(true)
-		defer func() {
-			if err == nil {
-				req.WtPreserve.Store(false)
-			}
-		}()
 	}
 
-	if moveErr := req.GitSvc.MovePlanToCompleted(req.PlanFile); moveErr != nil {
+	archived, movedOnly, moveErr := req.GitSvc.MovePlanToCompleted(req.PlanFile)
+	if moveErr != nil {
 		// under --serve the runner logger is the BroadcastLogger, which also publishes the warning
 		if w, ok := log.(web.WarnWriter); ok {
 			w.Warn("failed to move plan to completed: %v", moveErr)
 		} else {
 			log.Print("WARN: failed to move plan to completed: %v", moveErr)
 		}
-		return false, fmt.Errorf("move %s: %w", filepath.Base(req.PlanFile), moveErr)
+		return "", fmt.Errorf("move %s: %w", filepath.Base(req.PlanFile), moveErr)
 	}
-	return true, nil
+	if req.WtPreserve != nil && !movedOnly {
+		req.WtPreserve.Store(false)
+	}
+	return archived, nil
 }
 
 // shouldMovePlan returns true when a completed plan file should be moved to the
@@ -2138,16 +2148,18 @@ func validateRepoRoot(vcsCommand string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, vcsCommand, "rev-parse", "--show-toplevel")
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("custom VCS backend %q cannot validate repository: %w\n%s", vcsCommand, err, strings.TrimSpace(string(out)))
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stdout.String() + stderr.String())
+		return fmt.Errorf("custom VCS backend %q cannot validate repository: %w\n%s", vcsCommand, err, msg)
 	}
-	root := strings.TrimSpace(string(out))
+	root := strings.TrimSpace(stdout.String())
 	if root == "" {
 		return errors.New("VCS returned empty repository root")
 	}
 	// resolve symlinks for consistent comparison (macOS /var -> /private/var)
-	root, err = filepath.EvalSymlinks(root)
+	root, err := filepath.EvalSymlinks(root)
 	if err != nil {
 		return fmt.Errorf("resolve repo root: %w", err)
 	}

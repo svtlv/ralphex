@@ -20,7 +20,7 @@ import (
 	"github.com/svtlv/ralphex/pkg/execx"
 )
 
-// errInvalidInput is a sentinel error for validation failures in selectWithNumbers (bad number, out of range).
+// errInvalidInput is a sentinel error for validation failures (bad number, out of range, empty custom answer).
 // read/IO errors are not wrapped with this sentinel, so callers can distinguish retriable validation
 // failures from fatal read errors.
 var errInvalidInput = errors.New("invalid input")
@@ -90,6 +90,7 @@ func (c *TerminalCollector) getStdout() io.Writer {
 const otherOption = "Other (type your own answer)"
 
 // AskQuestion presents options using fzf if available, otherwise falls back to numbered selection.
+// invalid input (bad number, out of range, empty custom answer) shows the options again.
 func (c *TerminalCollector) AskQuestion(ctx context.Context, question string, options []string) (string, error) {
 	if len(options) == 0 {
 		return "", errors.New("no options provided")
@@ -106,13 +107,25 @@ func (c *TerminalCollector) AskQuestion(ctx context.Context, question string, op
 	}
 	opts = append(opts, otherOption)
 
-	// try fzf first
-	if c.hasFzf() {
-		return c.selectWithFzf(ctx, question, opts)
-	}
+	// create reader once to avoid losing buffered data when looping
+	reader := bufio.NewReader(c.getStdin())
 
-	// fallback to numbered selection
-	return c.selectWithNumbers(ctx, question, opts, nil)
+	for {
+		answer, err := c.selectOption(ctx, question, opts, reader)
+		// only validation errors are retriable, everything else is fatal (EOF, context cancellation, I/O errors)
+		if !errors.Is(err, errInvalidInput) {
+			return answer, err
+		}
+		_, _ = fmt.Fprintf(c.getStdout(), "invalid selection, please try again: %v\n", err)
+	}
+}
+
+// selectOption makes one selection attempt with fzf if available, otherwise with numbered selection.
+func (c *TerminalCollector) selectOption(ctx context.Context, question string, options []string, reader *bufio.Reader) (string, error) {
+	if c.hasFzf() {
+		return c.selectWithFzf(ctx, question, options, reader)
+	}
+	return c.selectWithNumbers(ctx, question, options, reader)
 }
 
 // hasFzf checks if fzf is available in PATH.
@@ -124,8 +137,8 @@ func (c *TerminalCollector) hasFzf() bool {
 	return err == nil
 }
 
-// selectWithFzf uses fzf for interactive selection.
-func (c *TerminalCollector) selectWithFzf(ctx context.Context, question string, options []string) (string, error) {
+// selectWithFzf uses fzf for interactive selection. a custom answer is read from reader.
+func (c *TerminalCollector) selectWithFzf(ctx context.Context, question string, options []string, reader *bufio.Reader) (string, error) {
 	input := strings.Join(options, "\n")
 
 	cmd := execx.CommandContext(ctx, "fzf", "--prompt", question+": ", "--height", "10", "--layout=reverse")
@@ -139,7 +152,7 @@ func (c *TerminalCollector) selectWithFzf(ctx context.Context, question string, 
 			case 130: // user pressed Escape or Ctrl+C
 				return "", ErrSelectionCanceled
 			case 1: // no match found — fall back to custom answer
-				return c.readCustomAnswer(ctx, nil)
+				return c.readCustomAnswer(ctx, reader)
 			}
 		}
 		return "", fmt.Errorf("fzf selection failed: %w", err)
@@ -151,7 +164,7 @@ func (c *TerminalCollector) selectWithFzf(ctx context.Context, question string, 
 	}
 
 	if selected == otherOption {
-		return c.readCustomAnswer(ctx, nil)
+		return c.readCustomAnswer(ctx, reader)
 	}
 
 	return selected, nil
@@ -221,7 +234,7 @@ func (c *TerminalCollector) readCustomAnswer(ctx context.Context, reader *bufio.
 
 	answer := strings.TrimSpace(line)
 	if answer == "" {
-		return "", errors.New("custom answer cannot be empty")
+		return "", fmt.Errorf("%w: custom answer cannot be empty", errInvalidInput)
 	}
 
 	return answer, nil
@@ -256,7 +269,7 @@ const (
 // AskDraftReview presents a draft for review with Accept/Revise/Interactive review/Reject options.
 // Shows the rendered draft under a header with title (for example "Plan Draft"), then prompts for
 // action selection with question.
-// If Revise is selected, prompts for feedback text.
+// If Revise is selected, prompts for feedback text; empty feedback re-shows the menu.
 // If Interactive review is selected, opens $EDITOR for direct editing and computes a diff.
 // If the editor fails or produces no changes, the menu is re-shown.
 // Returns action ("accept", "revise", "reject") and feedback (empty for accept/reject).
@@ -309,7 +322,8 @@ func (c *TerminalCollector) AskDraftReview(ctx context.Context, title, question,
 			}
 			feedback = strings.TrimSpace(feedback)
 			if feedback == "" {
-				return "", "", errors.New("revision feedback cannot be empty")
+				_, _ = fmt.Fprintln(stdout, "revision feedback cannot be empty, returning to menu")
+				continue // re-show menu
 			}
 			return ActionRevise, feedback, nil
 

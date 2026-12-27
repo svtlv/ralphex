@@ -17,6 +17,9 @@ import (
 	"github.com/svtlv/ralphex/pkg/execx"
 )
 
+// errOutsideRepository marks a path that has no parent directory inside the repository.
+var errOutsideRepository = errors.New("outside repository root")
+
 // externalBackend implements the backend interface by shelling out to the git CLI.
 type externalBackend struct {
 	path    string // absolute path to repository root
@@ -54,21 +57,23 @@ func newExternalBackend(path, command string) (*externalBackend, error) {
 	return &externalBackend{path: root, command: command}, nil
 }
 
-// run executes a git command and returns combined stdout+stderr with trailing whitespace removed.
+// run executes a git command and returns its stdout with trailing whitespace removed.
 // leading whitespace is preserved (important for porcelain format parsing).
-// on failure, returns error with the combined output for diagnostics.
+// stderr is left out because git also prints warnings there when it succeeds, and callers parse the result.
+// on failure, returns error with both stdout and stderr for diagnostics.
 func (e *externalBackend) run(args ...string) (string, error) {
 	cmd := execx.CommandContext(context.Background(), e.command, args...)
 	cmd.Dir = e.path
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		msg := strings.TrimSpace(string(out))
+	var stdout, stderr strings.Builder
+	cmd.Stdout, cmd.Stderr = &stdout, &stderr
+	if err := cmd.Run(); err != nil {
+		msg := strings.TrimSpace(stdout.String() + stderr.String())
 		if msg != "" {
 			return "", fmt.Errorf("%s %s: %s", e.command, args[0], msg)
 		}
 		return "", fmt.Errorf("%s %s: %w", e.command, args[0], err)
 	}
-	return strings.TrimRight(string(out), " \t\n\r"), nil
+	return strings.TrimRight(stdout.String(), " \t\n\r"), nil
 }
 
 // runStdout executes a git command and returns stdout only, with trailing whitespace removed.
@@ -355,6 +360,71 @@ func (e *externalBackend) fileHasChanges(path string) (bool, error) {
 	return out != "", nil
 }
 
+// isIgnored returns true if the file matches an ignore rule and is not tracked.
+func (e *externalBackend) isIgnored(path string) (bool, error) {
+	rel, err := e.toRelative(path)
+	if err != nil {
+		return false, err
+	}
+
+	// not e.run: it drops the exit code when git also writes a warning or a trace to stderr
+	cmd := execx.CommandContext(context.Background(), e.command, "check-ignore", "-q", "--", rel)
+	cmd.Dir = e.path
+	var stderr strings.Builder
+	cmd.Stderr = &stderr
+	err = cmd.Run()
+	if err == nil {
+		return true, nil
+	}
+	// exit code 1 is the "not ignored" answer, anything else is a failure
+	var exitErr *exec.ExitError
+	if errors.As(err, &exitErr) && exitErr.ExitCode() == 1 {
+		return false, nil
+	}
+	return false, fmt.Errorf("check ignored file: %w: %s", err, strings.TrimSpace(stderr.String()))
+}
+
+// fileAt returns the content of a file in the commit rev points to, and whether the commit has it.
+func (e *externalBackend) fileAt(rev, rel string) (content string, found bool, err error) {
+	entry, err := e.run("ls-tree", rev, "--", rel)
+	if err != nil {
+		return "", false, fmt.Errorf("look for %s in %s: %w", rel, rev, err)
+	}
+	if entry == "" {
+		return "", false, nil
+	}
+	content, err = e.run("cat-file", "blob", rev+":"+rel)
+	if err != nil {
+		return "", false, fmt.Errorf("read %s in %s: %w", rel, rev, err)
+	}
+	return content, true, nil
+}
+
+// lastCommitWith returns the newest commit of rev that HEAD does not have, that changed one of paths and has text
+// in its subject, or an empty string when there is none. text has to end the subject or be followed by a space
+// there: a commit hook may add something, but "add plan: auth-tokens" is not "add plan: auth".
+func (e *externalBackend) lastCommitWith(rev, text string, paths ...string) (string, error) {
+	args := make([]string, 0, 6+len(paths))
+	// without ^HEAD, a clone made with --filter=tree:0 fetches the trees of its whole history here. without
+	// --full-history, git skips one side of a merge when both sides have the same text.
+	args = append(args, "rev-list", "--full-history", "--format=%H %s", rev, "^HEAD", "--")
+	for _, path := range paths {
+		args = append(args, ":(literal)"+path)
+	}
+	out, err := e.run(args...)
+	if err != nil {
+		return "", fmt.Errorf("find commit in %s: %w", rev, err)
+	}
+	// rev-list also prints a "commit <hash>" line before each formatted one, which never has the text
+	for line := range strings.Lines(out) {
+		hash, subject, _ := strings.Cut(strings.TrimSpace(line), " ")
+		if strings.Contains(subject+" ", text+" ") {
+			return hash, nil
+		}
+	}
+	return "", nil
+}
+
 // operationMarkers maps git state paths to the unfinished operations they signal.
 var operationMarkers = []struct{ path, operation string }{
 	{"MERGE_HEAD", "merge"},
@@ -387,7 +457,8 @@ func (e *externalBackend) operationInProgress() (string, error) {
 	return "", nil
 }
 
-// hasChangesOtherThan returns the list of dirty file paths (excluding the given files, case-insensitive).
+// hasChangesOtherThan returns the list of dirty file paths (excluding the given files).
+// a path that differs from an excluded file only by case is excluded only when sameFileOnDisk accepts it.
 // this includes modified/deleted tracked files, staged changes, and untracked files (excluding gitignored).
 // an empty slice means no other changes.
 func (e *externalBackend) hasChangesOtherThan(paths ...string) ([]string, error) {
@@ -417,12 +488,104 @@ func (e *externalBackend) hasChangesOtherThan(paths ...string) ([]string, error)
 		}
 		// extract file path from porcelain output: "XY path" or "XY path -> newpath"
 		filePath := e.extractPathFromPorcelain(line)
-		if slices.ContainsFunc(excluded, func(rel string) bool { return strings.EqualFold(filePath, rel) }) {
+		if slices.ContainsFunc(excluded, func(rel string) bool {
+			return filePath == rel || (strings.EqualFold(filePath, rel) && e.sameFileOnDisk(rel, filePath))
+		}) {
 			continue
 		}
 		dirty = append(dirty, filePath)
 	}
 	return dirty, nil
+}
+
+// sameFileOnDisk reports whether other, a spelling of rel that differs only by case, names the
+// same file as rel on disk. a missing rel reports true, so a caller holding a differently-cased
+// path still matches; a missing other is a deleted separate file and reports false.
+func (e *externalBackend) sameFileOnDisk(rel, other string) bool {
+	relInfo, err := os.Lstat(filepath.Join(e.path, rel))
+	if err != nil {
+		return true
+	}
+	otherInfo, err := os.Lstat(filepath.Join(e.path, other))
+	if err != nil {
+		return false
+	}
+	return os.SameFile(relInfo, otherInfo)
+}
+
+// hasChangesIn reports whether git sees a change in any of the paths. a path outside the repository has none.
+// a scoped status comes first, because git may print a name in another form than the caller holds, such as an
+// accent that macOS stores decomposed. it misses a file that git tracks in another case, so the names in the
+// full status are then compared without case.
+func (e *externalBackend) hasChangesIn(paths ...string) (bool, error) {
+	var rels []string
+	for _, path := range paths {
+		rel, err := e.relativeOnDisk(path)
+		if errors.Is(err, errOutsideRepository) {
+			continue
+		}
+		if err != nil {
+			return false, err
+		}
+		rels = append(rels, rel)
+	}
+	if len(rels) == 0 {
+		return false, nil
+	}
+
+	out, err := e.run(append([]string{"status", "--porcelain", "-uall", "--"}, rels...)...)
+	if err != nil {
+		return false, fmt.Errorf("check file status: %w", err)
+	}
+	if out != "" {
+		return true, nil
+	}
+
+	// without --no-renames a staged rename is one line, and only its new path would be compared
+	out, err = e.run("status", "--porcelain", "-uall", "--no-renames")
+	if err != nil {
+		return false, fmt.Errorf("get status: %w", err)
+	}
+	for line := range strings.SplitSeq(out, "\n") {
+		changed := e.extractPathFromPorcelain(line)
+		if slices.ContainsFunc(rels, func(rel string) bool { return strings.EqualFold(rel, changed) }) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// relativeOnDisk is toRelative for a caller that has to know whether the path is really outside the repository.
+// it looks for the root among the parents with os.SameFile, because on macOS the root may be spelled in another
+// case. errOutsideRepository means that no parent is the root; any other error means that it could not tell.
+func (e *externalBackend) relativeOnDisk(path string) (string, error) {
+	if !filepath.IsAbs(path) {
+		return e.toRelative(path)
+	}
+	root, err := os.Stat(e.path)
+	if err != nil {
+		return "", fmt.Errorf("stat repository root: %w", err)
+	}
+	dir, err := filepath.EvalSymlinks(filepath.Dir(path))
+	if err != nil {
+		return "", fmt.Errorf("resolve directory of %q: %w", path, err)
+	}
+	for parent := dir; ; parent = filepath.Dir(parent) {
+		info, statErr := os.Stat(parent)
+		if statErr != nil {
+			return "", fmt.Errorf("stat parent of %q: %w", path, statErr)
+		}
+		if os.SameFile(root, info) {
+			rel, relErr := filepath.Rel(parent, filepath.Join(dir, filepath.Base(path)))
+			if relErr != nil {
+				return "", fmt.Errorf("relative path of %q: %w", path, relErr)
+			}
+			return filepath.ToSlash(rel), nil
+		}
+		if parent == filepath.Dir(parent) {
+			return "", errOutsideRepository
+		}
+	}
 }
 
 // add stages a file for commit.

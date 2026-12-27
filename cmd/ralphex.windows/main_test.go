@@ -2164,9 +2164,9 @@ func TestArchivePlan(t *testing.T) {
 	t.Run("rejected_commit_warns_into_progress_file", func(t *testing.T) {
 		req, log := setup(t, "#!/bin/sh\necho 'Invalid commit message format.' >&2\nexit 1\n")
 
-		moved, err := archivePlan(req, log)
+		archived, err := archivePlan(req, log)
 		require.Error(t, err)
-		assert.False(t, moved)
+		assert.Empty(t, archived)
 
 		progressFile, readErr := os.ReadFile(log.Path())
 		require.NoError(t, readErr)
@@ -2180,9 +2180,9 @@ func TestArchivePlan(t *testing.T) {
 		defer session.Close()
 		bl := web.NewBroadcastLogger(log, session, &status.PhaseHolder{})
 
-		moved, err := archivePlan(req, bl)
+		archived, err := archivePlan(req, bl)
 		require.Error(t, err)
-		assert.False(t, moved)
+		assert.Empty(t, archived)
 
 		progressFile, readErr := os.ReadFile(log.Path())
 		require.NoError(t, readErr)
@@ -2201,9 +2201,9 @@ func TestArchivePlan(t *testing.T) {
 	t.Run("successful_move_writes_no_warning", func(t *testing.T) {
 		req, log := setup(t, "")
 
-		moved, err := archivePlan(req, log)
+		archived, err := archivePlan(req, log)
 		require.NoError(t, err)
-		assert.True(t, moved)
+		assert.NotEmpty(t, archived)
 		assert.FileExists(t, filepath.Join(filepath.Dir(req.PlanFile), "completed", "feature.md"))
 
 		progressFile, readErr := os.ReadFile(log.Path())
@@ -2215,9 +2215,9 @@ func TestArchivePlan(t *testing.T) {
 		req, log := setup(t, "")
 		req.Config = &config.Config{MovePlanOnCompletion: false}
 
-		moved, err := archivePlan(req, log)
+		archived, err := archivePlan(req, log)
 		require.NoError(t, err)
-		assert.False(t, moved)
+		assert.Empty(t, archived)
 		assert.FileExists(t, req.PlanFile)
 	})
 }
@@ -2644,6 +2644,23 @@ func TestHandleEarlyFlags(t *testing.T) {
 		assert.DirExists(t, filepath.Join(tmpDir, ".ralphex"))
 	})
 
+	t.Run("init_ignores_custom_vcs_warning", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		t.Chdir(tmpDir)
+		root, err := filepath.EvalSymlinks(tmpDir)
+		require.NoError(t, err)
+
+		fakeVCS := filepath.Join(t.TempDir(), "fake-vcs.sh")
+		writeExecutable(t, fakeVCS, "#!/bin/sh\necho 'warning: slow disk' >&2\necho "+root+"\n")
+		cfgDir := t.TempDir()
+		require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "config"), []byte("vcs_command = "+fakeVCS), 0o600))
+
+		done, err := handleEarlyFlags(opts{Init: true, ConfigDir: cfgDir})
+		require.NoError(t, err)
+		assert.True(t, done)
+		assert.DirExists(t, filepath.Join(tmpDir, ".ralphex"))
+	})
+
 	t.Run("init_fails_with_custom_vcs_in_arbitrary_dir", func(t *testing.T) {
 		// custom VCS backend configured but command fails — must reject
 		tmpDir := t.TempDir()
@@ -2654,7 +2671,7 @@ func TestHandleEarlyFlags(t *testing.T) {
 
 		// create a fake VCS script that exits with error (not a repo)
 		fakeVCS := filepath.Join(t.TempDir(), "fake-vcs.sh")
-		writeExecutable(t, fakeVCS, "#!/bin/sh\nexit 1\n")
+		writeExecutable(t, fakeVCS, "#!/bin/sh\necho 'not a repo' >&2\nexit 1\n")
 
 		cfgDir := t.TempDir()
 		require.NoError(t, os.WriteFile(filepath.Join(cfgDir, "config"),
@@ -2664,6 +2681,7 @@ func TestHandleEarlyFlags(t *testing.T) {
 		assert.True(t, done)
 		require.Error(t, err)
 		assert.Contains(t, err.Error(), "must run from repository root")
+		assert.Contains(t, err.Error(), "not a repo")
 	})
 
 	t.Run("init_fails_with_custom_vcs_empty_root", func(t *testing.T) {
@@ -3222,7 +3240,7 @@ func TestDisplayStats(t *testing.T) {
 
 		req := executePlanRequest{PlanFile: "docs/plans/feature.md", Colors: colors}
 		stats := git.DiffStats{Files: 5, Additions: 200, Deletions: 50}
-		displayStats(req, baseLog, baseLog, stats, "2m15s", "feature-branch", false, nil)
+		displayStats(req, baseLog, baseLog, stats, "2m15s", "feature-branch", "", nil)
 	})
 
 	t.Run("without_diff_stats", func(t *testing.T) {
@@ -3237,7 +3255,7 @@ func TestDisplayStats(t *testing.T) {
 		defer func() { _ = baseLog.Close() }()
 
 		req := executePlanRequest{Colors: colors}
-		displayStats(req, baseLog, baseLog, git.DiffStats{}, "30s", "main", false, nil)
+		displayStats(req, baseLog, baseLog, git.DiffStats{}, "30s", "main", "", nil)
 	})
 
 	t.Run("diff_stats_reach_broadcast_session", func(t *testing.T) {
@@ -3256,7 +3274,7 @@ func TestDisplayStats(t *testing.T) {
 		bl := web.NewBroadcastLogger(baseLog, session, holder)
 
 		req := executePlanRequest{Colors: colors}
-		displayStats(req, baseLog, bl, git.DiffStats{Files: 2, Additions: 3, Deletions: 1}, "1s", "main", false, nil)
+		displayStats(req, baseLog, bl, git.DiffStats{Files: 2, Additions: 3, Deletions: 1}, "1s", "main", "", nil)
 
 		require.Equal(t, &web.DiffStats{Files: 2, Additions: 3, Deletions: 1}, session.GetDiffStats())
 
@@ -3285,8 +3303,9 @@ func TestDisplayStats(t *testing.T) {
 			Colors:     colors,
 			WtPreserve: &atomic.Bool{},
 		}
+		archived := filepath.Join(wtRoot, "docs", "plans", "completed", "feature.md")
 		output := captureStdout(t, func() {
-			displayStats(req, baseLog, baseLog, git.DiffStats{Files: 1, Additions: 10, Deletions: 5}, "10s", "feature-wt", true, nil)
+			displayStats(req, baseLog, baseLog, git.DiffStats{Files: 1, Additions: 10, Deletions: 5}, "10s", "feature-wt", archived, nil)
 		})
 		assert.Contains(t, output,
 			"  plan: "+filepath.Join("docs", "plans", "completed", "feature.md")+" (committed on branch feature-wt)\n")
@@ -3304,8 +3323,9 @@ func TestDisplayStats(t *testing.T) {
 		defer func() { _ = baseLog.Close() }()
 
 		req := executePlanRequest{PlanFile: filepath.Join("docs", "plans", "feature.md"), Colors: colors}
+		archived := filepath.Join("docs", "plans", "completed", "feature.md")
 		output := captureStdout(t, func() {
-			displayStats(req, baseLog, baseLog, git.DiffStats{}, "10s", "feature", true, nil)
+			displayStats(req, baseLog, baseLog, git.DiffStats{}, "10s", "feature", archived, nil)
 		})
 		assert.Contains(t, output, "  plan: "+filepath.Join("docs", "plans", "completed", "feature.md")+"\n")
 		assert.NotContains(t, output, "committed on branch")
@@ -3313,17 +3333,17 @@ func TestDisplayStats(t *testing.T) {
 
 	// plan-path display must reflect the actual location of the plan file:
 	// completed/ path only when the move succeeded, original path when the move was
-	// skipped or failed. The caller (executePlan) passes planMoved=true only after
-	// a successful MovePlanToCompleted call, so this test drives the flag directly.
+	// skipped or failed. The caller (executePlan) passes archivedPlan only after
+	// a successful MovePlanToCompleted call, so this test drives it directly.
 	// a failed archive must also say so in the summary - #439: the warning scrolls past and the run reports success.
-	t.Run("plan_path_reflects_plan_moved_flag", func(t *testing.T) {
+	t.Run("plan_path_reflects_archived_plan", func(t *testing.T) {
 		tests := []struct {
-			name        string
-			req         executePlanRequest
-			planMoved   bool
-			planMoveErr error
-			wantPath    string
-			wantNote    bool
+			name         string
+			req          executePlanRequest
+			archivedPlan string
+			planMoveErr  error
+			wantPath     string
+			wantNote     bool
 		}{
 			{
 				name: "moved_shows_completed_path",
@@ -3332,8 +3352,8 @@ func TestDisplayStats(t *testing.T) {
 					Mode:     processor.ModeFull,
 					Config:   &config.Config{MovePlanOnCompletion: true},
 				},
-				planMoved: true,
-				wantPath:  filepath.Join("docs", "plans", "completed", "feature.md"),
+				archivedPlan: filepath.Join("docs", "plans", "completed", "feature.md"),
+				wantPath:     filepath.Join("docs", "plans", "completed", "feature.md"),
 			},
 			{
 				name: "not_moved_shows_original_path",
@@ -3342,8 +3362,7 @@ func TestDisplayStats(t *testing.T) {
 					Mode:     processor.ModeFull,
 					Config:   &config.Config{MovePlanOnCompletion: false},
 				},
-				planMoved: false,
-				wantPath:  "docs/plans/feature.md",
+				wantPath: "docs/plans/feature.md",
 			},
 			{
 				name: "move_failed_shows_original_path_and_note",
@@ -3352,7 +3371,6 @@ func TestDisplayStats(t *testing.T) {
 					Mode:     processor.ModeFull,
 					Config:   &config.Config{MovePlanOnCompletion: true},
 				},
-				planMoved:   false,
 				planMoveErr: errors.New("commit plan move: hook rejected"),
 				wantPath:    "docs/plans/feature.md",
 				wantNote:    true,
@@ -3364,8 +3382,7 @@ func TestDisplayStats(t *testing.T) {
 					Mode:     processor.ModeReview,
 					Config:   &config.Config{MovePlanOnCompletion: true},
 				},
-				planMoved: false,
-				wantPath:  "docs/plans/feature.md",
+				wantPath: "docs/plans/feature.md",
 			},
 		}
 
@@ -3384,7 +3401,7 @@ func TestDisplayStats(t *testing.T) {
 				req.Colors = colors
 
 				output := captureStdout(t, func() {
-					displayStats(req, baseLog, baseLog, git.DiffStats{}, "1s", "main", tc.planMoved, tc.planMoveErr)
+					displayStats(req, baseLog, baseLog, git.DiffStats{}, "1s", "main", tc.archivedPlan, tc.planMoveErr)
 				})
 				assert.Contains(t, output, "  plan: "+tc.wantPath+"\n")
 				if tc.wantNote {
@@ -3645,13 +3662,12 @@ func TestArchivePlanWorktree(t *testing.T) {
 			mainHead := gitOut(t, run.mainDir, "rev-parse", "HEAD")
 			mainStatus := gitOut(t, run.mainDir, "status", "--porcelain")
 
-			moved, err := archivePlan(run.archiveRequest(testColors()), log)
+			archived, err := archivePlan(run.archiveRequest(testColors()), log)
 			require.NoError(t, err)
-			assert.True(t, moved)
-
 			completedRel := filepath.Join("docs", "plans", "completed", "feature.md")
-			archived := gitOut(t, run.wtPath, "show", "HEAD:"+filepath.ToSlash(completedRel))
-			assert.Contains(t, archived, "- [x] step", "feature branch must carry the ticked plan")
+			assert.Equal(t, filepath.Join(run.wtPath, completedRel), archived)
+			content := gitOut(t, run.wtPath, "show", "HEAD:"+filepath.ToSlash(completedRel))
+			assert.Contains(t, content, "- [x] step", "feature branch must carry the ticked plan")
 
 			tree := strings.Split(gitOut(t, run.wtPath, "ls-tree", "-r", "HEAD", "--name-only"), "\n")
 			assert.NotContains(t, tree, filepath.ToSlash(run.planRel), "source must not survive on the feature branch")
@@ -3684,9 +3700,9 @@ func TestArchivePlanWorktree(t *testing.T) {
 		require.NoError(t, os.MkdirAll(hooks, 0o750))
 		writeExecutable(t, filepath.Join(hooks, "commit-msg"), "#!/bin/sh\nexit 1\n")
 
-		moved, err := archivePlan(run.archiveRequest(testColors()), log)
+		archived, err := archivePlan(run.archiveRequest(testColors()), log)
 		require.Error(t, err)
-		assert.False(t, moved)
+		assert.Empty(t, archived)
 		assert.True(t, run.preserve.Load(), "a rejected archive must mark the worktree for retention")
 
 		assert.Equal(t, featureHead, gitOut(t, run.wtPath, "rev-parse", "HEAD"), "feature branch must not advance")
@@ -3696,6 +3712,79 @@ func TestArchivePlanWorktree(t *testing.T) {
 
 		cleanupWorktree(run.mainGitSvc, run.mainDir, run.wtPath, run.preserve)
 		assert.DirExists(t, run.wtPath, "cleanup must not discard the staged rename")
+	})
+
+	// the worktree holds the only archived copy when the task stopped tracking the plan
+	t.Run("move_without_commit_keeps_worktree", func(t *testing.T) {
+		run := setupWorktreeRun(t, true)
+		log := newLog(t)
+		require.NoError(t, os.WriteFile(filepath.Join(run.wtPath, ".gitignore"), []byte("docs/plans/\n"), 0o600))
+		runGit(t, run.wtPath, "rm", "--cached", run.planRel)
+		runGit(t, run.wtPath, "add", ".gitignore")
+		runGit(t, run.wtPath, "commit", "-m", "stop tracking plans")
+
+		req := run.archiveRequest(testColors())
+		archived, err := archivePlan(req, log)
+		require.NoError(t, err)
+		assert.NotEmpty(t, archived)
+		assert.True(t, run.preserve.Load())
+
+		output := captureStdout(t, func() {
+			displayStats(req, log, log, git.DiffStats{}, "1s", "feature", archived, err)
+		})
+		assert.NotContains(t, output, "committed on branch")
+		assert.NotContains(t, output, "plan archive did not complete")
+		assert.Contains(t, output, "worktree kept at "+run.wtGitSvc.Root())
+
+		stderrFile, err := os.Create(filepath.Join(t.TempDir(), "stderr"))
+		require.NoError(t, err)
+		defer stderrFile.Close()
+		origStderr := os.Stderr
+		os.Stderr = stderrFile
+		defer func() { os.Stderr = origStderr }()
+		cleanupWorktree(run.mainGitSvc, run.mainDir, run.wtPath, run.preserve)
+
+		assert.FileExists(t, filepath.Join(run.wtPath, "docs", "plans", "completed", "feature.md"))
+		advice, err := os.ReadFile(stderrFile.Name())
+		require.NoError(t, err)
+		assert.Contains(t, string(advice), "git -C "+run.wtPath+" status --ignored and copy anything you need",
+			"a plain git status does not show the ignored plan")
+	})
+
+	t.Run("already_archived_plan_releases_worktree", func(t *testing.T) {
+		run := setupWorktreeRun(t, true)
+		log := newLog(t)
+		require.NoError(t, os.MkdirAll(filepath.Join(run.wtPath, "docs", "plans", "completed"), 0o750))
+		runGit(t, run.wtPath, "mv", run.planRel, "docs/plans/completed/feature.md")
+		runGit(t, run.wtPath, "commit", "-m", "archive plan")
+
+		archived, err := archivePlan(run.archiveRequest(testColors()), log)
+		require.NoError(t, err)
+		assert.NotEmpty(t, archived)
+		assert.False(t, run.preserve.Load())
+	})
+
+	t.Run("uncommitted_move_by_the_run_keeps_worktree", func(t *testing.T) {
+		run := setupWorktreeRun(t, true)
+		log := newLog(t)
+		archivedPath := filepath.Join(run.wtPath, "docs", "plans", "completed", "feature.md")
+		require.NoError(t, os.MkdirAll(filepath.Dir(archivedPath), 0o750))
+		require.NoError(t, os.Rename(run.wtPlanPath, archivedPath))
+		require.NoError(t, os.WriteFile(archivedPath, []byte("- [x] step\n- [x] last step\n"), 0o600))
+
+		req := run.archiveRequest(testColors())
+		archived, err := archivePlan(req, log)
+		require.NoError(t, err)
+		output := captureStdout(t, func() {
+			displayStats(req, log, log, git.DiffStats{}, "1s", "feature", archived, err)
+		})
+		assert.NotContains(t, output, "committed on branch")
+		assert.Contains(t, output, "worktree kept at "+run.wtGitSvc.Root())
+
+		cleanupWorktree(run.mainGitSvc, run.mainDir, run.wtPath, run.preserve)
+		content, err := os.ReadFile(filepath.Join(run.wtPath, "docs", "plans", "completed", "feature.md"))
+		require.NoError(t, err)
+		assert.Contains(t, string(content), "- [x] last step")
 	})
 
 	// archiving is best effort: a rejected commit must not turn a finished run into a failure
@@ -3736,7 +3825,7 @@ func TestArchivePlanWorktree(t *testing.T) {
 		require.NoError(t, err, "a failed archive must leave the run successful")
 		assert.True(t, run.preserve.Load())
 		assert.Contains(t, output, "worktree kept at "+run.wtGitSvc.Root())
-		assert.Contains(t, output, "git -C "+run.wtGitSvc.Root()+" status")
+		assert.Contains(t, output, "git -C "+run.wtGitSvc.Root()+" status --ignored")
 
 		cleanupWorktree(run.mainGitSvc, run.mainDir, run.wtPath, run.preserve)
 		assert.DirExists(t, run.wtPath)
@@ -5938,5 +6027,59 @@ func TestRunReviewModes_SecondRun(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestExecutePlan_summaryNamesArchivedPlan(t *testing.T) {
+	const dashed, compact = "docs/plans/2026-05-12-foo.md", "docs/plans/20260512-foo.md"
+	tests := []struct {
+		name  string
+		files []string
+		want  string
+	}{
+		{name: "same name", files: []string{dashed}, want: "docs/plans/completed/2026-05-12-foo.md"},
+		{name: "renamed", files: []string{compact}, want: "docs/plans/completed/20260512-foo.md"},
+		{name: "renamed, with an earlier plan under the old name",
+			files: []string{compact, "docs/plans/completed/2026-05-12-foo.md"}, want: "docs/plans/completed/20260512-foo.md"},
+		{name: "renamed and archived by the run",
+			files: []string{"docs/plans/completed/20260512-foo.md"}, want: "docs/plans/completed/20260512-foo.md"},
+		{name: "renamed and ignored", files: []string{compact, "docs/plans/.gitignore"},
+			want: "docs/plans/completed/20260512-foo.md"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(setupTestRepo(t))
+			root, err := os.Getwd()
+			require.NoError(t, err)
+			for _, file := range tc.files {
+				content := "# Foo\n\n### Task 1: do it\n\n- [x] step\n"
+				if filepath.Base(file) == ".gitignore" {
+					content = "*\n"
+				}
+				path := filepath.Join(root, filepath.FromSlash(file))
+				require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o750))
+				require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+			}
+			runGit(t, root, "checkout", "-b", "feature")
+			runGit(t, root, "add", ".")
+			runGit(t, root, "commit", "--allow-empty", "-m", "task 1 done")
+			gitSvc, err := git.NewService(root, noopLogger())
+			require.NoError(t, err)
+			fake := filepath.Join(t.TempDir(), "fake-claude")
+			writeExecutable(t, fake, "#!/bin/sh\necho '{\"type\":\"assistant\",\"message\":{\"content\":"+
+				"[{\"type\":\"text\",\"text\":\"<<<RALPHEX:ALL_TASKS_DONE>>>\"}]}}'\n")
+
+			output := captureStdout(t, func() {
+				err = executePlan(t.Context(), opts{MaxIterations: 1, NoColor: true}, executePlanRequest{
+					PlanFile: filepath.Join(root, filepath.FromSlash(dashed)), Mode: processor.ModeTasksOnly, GitSvc: gitSvc,
+					Config: &config.Config{MovePlanOnCompletion: true, ClaudeCommand: fake}, Colors: testColors(),
+					DefaultBranch: "master", BaseRef: "master",
+				})
+			})
+			require.NoError(t, err)
+			_, summary, _ := strings.Cut(output, "\ncompleted in ")
+			assert.Contains(t, summary, "  plan: "+filepath.FromSlash(tc.want)+"\n")
+			assert.FileExists(t, filepath.Join(root, filepath.FromSlash(tc.want)))
+		})
 	}
 }
