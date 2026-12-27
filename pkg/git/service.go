@@ -426,16 +426,10 @@ func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride 
 
 	// copy the uncommitted files into the worktree so the caller can commit them on the feature branch.
 	// without this, they only exist in main's working tree (not committed to HEAD).
-	copied := 0
-	for _, file := range toCopy {
-		if existing && file != planFile && s.branchHasOwnCopy(file, wtPath, branchName) {
-			continue
-		}
-		if cpErr := s.copyToWorktree(file, wtPath); cpErr != nil {
-			_ = s.repo.removeWorktree(wtPath)
-			return "", false, fmt.Errorf("copy %s to worktree: %w", filepath.Base(file), cpErr)
-		}
-		copied++
+	copied, copyErr := s.copyWorktreePlanFiles(toCopy, planFile, wtPath, branchName, existing)
+	if copyErr != nil {
+		_ = s.repo.removeWorktree(wtPath)
+		return "", false, copyErr
 	}
 
 	rel, planErr := s.relativeInRepo(planFile)
@@ -447,7 +441,21 @@ func (s *Service) CreateWorktreeForPlan(planFile, defaultBranch, branchOverride 
 		return "", false, planErr
 	}
 
-	return wtPath, copied > 0, nil
+	return wtPath, copied, nil
+}
+
+func (s *Service) copyWorktreePlanFiles(files []string, planFile, wtPath, branchName string, existing bool) (bool, error) {
+	copied := false
+	for _, file := range files {
+		if existing && file != planFile && s.branchHasOwnCopy(file, wtPath, branchName) {
+			continue
+		}
+		if cpErr := s.copyToWorktree(file, wtPath); cpErr != nil {
+			return false, fmt.Errorf("copy %s to worktree: %w", filepath.Base(file), cpErr)
+		}
+		copied = true
+	}
+	return copied, nil
 }
 
 // branchKeepsPlan reports whether the copy of a plan on an existing branch stays. It does when planFile equals it,
