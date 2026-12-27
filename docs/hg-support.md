@@ -140,9 +140,13 @@ The `hg2git.sh` script only handles the specific git subcommands that ralphex's 
 
 `EnsureLocalGitignore` creates `.ralphex/.gitignore` to exclude runtime artifacts. With an hg backend, this file is harmless (stays inside `.ralphex/` and ignores itself). Users must maintain `.hgignore` separately for hg-level ignoring.
 
-### Error messages hardcode "git"
+### An ignored plan may stay uncommitted
 
-When VCS operations fail, error messages in ralphex's output will say `git <subcommand>: ...` regardless of the configured VCS command. This is because the Go code hardcodes "git" in error format strings. This is cosmetic but may be initially confusing when reading logs for hg backend failures.
+A plan that hg does not track is moved without a commit when `.hgignore` covers `completed/` too. When it covers only the active plan, the plan is committed in `completed/`.
+
+### Error messages use git subcommand names
+
+When a VCS operation fails, the error usually contains the configured command and the git subcommand ralphex asked for, after ralphex's own description of the step, for example `get status: /path/to/hg2git.sh status: ...`. What follows is the output of the script, or its exit status when it printed nothing. A few checks, such as `check HEAD: ...` and `get current branch: ...`, do not name the command and may show only the exit status.
 
 ### Status format conversion
 
@@ -183,7 +187,7 @@ The `check-ignore` translation in `hg2git.sh` has two code paths:
 
 The fallback only supports regex syntax (Mercurial's default). If your `.hgignore` uses `syntax: glob`, patterns like `*.pyc` will be misinterpreted as regex by `grep -E`. To work around this, either use regex syntax for the `.ralphex/` patterns or add a separate `syntax: regexp` section at the end of `.hgignore` for them.
 
-Note: `check-ignore` is no longer used by ralphex's Go code (the old `EnsureIgnored` was replaced by `EnsureLocalGitignore`), but the `hg2git.sh` script still supports it for backward compatibility and direct use.
+Note: ralphex's Go code calls `check-ignore` for `--worktree` runs, which are not supported with hg backends, and after a run that moved its own plan to `completed/`. The `hg2git.sh` script also supports it for direct use.
 
 ### Debugging the script
 

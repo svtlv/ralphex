@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# hg2git_test.sh — tests hg2git.sh against the parent hg repo.
+# hg2git_test.sh — tests hg2git.sh with a stub hg, then against the parent hg repo.
 #
 # run from the ralphex directory:
 #   bash scripts/hg2git/hg2git_test.sh
 #
-# requires: an hg repo accessible from parent directories
+# the tests against a live repo are skipped when no parent directory is an hg repo
 
 set -euo pipefail
 
@@ -47,9 +47,20 @@ if [[ "$1" == "log" ]]; then
     printf '%s\n' "$HG_STUB_PHASE"
     exit 0
 fi
+if [[ "$1" == "diff" ]]; then
+    printf 'HGPLAIN=%s HGPLAINEXCEPT=%s %s\n' "${HGPLAIN:-}" "${HGPLAINEXCEPT:-}" "$*" > diff-call
+    printf '%s\n' "${HG_STUB_DIFF:-}"
+    exit "${HG_STUB_DIFF_EXIT:-0}"
+fi
+if [[ "$1" == "status" ]]; then
+    printf 'M plan.md\n'
+    printf '%s\n' "$HG_STUB_STATUS_STDERR" >&2
+    exit "${HG_STUB_STATUS_EXIT:-0}"
+fi
 printf '%s\n' "$@"
 EOF
 chmod +x "$hg_stub_dir/hg"
+touch "$hg_stub_dir/.gitignore"
 
 echo "test: commit with files on a draft parent amends only those files"
 if got=$(cd "$hg_stub_dir" && HG_STUB_PHASE=draft PATH="$hg_stub_dir:$PATH" "$SCRIPT" commit -m "test msg" -- .gitignore) \
@@ -65,6 +76,111 @@ if got=$(cd "$hg_stub_dir" && HG_STUB_PHASE=public PATH="$hg_stub_dir:$PATH" "$S
     pass "public parent runs hg commit -m 'test msg' .gitignore"
 else
     fail "public parent should run hg commit -m 'test msg' .gitignore" "got: $got"
+fi
+
+echo "test: commit records the deletion of a named file that is gone from disk"
+for phase in draft public; do
+    want=$'rm\n--after\ngone.md\namend\n.gitignore\ngone.md'
+    [[ "$phase" == public ]] && want=$'rm\n--after\ngone.md\ncommit\n-m\ntest msg\n.gitignore\ngone.md'
+    if got=$(cd "$hg_stub_dir" && HG_STUB_PHASE=$phase PATH="$hg_stub_dir:$PATH" "$SCRIPT" commit -m "test msg" -- .gitignore gone.md) \
+        && [[ "$got" == "$want" ]]; then
+        pass "$phase parent records the deletion before the commit"
+    else
+        fail "$phase parent should run hg rm --after gone.md first" "got: $got"
+    fi
+done
+
+echo "test: diff --numstat counts a ticked plan checkbox as one added and one removed line"
+stub_diff='diff --git a/plan.md b/plan.md
+--- a/plan.md
++++ b/plan.md
+@@ -1,2 +1,2 @@
+ ### Task 1
+-- [ ] write the parser
++- [x] write the parser'
+if got=$(cd "$hg_stub_dir" && HG_STUB_DIFF="$stub_diff" PATH="$hg_stub_dir:$PATH" "$SCRIPT" diff --numstat master...HEAD) \
+    && [[ "$got" == $'1\t1\tplan.md' ]]; then
+    pass "ticked checkbox counts 1 added, 1 removed"
+else
+    fail "ticked checkbox should count 1 added, 1 removed" "got: $got"
+fi
+
+echo "test: diff --numstat keeps changed text that looks like a file header in its own file"
+stub_diff='diff --git a/first.txt b/first.txt
+--- a/first.txt
++++ b/first.txt
+@@ -1,2 +1,2 @@
+--- a/old comment
++++ b/new comment
+ same
+diff --git a/second.txt b/second.txt
+--- a/second.txt
++++ b/second.txt
+@@ -1,1 +1,2 @@
+ same
++more'
+if got=$(cd "$hg_stub_dir" && HG_STUB_DIFF="$stub_diff" PATH="$hg_stub_dir:$PATH" "$SCRIPT" diff --numstat master...HEAD | sort -k3) \
+    && [[ "$got" == $'1\t1\tfirst.txt\n1\t0\tsecond.txt' ]]; then
+    pass "header-like text is counted in the file it belongs to"
+else
+    fail "header-like text should be counted in the file it belongs to" "got: $got"
+fi
+
+echo "test: diff --numstat lists a renamed file once, with or without edits"
+stub_diff=$'diff --git a/a.txt b/b.txt
+rename from a.txt
+rename to b.txt
+diff --git a/old name.txt b/new name.txt
+rename from old name.txt
+rename to new name.txt
+--- a/old name.txt\t
++++ b/new name.txt\t
+@@ -1,2 +1,2 @@
+ same
+-old
++new'
+if got=$(cd "$hg_stub_dir" && HG_STUB_DIFF="$stub_diff" PATH="$hg_stub_dir:$PATH" "$SCRIPT" diff --numstat master...HEAD | sort -k3) \
+    && [[ "$got" == $'0\t0\tb.txt\n1\t1\tnew name.txt' ]]; then
+    pass "each renamed file is listed once under its new name"
+else
+    fail "each renamed file should be listed once under its new name" "got: $got"
+fi
+
+echo "test: diff --numstat asks hg for git-style output and keeps revset aliases"
+(cd "$hg_stub_dir" && PATH="$hg_stub_dir:$PATH" "$SCRIPT" diff --numstat master...HEAD > /dev/null)
+got=$(cat "$hg_stub_dir/diff-call")
+if [[ "$got" == "HGPLAIN=1 HGPLAINEXCEPT=revsetalias diff --git --no-binary -r ancestor(., master) -r ." ]]; then
+    pass "hg diff runs in plain mode with revset aliases"
+else
+    fail "hg diff should run in plain mode with revset aliases" "got: $got"
+fi
+
+echo "test: diff --numstat reports a failed hg diff"
+if got=$(cd "$hg_stub_dir" && HG_STUB_DIFF_EXIT=255 PATH="$hg_stub_dir:$PATH" "$SCRIPT" diff --numstat master...HEAD 2>&1); then
+    fail "a failed hg diff should fail the command" "got: $got"
+elif [[ "$got" == "hg2git: diff: hg diff against master failed" ]]; then
+    pass "a failed hg diff fails the command and names the base"
+else
+    fail "a failed hg diff should name the base" "got: $got"
+fi
+
+echo "test: status --porcelain reports a failed hg status"
+if got=$(cd "$hg_stub_dir" && HG_STUB_STATUS_STDERR="abort: invalid pattern" HG_STUB_STATUS_EXIT=255 \
+    PATH="$hg_stub_dir:$PATH" "$SCRIPT" status --porcelain 2>&1); then
+    fail "a failed hg status should fail the command" "got: $got"
+elif [[ "$got" == "abort: invalid pattern" ]]; then
+    pass "a failed hg status fails the command and keeps the reason"
+else
+    fail "a failed hg status should keep the reason" "got: $got"
+fi
+
+echo "test: status --porcelain keeps an hg warning out of the file list"
+if got=$(cd "$hg_stub_dir" && HG_STUB_STATUS_STDERR="data: Permission denied" \
+    PATH="$hg_stub_dir:$PATH" "$SCRIPT" status --porcelain 2> status-stderr) \
+    && [[ "$got" == " M plan.md" && "$(cat "$hg_stub_dir/status-stderr")" == "data: Permission denied" ]]; then
+    pass "a warning goes to stderr and the changed file to stdout"
+else
+    fail "a warning should go to stderr and the changed file to stdout" "got: $got"
 fi
 rm -r "$hg_stub_dir"
 
