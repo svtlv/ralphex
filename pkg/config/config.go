@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
-	"github.com/umputun/ralphex/pkg/notify"
+	"github.com/svtlv/ralphex/pkg/notify"
 )
 
 //go:embed defaults/config defaults/prompts/* defaults/agents/*
@@ -25,6 +25,9 @@ const (
 	customReviewPromptFile = "custom_review.txt"
 	customEvalPromptFile   = "custom_eval.txt"
 	codexReviewPromptFile  = "codex_review.txt"
+	planReviewPromptFile   = "plan_review.txt"
+	makeDesignPromptFile   = "make_design.txt"
+	designReviewPromptFile = "design_review.txt"
 )
 
 // Executor mode constants for the Config.Executor field.
@@ -48,6 +51,7 @@ type Config struct {
 	ClaudeArgs    string `json:"claude_args"`
 	ClaudeArgsSet bool   `json:"-"`            // tracks runtime overrides, including an explicit empty --claude-args=
 	PlanModel     string `json:"plan_model"`   // model[:effort] spec for plan creation (falls back to TaskModel)
+	DesignModel   string `json:"design_model"` // model[:effort] spec for design creation and review (falls back to PlanModel, then TaskModel)
 	TaskModel     string `json:"task_model"`   // model[:effort] spec for task execution (e.g., "opus", "opus:high", ":medium")
 	ReviewModel   string `json:"review_model"` // model[:effort] spec for review phases (falls back to TaskModel)
 
@@ -126,6 +130,9 @@ type Config struct {
 	CustomReviewPrompt string `json:"-"`
 	CustomEvalPrompt   string `json:"-"`
 	CodexReviewPrompt  string `json:"-"`
+	PlanReviewPrompt   string `json:"-"`
+	MakeDesignPrompt   string `json:"-"`
+	DesignReviewPrompt string `json:"-"`
 
 	// custom agents (loaded separately from files)
 	CustomAgents []CustomAgent `json:"-"`
@@ -290,6 +297,7 @@ func loadConfigFromDirs(globalDir, localDir string) (*Config, error) {
 		ClaudeCommand:           values.ClaudeCommand,
 		ClaudeArgs:              values.ClaudeArgs,
 		PlanModel:               values.PlanModel,
+		DesignModel:             values.DesignModel,
 		TaskModel:               values.TaskModel,
 		ReviewModel:             values.ReviewModel,
 		CodexEnabled:            values.CodexEnabled,
@@ -365,6 +373,9 @@ func loadConfigFromDirs(globalDir, localDir string) (*Config, error) {
 		CustomReviewPrompt: prompts.CustomReview,
 		CustomEvalPrompt:   prompts.CustomEval,
 		CodexReviewPrompt:  prompts.CodexReview,
+		PlanReviewPrompt:   prompts.PlanReview,
+		MakeDesignPrompt:   prompts.MakeDesign,
+		DesignReviewPrompt: prompts.DesignReview,
 		CustomAgents:       agents,
 		configDir:          globalDir,
 		localDir:           localDir,

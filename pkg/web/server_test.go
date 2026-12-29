@@ -20,7 +20,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/umputun/ralphex/pkg/status"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 func TestNewServer(t *testing.T) {
@@ -403,6 +403,7 @@ Plan: docs/plans/test-plan.md
 Branch: feature-branch
 Mode: full
 Executor: codex
+Design model: gpt-5.5:xhigh
 Task model: gpt-5.5:high
 Review model: gpt-5.5:low
 Started: 2026-01-22 10:30:00
@@ -443,7 +444,38 @@ Started: 2026-01-22 10:30:00
 		assert.Equal(t, "docs/plans/test-plan.md", sessions[0].PlanPath)
 		assert.Equal(t, "feature-branch", sessions[0].Branch)
 		assert.Equal(t, "full", sessions[0].Mode)
-		assert.Equal(t, "codex · task gpt-5.5:high · review gpt-5.5:low", sessions[0].RunParams)
+		assert.Equal(t, "codex · design gpt-5.5:xhigh · task gpt-5.5:high · review gpt-5.5:low", sessions[0].RunParams)
+	})
+
+	// sessions under .ralphex/progress were labeled with the progress dir, not the repository
+	t.Run("derives the project from the progress directory layout", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		repo := filepath.Join(tmpDir, "myrepo")
+		progressDir := filepath.Join(repo, ".ralphex", "progress")
+		require.NoError(t, os.MkdirAll(progressDir, 0o750))
+		progressPath := filepath.Join(progressDir, "progress-test-plan.txt")
+		progressContent := "# Ralphex Progress Log\nPlan: docs/plans/test-plan.md\nBranch: feature-branch\n" +
+			"Mode: full\nStarted: 2026-01-22 10:30:00\n------------------------------------------------------------\n"
+		require.NoError(t, os.WriteFile(progressPath, []byte(progressContent), 0o600))
+
+		sm := NewSessionManager()
+		defer sm.Close()
+		_, err := sm.DiscoverRecursive(tmpDir)
+		require.NoError(t, err)
+
+		srv, err := NewServerWithSessions(ServerConfig{Port: 8080}, sm)
+		require.NoError(t, err)
+
+		req := httptest.NewRequest(http.MethodGet, "/api/sessions", http.NoBody)
+		w := httptest.NewRecorder()
+		srv.handleSessions(w, req)
+
+		var sessions []SessionInfo
+		require.NoError(t, json.Unmarshal(w.Body.Bytes(), &sessions))
+		require.Len(t, sessions, 1)
+		assert.Equal(t, "myrepo", sessions[0].Dir,
+			"the project name must come from the repository, not from the progress directory")
+		assert.Equal(t, repo, sessions[0].DirPath, "the copied project path must be the repository")
 	})
 
 	// sessions under .ralphex/progress were labeled with the progress dir, not the repository
@@ -918,9 +950,9 @@ func TestExtractProjectDir(t *testing.T) {
 
 func TestFormatRunParams(t *testing.T) {
 	tests := []struct {
-		name                                        string
-		executor, planModel, taskModel, reviewModel string
-		want                                        string
+		name                                                     string
+		executor, designModel, planModel, taskModel, reviewModel string
+		want                                                     string
 	}{
 		{name: "all empty", want: ""},
 		{name: "executor only", executor: "codex", want: "codex"},
@@ -928,11 +960,14 @@ func TestFormatRunParams(t *testing.T) {
 		{name: "task and review models", taskModel: "opus", reviewModel: "sonnet:low", want: "task opus · review sonnet:low"},
 		{name: "executor with models", executor: "codex", taskModel: "gpt-5.5:high", reviewModel: "gpt-5.5:low", want: "codex · task gpt-5.5:high · review gpt-5.5:low"},
 		{name: "plan model only", planModel: "opus:high", want: "plan opus:high"},
+		{name: "design model only", designModel: "opus:max", want: "design opus:max"},
+		{name: "design comes before the other models", executor: "codex", designModel: "gpt-5.5:xhigh",
+			planModel: "gpt-5.5:high", want: "codex · design gpt-5.5:xhigh · plan gpt-5.5:high"},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			assert.Equal(t, tc.want, FormatRunParams(tc.executor, tc.planModel, tc.taskModel, tc.reviewModel))
+			assert.Equal(t, tc.want, FormatRunParams(tc.executor, tc.designModel, tc.planModel, tc.taskModel, tc.reviewModel))
 		})
 	}
 }

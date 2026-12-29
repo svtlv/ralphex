@@ -1,0 +1,20 @@
+{
+  "name": "ralphex",
+  "version": "0.1.0",
+  "description": "Learn, install, upgrade and configure ralphex, the autonomous plan runner: a guide to its modes and options, and a guided setup for this machine and repository",
+  "author": {
+    "name": "svtlv",
+    "url": "https://github.com/svtlv"
+  },
+  "homepage": "https://github.com/svtlv/ralphex",
+  "repository": "https://github.com/svtlv/ralphex",
+  "license": "MIT",
+  "keywords": [
+    "ralphex",
+    "plan-runner",
+    "code-review",
+    "automation",
+    "claude",
+    "codex"
+  ]
+}

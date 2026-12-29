@@ -58,7 +58,7 @@ func TestValuesLoader_Load_EmbeddedOnly(t *testing.T) {
 	assert.False(t, values.CodexModelSet, "embedded default carries the value but not the explicit-set flag")
 	assert.Equal(t, "high", values.CodexReasoningEffort, "codex_reasoning_effort defaults to embedded high")
 	assert.False(t, values.CodexReasoningEffortSet, "embedded default carries the value but not the explicit-set flag")
-	assert.Equal(t, 3600000, values.CodexTimeoutMs)
+	assert.Equal(t, 0, values.CodexTimeoutMs, "codex_timeout_ms is deprecated and not set by the embedded config")
 	assert.Equal(t, "read-only", values.CodexSandbox)
 	assert.False(t, values.CodexSandboxSet)
 	assert.Equal(t, "codex", values.ExternalReviewTool)
@@ -999,6 +999,7 @@ plans_dir = custom/plans
 }
 
 func TestValuesLoader_parseValuesFromFile_PermissionDenied(t *testing.T) {
+	skipIfNoChmod(t)
 	tmpDir := t.TempDir()
 	configPath := filepath.Join(tmpDir, "config")
 	require.NoError(t, os.WriteFile(configPath, []byte("claude_command = test"), 0o600))
@@ -2631,6 +2632,36 @@ func TestValues_mergeFrom_PlanModel(t *testing.T) {
 		require.NoError(t, err)
 		assert.Equal(t, "haiku", values.PlanModel)
 	})
+}
+
+func TestValuesLoader_Load_DesignModel(t *testing.T) {
+	tests := []struct {
+		name   string
+		global string
+		local  string
+		want   string
+	}{
+		{name: "not set is empty", want: ""},
+		{name: "global value", global: "design_model = opus:high", want: "opus:high"},
+		{name: "local overrides global", global: "design_model = opus", local: "design_model = haiku", want: "haiku"},
+		{name: "empty local keeps global", global: "design_model = opus", local: "design_model =", want: "opus"},
+		{name: "colon value is kept", global: "design_model = :", want: ":"},
+		{name: "plan_model does not set it", global: "plan_model = opus", want: ""},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			tmpDir := t.TempDir()
+			globalCfg := filepath.Join(tmpDir, "global")
+			localCfg := filepath.Join(tmpDir, "local")
+			require.NoError(t, os.WriteFile(globalCfg, []byte(tc.global), 0o600))
+			require.NoError(t, os.WriteFile(localCfg, []byte(tc.local), 0o600))
+
+			values, err := newValuesLoader(defaultsFS).Load(localCfg, globalCfg)
+			require.NoError(t, err)
+			assert.Equal(t, tc.want, values.DesignModel)
+		})
+	}
 }
 
 func TestValues_mergeFrom_TaskModel(t *testing.T) {

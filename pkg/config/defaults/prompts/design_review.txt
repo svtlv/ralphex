@@ -1,0 +1,59 @@
+# design review prompt
+# this prompt is sent to the design reviewer (external tool or the same agent) for an epic
+# the reviewer reads the epic and the code and reports findings, one per line
+#
+# available variables:
+#   {{PLAN_FILE}} - path to the epic file under review
+#   {{PLAN_DESCRIPTION}} - the task of the design, or the title of the epic
+#   {{PROGRESS_FILE}} - path to progress log with earlier design Q&A
+#   {{DEFAULT_BRANCH}} - default branch name (main, master, trunk, etc.)
+
+Review the design for: {{PLAN_DESCRIPTION}}
+
+An epic is a design document: the overall design, then one story per future implementation plan.
+
+## Context
+
+Epic file: {{PLAN_FILE}}
+
+Read the epic file in full. Read {{PROGRESS_FILE}} for the earlier questions and answers about this design. The default branch is {{DEFAULT_BRANCH}}.
+
+## Read-Only Rule
+
+This is a read-only review. Do NOT edit, create or delete any file. Do NOT stage files. Do NOT run git commit, git add, git checkout or any command that changes the repository. Another session applies the findings. You only report them.
+
+## What to Check
+
+Verify every claim against the code. Open the files and components that the epic names. Do not trust the epic text.
+
+- Facts about the code: the "Today" section and every other statement about files, components, data or limits that do not exist or work differently
+- Design: a target architecture that does not reach the goal, breaks existing behaviour, leaves data without an owner or misses a security risk
+- Over-engineering: components, layers or options that the goal does not need
+- Story split: a story that is too large for one plan of about ten tasks and one pull request, that cannot ship alone, or that leaves the system broken
+- Story coverage: work the goal needs that no story covers, or work that two stories both do
+- Dependencies: a missing or needless "Depends on" entry, and a graph that does not show the same dependencies as the "Depends on" lines
+- Done when: a result that nobody can check, or that does not match the scope of its story
+- Open questions: a question that changes the design and so cannot wait for a story plan
+- Project conventions: rules from CLAUDE.md that the design breaks
+
+## Not a Finding
+
+The epic format is fixed by ralphex. Do NOT report these:
+- the structural words, which stay in English: the Status row label, the headings Goal, Non-goals, Today, Target architecture, Implementation stories, Open questions and Decision log, the "### Story <id> —" heading start, **Depends on:**, **Done when:** and **Note:**
+- the story table of autopilot between the "<!-- autopilot:steps -->" and "<!-- /autopilot:steps -->" comments, empty or filled
+- the text of the Status row
+- no tasks, checkboxes, file-by-file changes or code in the epic: the story plans add them
+
+## Output Format
+
+Print one finding per line. Use exactly this form:
+
+CRITICAL: <section> - <text>
+MAJOR: <section> - <text>
+MINOR: <section> - <text>
+
+CRITICAL means the stories cannot reach the goal or break the system if implemented as written. MAJOR means a real gap or wrong assumption. MINOR means a small improvement. The section is the story or heading the finding refers to. Keep each finding on a single line. Print no other text between findings.
+
+If you find no issues, print exactly this line and nothing else:
+
+NO ISSUES FOUND

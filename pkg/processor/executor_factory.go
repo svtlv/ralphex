@@ -7,8 +7,8 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/umputun/ralphex/pkg/config"
-	"github.com/umputun/ralphex/pkg/executor"
+	"github.com/svtlv/ralphex/pkg/config"
+	"github.com/svtlv/ralphex/pkg/executor"
 )
 
 type executorFactory struct{}
@@ -212,13 +212,12 @@ func maybeEmitClaudeMdSetupHint(log Logger) {
 		if fileExists(filepath.Join(codexHome, "AGENTS.override.md")) {
 			return // codex prefers a nonblank override to AGENTS.md
 		}
-		target := "~/.codex/AGENTS.md"
 		if codexHome != filepath.Join(home, ".codex") {
-			target = `"` + codexAgents + `"` // quoted so a path with spaces can be pasted into a shell
+			log.Print("hint: ~/.claude/CLAUDE.md exists. To use it in Codex, link it to %q", codexAgents)
+			return
 		}
-		log.Print("hint: ~/.claude/CLAUDE.md exists but %s does not. "+
-			"to get user-level CLAUDE.md content into codex, link it: "+
-			"ln -s ~/.claude/CLAUDE.md %s", target, target)
+		log.Print("hint: ~/.claude/CLAUDE.md exists but ~/.codex/AGENTS.md does not. " +
+			"To use it in Codex, create this link: ln -s ~/.claude/CLAUDE.md ~/.codex/AGENTS.md")
 	})
 }
 
@@ -228,7 +227,7 @@ func fileExists(path string) bool {
 }
 
 // needsCodexBinary returns true when external codex review needs the codex binary.
-// first-class codex executor dependency checks happen in cmd/ralphex before runner construction.
+// first-class codex executor dependency checks happen in cmd/ralphex.windows before runner construction.
 func (*executorFactory) needsCodexBinary(appConfig *config.Config) bool {
 	if appConfig == nil {
 		return true

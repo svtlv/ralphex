@@ -12,7 +12,7 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
-	"github.com/umputun/ralphex/pkg/status"
+	"github.com/svtlv/ralphex/pkg/status"
 )
 
 func TestParseProgressHeader(t *testing.T) {
@@ -53,6 +53,7 @@ Plan: docs/plans/my-plan.md
 Branch: feature-branch
 Mode: full
 Executor: codex
+Design model: opus:max
 Plan model: opus:high
 Task model: gpt-5.5:high
 Review model: gpt-5.5:low
@@ -66,6 +67,7 @@ Started: 2026-01-22 10:30:00
 		assert.True(t, complete)
 
 		assert.Equal(t, "codex", meta.Executor)
+		assert.Equal(t, "opus:max", meta.DesignModel)
 		assert.Equal(t, "opus:high", meta.PlanModel)
 		assert.Equal(t, "gpt-5.5:high", meta.TaskModel)
 		assert.Equal(t, "gpt-5.5:low", meta.ReviewModel)

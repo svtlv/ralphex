@@ -9,7 +9,7 @@ REV=$(if $(filter --,$(GIT_REV)),latest,$(GIT_REV))
 all: test build
 
 build:
-	cd cmd/ralphex && go build -ldflags "-X main.revision=$(REV) -s -w" -o ../../.bin/ralphex.$(BRANCH)
+	cd cmd/ralphex.windows && go build -ldflags "-X main.revision=$(REV) -s -w" -o ../../.bin/ralphex.$(BRANCH)
 	cp .bin/ralphex.$(BRANCH) .bin/ralphex
 
 test:
@@ -80,6 +80,7 @@ prep_site:
 	grep -v -E 'badge|coveralls|goreportcard' site/docs-src/index.md > site/docs-src/index.md.tmp && mv site/docs-src/index.md.tmp site/docs-src/index.md
 	sed 's|](llms.txt)|](/llms.txt)|g' site/docs-src/index.md > site/docs-src/index.md.tmp && mv site/docs-src/index.md.tmp site/docs-src/index.md
 	mkdir -p site/docs-src/stylesheets && cp -fv site/docs/stylesheets/extra.css site/docs-src/stylesheets/
+	cp -fv site/pages/marketplace.md site/docs-src/marketplace.md
 	# build site structure: landing page + docs subdirectory
 	rm -rf site/site && mkdir -p site/site
 	cp -fv site/docs/index.html site/site/
@@ -90,14 +91,12 @@ prep_site:
 	cp -fv llms.txt site/site/
 	# build site into site/site/docs/ (use venv for PEP 668 compliance)
 	cd site && python3 -m venv .venv && .venv/bin/pip install -r requirements.txt && .venv/bin/zensical build
-	# copy raw claude assets (not rendered by build)
-	rm -rf site/site/docs/assets/claude && cp -rv assets/claude site/site/docs/assets/
 
 docker-build:
-	docker build -t ghcr.io/umputun/ralphex:latest .
+	docker build -t ghcr.io/svtlv/ralphex:latest .
 
 docker-build-go: docker-build
-	docker build -t ghcr.io/umputun/ralphex-go:latest -f Dockerfile-go .
+	docker build -t ghcr.io/svtlv/ralphex-go:latest -f Dockerfile-go .
 
 docker-run:
 	./scripts/ralphex-dk.sh $(ARGS)

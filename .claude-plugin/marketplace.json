@@ -1,18 +1,14 @@
 {
   "name": "ralphex",
   "owner": {
-    "name": "umputun",
-    "email": "umputun@gmail.com"
+    "name": "svtlv"
   },
   "plugins": [
     {
       "name": "ralphex",
-      "source": "./",
-      "description": "Autonomous plan execution with Claude Code - task execution, monitoring, and plan creation",
-      "version": "0.20.0",
-      "author": {
-        "name": "umputun"
-      }
+      "source": "./plugin",
+      "description": "Learn, install, upgrade and configure ralphex, the autonomous plan runner: a guide to its modes and options, and a guided setup for this machine and repository"
     }
-  ]
+  ],
+  "description": "Skills for ralphex, the autonomous plan runner for Claude Code and Codex"
 }

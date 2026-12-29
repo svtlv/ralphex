@@ -23,7 +23,7 @@ claude_args =
 - `OPENCODE_REASONING` — alias for `OPENCODE_VARIANT` when `OPENCODE_VARIANT` and `OPENCODE_EFFORT` are unset
 - `OPENCODE_VERBOSE` — set to `1` to include tool execution events in output (default: `0`)
 
-The wrapper also honors Claude-compatible `--model` and `--effort` flags. Ralphex `--task-model=model:effort`, `--review-model=model:effort`, and `--plan-model=model:effort` are translated to OpenCode as `--model model --variant effort`.
+The wrapper also honors Claude-compatible `--model` and `--effort` flags. Ralphex `--task-model=model:effort`, `--review-model=model:effort`, `--plan-model=model:effort`, and `--design-model=model:effort` are translated to OpenCode as `--model model --variant effort`.
 
 ### opencode-review.sh
 
