@@ -48,7 +48,7 @@ jobs:
         run: git ls-files -z 'scripts/*_test.sh' ':!scripts/internal/*' | xargs -0 -n1 -t bash
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@v9
+        uses: golangci/golangci-lint-action@v10
         with:
           # pinned: "latest" silently adopts new linters and turns a green windows branch red
           # without a commit touching the repo
